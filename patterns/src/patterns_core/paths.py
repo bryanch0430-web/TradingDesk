@@ -1,6 +1,7 @@
 """The only entry point for filesystem paths that patterns reads or writes (CLAUDE.md section 6, rule 2).
 
 Every path must resolve inside ``data/patterns/`` or ``logs/patterns/`` of the repository root.
+``patterns/config/`` may also be read, never written (PATTERNS_SPEC.md v0.4 section 11.2).
 ``..`` segments and symlinks are resolved before the check, so they cannot escape.
 Tests point ``PATTERNS_REPO_ROOT`` at a temporary folder that contains no S3 data.
 """
@@ -54,6 +55,29 @@ def save_bytes_new(path: str | os.PathLike[str], data: bytes) -> Path:
     with target.open("xb") as fh:
         fh.write(data)
     return target
+
+
+def config_root() -> Path:
+    """patterns/config: definition parameters, operating settings, exclusion list. Read-only."""
+    return repo_root() / "patterns" / "config"
+
+
+def config_path(*parts: str) -> Path:
+    """A path inside patterns/config (read-only; the writers above refuse it)."""
+    base = config_root().resolve()
+    resolved = config_root().joinpath(*parts).resolve()
+    if resolved == base or resolved.is_relative_to(base):
+        return resolved
+    raise PathOutsideSandbox(f"path is outside patterns/config: {resolved}")
+
+
+def read_config_text(path: str | os.PathLike[str]) -> str:
+    """Read a UTF-8 text file from patterns/config."""
+    target = Path(path).resolve()
+    base = config_root().resolve()
+    if not (target == base or target.is_relative_to(base)):
+        raise PathOutsideSandbox(f"path is outside patterns/config: {target}")
+    return target.read_text(encoding="utf-8")
 
 
 def data_path(*parts: str) -> Path:

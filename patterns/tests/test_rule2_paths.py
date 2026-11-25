@@ -72,6 +72,48 @@ def test_save_text_writes_inside_and_refuses_outside(_sandbox_root):
     assert not (_sandbox_root / "logs" / "trial_and_data_access_log.jsonl").exists()
 
 
+def _make_config(root):
+    cfg = root / "patterns" / "config"
+    cfg.mkdir(parents=True)
+    (cfg / "x.yaml").write_text("a: 1\n", encoding="utf-8")
+    return cfg
+
+
+def test_config_can_be_read(_sandbox_root):
+    _make_config(_sandbox_root)
+    assert paths.read_config_text(paths.config_path("x.yaml")) == "a: 1\n"
+
+
+def test_config_cannot_be_written(_sandbox_root):
+    cfg = _make_config(_sandbox_root)
+    with pytest.raises(paths.PathOutsideSandbox):
+        paths.save_text(paths.config_path("x.yaml"), "a: 2\n")
+    with pytest.raises(paths.PathOutsideSandbox):
+        paths.save_bytes_new(paths.config_path("new.bin"), b"x")
+    assert (cfg / "x.yaml").read_text(encoding="utf-8") == "a: 1\n" and not (cfg / "new.bin").exists()
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ("..", "..", "data", "raw", "x.csv"),
+        ("..", "..", "logs", "env_manifest.json"),
+        ("..", "src", "patterns_core", "paths.py"),
+    ],
+)
+def test_config_escape_is_rejected(_sandbox_root, parts):
+    _make_config(_sandbox_root)
+    with pytest.raises(paths.PathOutsideSandbox):
+        paths.config_path(*parts)
+
+
+def test_read_config_refuses_other_locations(_sandbox_root):
+    target = _sandbox_root / "data" / "patterns" / "x.yaml"
+    target.write_text("a: 1\n", encoding="utf-8")
+    with pytest.raises(paths.PathOutsideSandbox):
+        paths.read_config_text(target)
+
+
 def test_symlink_escape_is_rejected(_sandbox_root):
     outside = _sandbox_root / "data" / "raw"
     outside.mkdir()
