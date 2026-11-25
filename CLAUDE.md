@@ -2,7 +2,7 @@
 
 > 給 Claude Code 與其他 LLM:開始任何工作前先讀完本檔。
 > 本檔是導覽,不是規格。與規格衝突時以規格為準(見第 8 節)。
-> 最後更新:2026-11-25(第四版:加入 patterns 規格草稿的位置與狀態)。由整合主席 E 起草,用戶審閱中。
+> 最後更新:2026-11-25(第五版:patterns 規格的版本改為以規格檔內為準)。由整合主席 E 起草,用戶審閱中。
 > 狀態會過期:S3 進度以 `reports/stage1_progress_2026-11-14.md` 為準。
 
 ## 1. 這個 Repo 是什麼
@@ -13,7 +13,7 @@
 |---|---|---|
 | 目的 | 檢驗一個預先登記的假設:CPI / 就業報告公佈日,QQQ 開市跳空的當日延續 | 每日美股收盤後掃描,列出可量化形態的候選,並計算停損與目標價 |
 | 性質 | 研究協議加前瞻 paper 程序,不是實盤策略 | 觀察清單工具;之後累積前瞻日誌才做驗證 |
-| 規格 | `FINAL OUTPUT v2 - S3 research protocol and Claude Code task list.txt`(已凍結) | `PATTERNS_SPEC.md`(草稿 v0.1,未核准) |
+| 規格 | `FINAL OUTPUT v2 - S3 research protocol and Claude Code task list.txt`(已凍結) | `PATTERNS_SPEC.md`(草稿,未核准;版本見檔內) |
 | 狀態 | 階段一進行中 | 未開始,**不得實作** |
 | 下單 | 只有 paper 帳戶的流程演練 | 永不下單 |
 
@@ -32,7 +32,7 @@
 - **階段二、三、四:未解鎖,不得執行。**
 
 ### patterns
-- 規格草稿 `PATTERNS_SPEC.md` v0.1 已寫好(2026-11-25),等用戶核准。核准之前,不得建立 `patterns/` 或寫任何實作程式碼。
+- 規格草稿 `PATTERNS_SPEC.md` 已寫好(版本見檔內),等用戶核准。核准之前,不得建立 `patterns/` 或寫任何實作程式碼。
 - 草稿第 13 節列出依 E 的建議先行採用的決定;用戶核准前可以改。
 
 ### frontend
