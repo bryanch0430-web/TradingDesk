@@ -2,7 +2,7 @@
 
 > 給 Claude Code 與其他 LLM:開始任何工作前先讀完本檔。
 > 本檔是導覽,不是規格。與規格衝突時以規格為準(見第 8 節)。
-> 最後更新:2026-11-25。由整合主席 E 起草,用戶審閱中。
+> 最後更新:2026-11-25(第三版:已依 Claude Code 當日兩次核對修正,並記入當日定案事項)。由整合主席 E 起草,用戶審閱中。
 > 狀態會過期:S3 進度以 `reports/stage1_progress_2026-11-14.md` 為準。
 
 ## 1. 這個 Repo 是什麼
@@ -22,12 +22,13 @@
 ## 2. 目前狀態(2026-11-25)
 
 ### S3
-- **階段一已完成:** 公佈日曆、QQQ 日線清洗、C4 凍結、C1 描述、歷史事件清單(不含回報)、成本 / 月度 / 推論 / 外層校準的程式與測試(`pytest` 38 個通過)。
+- **階段一已完成:** 公佈日曆、QQQ 日線清洗、C4 凍結、C1 描述、歷史事件清單(不含回報)、成本 / 月度 / 推論 / 外層校準的程式與測試(`pytest` 39 個通過)。
 - **等待中:**
-  - 官方競價價來源:摘要已寫好(`reports/official_price_source_summary_for_B_2026-11-15.md`),等 B 裁決。
+  - 官方競價價來源:尚未選定。摘要已寫好(`reports/official_price_source_summary_for_B_2026-11-15.md`),待用戶轉交 B 裁決。
   - C2 / C3:只有程式,未用真數據跑;等 A 鎖定參數。`stop_slippage` 未封存。
-  - Paper 收市競價單(MOC)測試:仍未測到;下一次嘗試在 2026-11-25 美股時段。
+  - Paper 收市競價單(MOC)測試:仍未測到(2026-11-18 的排程因 TWS API 未開而失敗)。用戶計畫在 2026-11-25 美股時段手動再試;Repo 內尚無這次的紀錄。Paper 帳戶應仍持有 1 股 QQQ,未驗證。
   - IBKR 截單偏移、佣金方案:未確認。
+- **已確認:** 開戶實體是 Interactive Brokers Hong Kong(用戶 2026-11-15)。
 - **階段二、三、四:未解鎖,不得執行。**
 
 ### patterns
@@ -37,7 +38,8 @@
 - 不存在。技術選型與 S3 分頁內容待定。
 
 ### Git
-- 已 `git init`,但尚無任何 commit(見第 7 節)。
+- 分支 `main`;第一次 commit 是 `ddcd1eb`(2026-11-25,61 個檔案)。沒有 remote,未推送。
+- `data/` 不進 git,完整性靠 `logs/` 內的 SHA-256 清單。
 
 ## 3. 接下來的工作(依序)
 
@@ -52,16 +54,21 @@
 ```text
 repo/
 ├── CLAUDE.md                 本檔
+├── .gitattributes            `* -text`:checkout 時不改動任何位元組
 ├── FINAL OUTPUT v2 - ...txt  S3 規格(唯讀)
+├── START HERE - ...txt       S3 開工提示(唯讀)
+├── pyproject.toml            S3 的專案設定(現有)
+├── requirements.lock         S3 的鎖定檔(現有)
 ├── s3/                       S3 後端套件(現有)
 ├── scripts/                  S3 腳本(現有)
-├── tests/                    S3 測試(現有,38 個)
+├── tests/                    S3 測試(現有)
 ├── reports/                  S3 報告(現有)
-├── logs/                     S3 審計紀錄與雜湊清單(現有)
+├── logs/                     S3 審計紀錄、雜湊清單與執行輸出(現有)
 ├── data/raw|cleaned|forward  S3 資料(現有;不進 git)
 │
 ├── patterns/                 [新] 形態後端:偵測、參數、風險計算、掃描、自己的 API
-├── patterns/tests/           [新] 形態測試
+├── patterns/tests/           [新] 形態測試(含隔離規則的檢查)
+├── patterns/pyproject.toml   [新] 形態自己的設定;不動根目錄的設定
 ├── data/patterns/            [新] 形態自己的價格快取與事件日誌
 ├── logs/patterns/            [新] 形態自己的執行紀錄
 └── frontend/                 [新] 共用介面,以分頁呈現兩條線
@@ -98,7 +105,7 @@ S3 現有程式碼目前在根目錄的 `s3/`、`scripts/`、`tests/`。是否�
 - `FINAL OUTPUT v2 - ...txt` 與 `START HERE - ...txt`。
 - `data/raw/`、`data/cleaned/`、`data/forward/` 內的所有檔案。
 - `logs/` 根層的 S3 紀錄:`trial_and_data_access_log.jsonl`、`raw_download_manifest.jsonl`、`freeze_archive_sha256.txt`、`env_manifest.json`。
-- `s3/`、`scripts/`、`tests/` 的行為。為 patterns 工作時不得改動;S3 的 38 個測試必須原樣通過。
+- `s3/`、`scripts/`、`tests/` 的行為。為 patterns 工作時不得改動;S3 的全部測試必須原樣通過。
 - S3 的規則 R1 至 R7(見 S3 規格第 3 節)繼續適用於 S3 的所有工作。
 
 共用檔案(`pyproject.toml`、`.gitignore`)只可以新增內容,並且要先告知用戶。
@@ -108,9 +115,13 @@ S3 現有程式碼目前在根目錄的 `s3/`、`scripts/`、`tests/`。是否�
 ### 已確定(用戶已同意)
 - 同一個 Repo;後端分開;前端整合,以分頁呈現。
 - 形態後端的資料夾名稱是 `patterns/`。
-- 第 6 節規則 1、2、4 的原則。
+- 第 6 節規則 1、2、3、4 的原則。
 - patterns 先是觀察清單與風險計算工具,之後才以前瞻日誌做驗證;與交易執行分開。
 - 時點規則;參數分為「操作設定」(可在介面調整)與「定義參數」(有版本,每個預設組鎖定)。
+- 第一次 git commit 已完成(`ddcd1eb`,分支 `main`);已加 `.gitattributes`(`319c4e2`)。
+- patterns 用獨立虛擬環境 `patterns/.venv` 與自己的鎖定檔;Python 3.13 加 pip,與 S3 相同(2026-11-25)。
+- patterns 的測試設定放 `patterns/pyproject.toml`;隔離檢查全部放 `patterns/tests/`,不加進 S3 的 `tests/`(2026-11-25)。
+- 第 6 節七條規則的強制方式採用 Claude Code 2026-11-25 提出的做法,細節寫進 patterns 規格。
 - 第一批偵測器:Flat Base、Pocket Pivot、NR7 / Squeeze。VCP 之後以基礎元件組合而成。Cup & Handle 延後。
 - 每日美股收盤後批次掃描。
 - S3 不訂閱 Massive Developer(2026-11-15 的決定,上限每月 USD 20)。
@@ -127,9 +138,14 @@ S3 現有程式碼目前在根目錄的 `s3/`、`scripts/`、`tests/`。是否�
    - 現在就列出全部定義參數。
    - 記錄突破後次日開盤價與據此重算的風險。
    - 排程以紐約時間為準。
-6. **patterns 是否使用獨立虛擬環境**(第 6 節規則 3;E 建議要)。
-7. **第一次 git commit:** 建議在新增 `patterns/` 之前先做。
-8. **Telegram 通知**是否納入第一版。
+6. **Telegram 通知**是否納入第一版。
+
+### 開工前要在 patterns 規格內決定的技術事項(Claude Code 2026-11-25 提出)
+1. **公佈日的成分股收盤價:** 個股收盤價加權後可大致反推 QQQ。E 建議:patterns 不計算、不輸出任何跨標的按日彙總的數值(指數回報、市場寬度等);並回報 B 備案。
+2. **基準與標的類型:** E 建議第一階段不做相對強弱與大盤濾網,標的池只含普通股與 ADR,不含任何 ETF。
+3. **Massive API key:** E 建議 patterns 用自己的環境變數名,值可以與 S3 相同;回補歷史時避開 S3 的下載。
+4. **事件日誌的完整性:** E 建議不進 git,比照 S3 把 SHA-256 記在 `logs/patterns/`。
+5. **價格調整:** E 建議本地存未調整價,另外套用拆股;不做股息調整。
 
 ## 8. 文件優先次序
 
@@ -140,5 +156,5 @@ S3 現有程式碼目前在根目錄的 `s3/`、`scripts/`、`tests/`。是否�
 ## 9. 工作方式
 
 - 開工前先用幾句話說明你理解的範圍與步驟,等用戶確認。
-- S3 的檢查指令:`.\.venv\Scripts\python.exe -I -m pytest`、`ruff check`。
+- S3 的檢查:`pytest`(39 個測試)與 `ruff check`,用根目錄的 `.venv` 執行。跑 `pytest` 不要加 `-I`(會找不到 `s3` 套件)。
 - 本檔內容有變動(狀態、決定、目錄)時,提醒用戶更新,不要自行改寫第 6、7 節。
