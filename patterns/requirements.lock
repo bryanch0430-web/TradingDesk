@@ -1,0 +1,23 @@
+# patterns environment lock (Python 3.13.1, base C:\Users\Bryan\AppData\Local\Programs\Python\Python313)
+# Generated 2026-11-25 with: pip install -c ../requirements.lock exchange_calendars requests PyYAML pytest ruff==0.17.5
+certifi==2026.10.23
+charset-normalizer==3.5.2
+colorama==0.4.6
+exchange_calendars==4.13.2
+idna==3.20
+iniconfig==2.3.1
+korean_lunar_calendar==0.4.0
+numpy==2.5.4
+packaging==26.3
+pandas==3.1.1
+pluggy==1.7.0
+Pygments==2.21.0
+pyluach==2.3.0
+pytest==9.2.0
+python-dateutil==4.0.0
+PyYAML==6.0.4
+requests==2.34.2
+ruff==0.17.5
+toolz==1.2.0
+tzdata==2025.3
+urllib3==2.8.0

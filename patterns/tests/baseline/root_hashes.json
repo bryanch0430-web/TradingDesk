@@ -1,0 +1,5 @@
+{
+  "_note": "Baseline SHA-256 of root files patterns must never change (CLAUDE.md section 6 rule 3). Recorded 2026-11-25 at step 0.",
+  "requirements.lock": "1e28509f101f306e8c4b512d78dfeda188e1bbfe5292c7fcfa875b395a424d51",
+  "pyproject.toml": "57969e3de4b4cfa74d4f02b4458646dae5f3672930ec1b25d2c48037446791a7"
+}

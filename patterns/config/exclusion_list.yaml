@@ -1,0 +1,11 @@
+# Hard exclusion list (PATTERNS_SPEC.md section 4 item 2; CLAUDE.md section 6 rule 4).
+# Second line of defence: the type whitelist (common stock / ADR only) already drops every ETF.
+# Enforced at the fetch layer and at the universe layer. Changing this list needs a new spec version.
+symbols:
+  - QQQ
+  - QQQM
+  - TQQQ
+  - SQQQ
+  - QLD
+  - QID
+  - PSQ
