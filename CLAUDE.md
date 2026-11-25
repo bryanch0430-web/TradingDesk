@@ -95,7 +95,7 @@ S3 現有程式碼目前在根目錄的 `s3/`、`scripts/`、`tests/`。是否�
 ## 6. 隔離規則(硬性)
 
 1. **不互相匯入。** `patterns` 不得匯入 `s3` 的任何模組,反之亦然。要有一個測試強制檢查。
-2. **資料分開。** patterns 只讀寫 `data/patterns/` 與 `logs/patterns/`,完全不讀 S3 的資料檔。
+2. **資料分開。** patterns 只讀寫 `data/patterns/` 與 `logs/patterns/`,完全不讀 S3 的資料檔。另可唯讀自己的 patterns/config/。
 3. **環境分開。** patterns 用自己的虛擬環境與鎖定檔。不得更改根目錄的 `requirements.lock` 與 `.venv`(S3 的可重現性依賴它們)。
 4. **公佈日規則全 Repo 適用。** 不得計算、輸出、列印或繪出 CPI / 就業報告公佈日 QQQ 在 09:30 之後的回報、最高、最低、收盤價,或隔日可反推收盤的欄位。
    - 落實方式:S3 進行期間,patterns 的標的池排除 QQQ 及 Nasdaq-100 連結產品(至少 QQQ、TQQQ、SQQQ),並以測試強制。
