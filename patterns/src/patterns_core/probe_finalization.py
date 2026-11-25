@@ -133,9 +133,62 @@ def sample(date: str) -> int:
     return 0
 
 
+def age_scan(dates: list[str]) -> int:
+    """Spec 3.8 step 0: status and volume integrality for a few recent dates. Counts only; nothing saved."""
+    key = os.environ.get(KEY_ENV)
+    if not key:
+        print(f"{KEY_ENV} is not set; nothing was requested.")
+        return 2
+    started = dt.datetime.now(dt.UTC)
+    c = Client(key)
+    summary: dict = {"purpose": "spec 3.8 step 0 age scan", "started_utc": started.isoformat(), "dates": {}}
+    try:
+        for date in dates:
+            r, rec = c.get(
+                f"grouped_{date}",
+                f"/v2/aggs/grouped/locale/us/market/stocks/{date}",
+                {"adjusted": "false", "include_otc": "false"},
+            )
+            if r is None:
+                summary["dates"][date] = {"http_status": None}
+                continue
+            body = _json(r)
+            rows = body.get("results") or []
+            non_int = sum(
+                1 for x in rows if x.get("v") is not None and Decimal(x["v"]) != Decimal(x["v"]).to_integral()
+            )
+            summary["dates"][date] = {
+                "http_status": r.status_code,
+                "api_status": body.get("status"),
+                "fetched_utc": rec["at_utc"],
+                "rows_total": len(rows),
+                "volume_non_integer": non_int,
+                "volume_all_integer": bool(rows) and non_int == 0,
+                "volume_literal_format": dict(
+                    Counter(
+                        "exponent" if "e" in t.lower() else "decimal" if "." in t else "integer"
+                        for t in VOLUME_TOKEN.findall(r.text)
+                    )
+                ),
+            }
+    except Stop429 as exc:
+        summary["stopped_on_429"] = str(exc)
+    summary["finished_utc"] = dt.datetime.now(dt.UTC).isoformat()
+    summary["calls"] = [{k: v for k, v in call.items() if k != "rate_headers"} for call in c.calls]
+    text = json.dumps(summary, indent=2, ensure_ascii=False, default=str) + "\n"
+    out = paths.save_text(paths.logs_path(f"probe_38_age_scan_{started:%Y%m%dT%H%M%SZ}.json"), text)
+    print(json.dumps({k: v for k, v in summary.items() if k != "calls"}, indent=2, default=str))
+    print(f"written: {out}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[0] == "--age-scan":
+        for d in argv[1:]:
+            dt.date.fromisoformat(d)
+        return age_scan(argv[1:])
     if len(argv) != 1:
-        print("usage: python -m patterns_core.probe_finalization YYYY-MM-DD")
+        print("usage: python -m patterns_core.probe_finalization YYYY-MM-DD | --age-scan D1 D2 ...")
         return 2
     dt.date.fromisoformat(argv[0])
     return sample(argv[0])
