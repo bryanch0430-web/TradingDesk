@@ -64,6 +64,14 @@ def test_s3_locations_are_rejected(_sandbox_root):
             paths.check(target)
 
 
+def test_save_text_writes_inside_and_refuses_outside(_sandbox_root):
+    target = paths.save_text(paths.logs_path("sub", "probe.json"), "{}\n")
+    assert target.read_bytes() == b"{}\n"
+    with pytest.raises(paths.PathOutsideSandbox):
+        paths.save_text(_sandbox_root / "logs" / "trial_and_data_access_log.jsonl", "x")
+    assert not (_sandbox_root / "logs" / "trial_and_data_access_log.jsonl").exists()
+
+
 def test_symlink_escape_is_rejected(_sandbox_root):
     outside = _sandbox_root / "data" / "raw"
     outside.mkdir()

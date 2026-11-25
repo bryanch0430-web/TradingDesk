@@ -1,0 +1,682 @@
+{
+  "started_utc": "2026-11-25T09:34:24.522450+00:00",
+  "base": "https://api.massive.com",
+  "spacing_s": 13.0,
+  "latest_closed_session": "2026-11-24",
+  "item4_ticker_types": {
+    "status": 200,
+    "types": [
+      {
+        "code": "CS",
+        "description": "Common Stock"
+      },
+      {
+        "code": "PFD",
+        "description": "Preferred Stock"
+      },
+      {
+        "code": "WARRANT",
+        "description": "Warrant"
+      },
+      {
+        "code": "RIGHT",
+        "description": "Rights"
+      },
+      {
+        "code": "BOND",
+        "description": "Corporate Bond"
+      },
+      {
+        "code": "ETF",
+        "description": "Exchange Traded Fund"
+      },
+      {
+        "code": "ETN",
+        "description": "Exchange Traded Note"
+      },
+      {
+        "code": "ETV",
+        "description": "Exchange Traded Vehicle"
+      },
+      {
+        "code": "SP",
+        "description": "Structured Product"
+      },
+      {
+        "code": "ADRC",
+        "description": "American Depository Receipt Common"
+      },
+      {
+        "code": "ADRP",
+        "description": "American Depository Receipt Preferred"
+      },
+      {
+        "code": "ADRW",
+        "description": "American Depository Receipt Warrants"
+      },
+      {
+        "code": "ADRR",
+        "description": "American Depository Receipt Rights"
+      },
+      {
+        "code": "FUND",
+        "description": "Fund"
+      },
+      {
+        "code": "BASKET",
+        "description": "Basket"
+      },
+      {
+        "code": "UNIT",
+        "description": "Unit"
+      },
+      {
+        "code": "LT",
+        "description": "Liquidating Trust"
+      },
+      {
+        "code": "OS",
+        "description": "Ordinary Shares"
+      },
+      {
+        "code": "GDR",
+        "description": "Global Depository Receipts"
+      },
+      {
+        "code": "OTHER",
+        "description": "Other Security Type"
+      },
+      {
+        "code": "NYRS",
+        "description": "New York Registry Shares"
+      },
+      {
+        "code": "AGEN",
+        "description": "Agency Bond"
+      },
+      {
+        "code": "EQLK",
+        "description": "Equity Linked Bond"
+      },
+      {
+        "code": "ETS",
+        "description": "Single-security ETF"
+      }
+    ]
+  },
+  "item7_tickers": {
+    "CS": {
+      "pages": 6,
+      "counts": {
+        "rows": 5303,
+        "composite_figi": 4160,
+        "share_class_figi": 4160,
+        "both_figi": 4160,
+        "no_figi": 1143,
+        "market=stocks": 5303
+      },
+      "fields": [
+        "active",
+        "cik",
+        "composite_figi",
+        "currency_name",
+        "last_updated_utc",
+        "locale",
+        "market",
+        "name",
+        "primary_exchange",
+        "share_class_figi",
+        "ticker",
+        "type"
+      ]
+    },
+    "ADRC": {
+      "pages": 1,
+      "counts": {
+        "rows": 379,
+        "composite_figi": 378,
+        "share_class_figi": 377,
+        "both_figi": 377,
+        "no_figi": 1,
+        "market=stocks": 379
+      },
+      "fields": [
+        "active",
+        "cik",
+        "composite_figi",
+        "currency_name",
+        "last_updated_utc",
+        "locale",
+        "market",
+        "name",
+        "primary_exchange",
+        "share_class_figi",
+        "ticker",
+        "type"
+      ]
+    },
+    "ADRP": {
+      "pages": 1,
+      "counts": {},
+      "fields": []
+    },
+    "ADRW": {
+      "pages": 1,
+      "counts": {},
+      "fields": []
+    },
+    "ADRR": {
+      "pages": 1,
+      "counts": {},
+      "fields": []
+    }
+  },
+  "whitelist_size": 5682,
+  "grouped_latest": {
+    "status": 200,
+    "bytes": 1383284,
+    "api_status": "DELAYED",
+    "message": null,
+    "results_count": 12650,
+    "fields": [
+      "T",
+      "c",
+      "h",
+      "l",
+      "n",
+      "o",
+      "t",
+      "v",
+      "vw"
+    ],
+    "volume_literal_format": {
+      "integer": 782,
+      "decimal": 9328,
+      "exponent": 2540
+    },
+    "volume_non_integer_values": 11868,
+    "sentinel_1": {
+      "present": true,
+      "date_matches": true
+    },
+    "sentinel_2": {
+      "present": true,
+      "date_matches": true
+    },
+    "sentinel_3": {
+      "present": true,
+      "date_matches": true
+    },
+    "rows_with_t_on_requested_date": 12650,
+    "rows_with_t_on_other_date": 0,
+    "rows_in_type_whitelist": 5526,
+    "rows_on_exclusion_list": 7
+  },
+  "item3_boundary": {
+    "2024-11-20": {
+      "status": 403,
+      "bytes": 198,
+      "api_status": "NOT_AUTHORIZED",
+      "message": "Attempted to request data past historical entitlements. Please upgrade your plan at https://polygon.io/pricing",
+      "results_count": 0
+    },
+    "2024-11-22": {
+      "status": 403,
+      "bytes": 198,
+      "api_status": "NOT_AUTHORIZED",
+      "message": "Attempted to request data past historical entitlements. Please upgrade your plan at https://polygon.io/pricing",
+      "results_count": 0
+    },
+    "2024-11-25": {
+      "status": 200,
+      "bytes": 1108845,
+      "api_status": "OK",
+      "message": null,
+      "results_count": 10708,
+      "fields": [
+        "T",
+        "c",
+        "h",
+        "l",
+        "n",
+        "o",
+        "t",
+        "v",
+        "vw"
+      ],
+      "volume_literal_format": {
+        "integer": 8537,
+        "decimal": 0,
+        "exponent": 2171
+      },
+      "volume_non_integer_values": 0,
+      "sentinel_1": {
+        "present": true,
+        "date_matches": true
+      },
+      "sentinel_2": {
+        "present": true,
+        "date_matches": true
+      },
+      "sentinel_3": {
+        "present": true,
+        "date_matches": true
+      },
+      "rows_with_t_on_requested_date": 10708,
+      "rows_with_t_on_other_date": 0,
+      "rows_in_type_whitelist": 4486,
+      "rows_on_exclusion_list": 7
+    },
+    "2024-11-26": {
+      "status": 200,
+      "bytes": 1097747,
+      "api_status": "OK",
+      "message": null,
+      "results_count": 10626,
+      "fields": [
+        "T",
+        "c",
+        "h",
+        "l",
+        "n",
+        "o",
+        "t",
+        "v",
+        "vw"
+      ],
+      "volume_literal_format": {
+        "integer": 8814,
+        "decimal": 0,
+        "exponent": 1812
+      },
+      "volume_non_integer_values": 0,
+      "sentinel_1": {
+        "present": true,
+        "date_matches": true
+      },
+      "sentinel_2": {
+        "present": true,
+        "date_matches": true
+      },
+      "sentinel_3": {
+        "present": true,
+        "date_matches": true
+      },
+      "rows_with_t_on_requested_date": 10626,
+      "rows_with_t_on_other_date": 0,
+      "rows_in_type_whitelist": 4487,
+      "rows_on_exclusion_list": 7
+    },
+    "2024-11-27": {
+      "status": 200,
+      "bytes": 1096943,
+      "api_status": "OK",
+      "message": null,
+      "results_count": 10628,
+      "fields": [
+        "T",
+        "c",
+        "h",
+        "l",
+        "n",
+        "o",
+        "t",
+        "v",
+        "vw"
+      ],
+      "volume_literal_format": {
+        "integer": 8995,
+        "decimal": 0,
+        "exponent": 1633
+      },
+      "volume_non_integer_values": 0,
+      "sentinel_1": {
+        "present": true,
+        "date_matches": true
+      },
+      "sentinel_2": {
+        "present": true,
+        "date_matches": true
+      },
+      "sentinel_3": {
+        "present": true,
+        "date_matches": true
+      },
+      "rows_with_t_on_requested_date": 10628,
+      "rows_with_t_on_other_date": 0,
+      "rows_in_type_whitelist": 4479,
+      "rows_on_exclusion_list": 7
+    },
+    "2024-12-02": {
+      "status": 200,
+      "bytes": 1105797,
+      "api_status": "OK",
+      "message": null,
+      "results_count": 10690,
+      "fields": [
+        "T",
+        "c",
+        "h",
+        "l",
+        "n",
+        "o",
+        "t",
+        "v",
+        "vw"
+      ],
+      "volume_literal_format": {
+        "integer": 8749,
+        "decimal": 0,
+        "exponent": 1941
+      },
+      "volume_non_integer_values": 0,
+      "sentinel_1": {
+        "present": true,
+        "date_matches": true
+      },
+      "sentinel_2": {
+        "present": true,
+        "date_matches": true
+      },
+      "sentinel_3": {
+        "present": true,
+        "date_matches": true
+      },
+      "rows_with_t_on_requested_date": 10690,
+      "rows_with_t_on_other_date": 0,
+      "rows_in_type_whitelist": 4486,
+      "rows_on_exclusion_list": 7
+    }
+  },
+  "item5_splits": {
+    "status": 200,
+    "message": null,
+    "results_count": 10,
+    "fields": [
+      "execution_date",
+      "id",
+      "split_from",
+      "split_to",
+      "ticker"
+    ],
+    "has_next_url": true
+  },
+  "item5_splits_old": {
+    "status": 200,
+    "message": null,
+    "results_count": 10,
+    "fields": [
+      "execution_date",
+      "id",
+      "split_from",
+      "split_to",
+      "ticker"
+    ],
+    "has_next_url": true
+  },
+  "item6_delisted": {
+    "status": 200,
+    "message": null,
+    "results_count": 10,
+    "fields": [
+      "active",
+      "cik",
+      "composite_figi",
+      "currency_name",
+      "delisted_utc",
+      "last_updated_utc",
+      "locale",
+      "market",
+      "name",
+      "primary_exchange",
+      "share_class_figi",
+      "ticker",
+      "type"
+    ],
+    "has_next_url": true
+  },
+  "item7_ticker_events": {
+    "status": 200,
+    "message": null,
+    "result_fields": [
+      "cik",
+      "composite_figi",
+      "events",
+      "name"
+    ],
+    "event_types": [
+      "ticker_change"
+    ]
+  },
+  "item2_rate_test": {
+    "ok_before_first_429": 5,
+    "first_429_after_s": 5.21
+  },
+  "finished_utc": "2026-11-25T09:40:08.776979+00:00",
+  "calls": [
+    {
+      "label": "ticker_types",
+      "path": "/v3/reference/tickers/types",
+      "at_utc": "2026-11-25T09:34:24.697556+00:00",
+      "status": 200,
+      "seconds": 0.948,
+      "rate_headers": {}
+    },
+    {
+      "label": "tickers_CS_page1",
+      "path": "/v3/reference/tickers",
+      "at_utc": "2026-11-25T09:34:37.697793+00:00",
+      "status": 200,
+      "seconds": 1.123,
+      "rate_headers": {}
+    },
+    {
+      "label": "tickers_CS_page2",
+      "path": "/v3/reference/tickers?cursor=YWN0aXZlPXRydWUmYXA9JTVCJTIyQ0hDVCUyMiUyQyUyMjIwMjYtMTEtMjMlMjIlNUQmYXM9JTVCJTIyQ0hDVDAwMDE2MzE1NjklMjIlNUQmbGltaXQ9MTAwMCZtYXJrZXQ9c3RvY2tzJnNvcnQ9dGlja2VyJnR5cGU9Q1M",
+      "at_utc": "2026-11-25T09:34:50.697906+00:00",
+      "status": 200,
+      "seconds": 1.213,
+      "rate_headers": {}
+    },
+    {
+      "label": "tickers_CS_page3",
+      "path": "/v3/reference/tickers?cursor=YWN0aXZlPXRydWUmYXA9JTVCJTIyR0VNSSUyMiUyQyUyMjIwMjYtMTEtMjMlMjIlNUQmYXM9JTVCJTIyR0VNSTAwMDIwNTU1OTIlMjIlNUQmbGltaXQ9MTAwMCZtYXJrZXQ9c3RvY2tzJnNvcnQ9dGlja2VyJnR5cGU9Q1M",
+      "at_utc": "2026-11-25T09:35:03.698441+00:00",
+      "status": 200,
+      "seconds": 1.055,
+      "rate_headers": {}
+    },
+    {
+      "label": "tickers_CS_page4",
+      "path": "/v3/reference/tickers?cursor=YWN0aXZlPXRydWUmYXA9JTVCJTIyTUVTSCUyMiUyQyUyMjIwMjYtMTEtMjMlMjIlNUQmYXM9JTVCJTIyTUVTSDAwMDIwODE0NjglMjIlNUQmbGltaXQ9MTAwMCZtYXJrZXQ9c3RvY2tzJnNvcnQ9dGlja2VyJnR5cGU9Q1M",
+      "at_utc": "2026-11-25T09:35:16.698921+00:00",
+      "status": 200,
+      "seconds": 0.99,
+      "rate_headers": {}
+    },
+    {
+      "label": "tickers_CS_page5",
+      "path": "/v3/reference/tickers?cursor=YWN0aXZlPXRydWUmYXA9JTVCJTIyUkVBWCUyMiUyQyUyMjIwMjYtMTEtMjMlMjIlNUQmYXM9JTVCJTIyUkVBWDAwMDIxMzYzODclMjIlNUQmbGltaXQ9MTAwMCZtYXJrZXQ9c3RvY2tzJnNvcnQ9dGlja2VyJnR5cGU9Q1M",
+      "at_utc": "2026-11-25T09:35:29.699278+00:00",
+      "status": 200,
+      "seconds": 1.256,
+      "rate_headers": {}
+    },
+    {
+      "label": "tickers_CS_page6",
+      "path": "/v3/reference/tickers?cursor=YWN0aXZlPXRydWUmYXA9JTVCJTIyVk5SWCUyMiUyQyUyMjIwMjYtMTEtMjMlMjIlNUQmYXM9JTVCJTIyVk5SWDAwMDAwOTMzMTQlMjIlNUQmbGltaXQ9MTAwMCZtYXJrZXQ9c3RvY2tzJnNvcnQ9dGlja2VyJnR5cGU9Q1M",
+      "at_utc": "2026-11-25T09:35:42.699536+00:00",
+      "status": 200,
+      "seconds": 0.992,
+      "rate_headers": {}
+    },
+    {
+      "label": "tickers_ADRC_page1",
+      "path": "/v3/reference/tickers",
+      "at_utc": "2026-11-25T09:35:55.699728+00:00",
+      "status": 200,
+      "seconds": 0.97,
+      "rate_headers": {}
+    },
+    {
+      "label": "tickers_ADRP_page1",
+      "path": "/v3/reference/tickers",
+      "at_utc": "2026-11-25T09:36:08.699866+00:00",
+      "status": 200,
+      "seconds": 0.918,
+      "rate_headers": {}
+    },
+    {
+      "label": "tickers_ADRW_page1",
+      "path": "/v3/reference/tickers",
+      "at_utc": "2026-11-25T09:36:21.700377+00:00",
+      "status": 200,
+      "seconds": 0.858,
+      "rate_headers": {}
+    },
+    {
+      "label": "tickers_ADRR_page1",
+      "path": "/v3/reference/tickers",
+      "at_utc": "2026-11-25T09:36:34.700579+00:00",
+      "status": 200,
+      "seconds": 0.945,
+      "rate_headers": {}
+    },
+    {
+      "label": "grouped_2026-11-24",
+      "path": "/v2/aggs/grouped/locale/us/market/stocks/2026-11-24",
+      "at_utc": "2026-11-25T09:36:47.700860+00:00",
+      "status": 200,
+      "seconds": 1.759,
+      "rate_headers": {}
+    },
+    {
+      "label": "grouped_2024-11-20",
+      "path": "/v2/aggs/grouped/locale/us/market/stocks/2024-11-20",
+      "at_utc": "2026-11-25T09:37:00.701100+00:00",
+      "status": 403,
+      "seconds": 0.857,
+      "rate_headers": {}
+    },
+    {
+      "label": "grouped_2024-11-22",
+      "path": "/v2/aggs/grouped/locale/us/market/stocks/2024-11-22",
+      "at_utc": "2026-11-25T09:37:13.701378+00:00",
+      "status": 403,
+      "seconds": 0.871,
+      "rate_headers": {}
+    },
+    {
+      "label": "grouped_2024-11-25",
+      "path": "/v2/aggs/grouped/locale/us/market/stocks/2024-11-25",
+      "at_utc": "2026-11-25T09:37:26.701550+00:00",
+      "status": 200,
+      "seconds": 1.579,
+      "rate_headers": {}
+    },
+    {
+      "label": "grouped_2024-11-26",
+      "path": "/v2/aggs/grouped/locale/us/market/stocks/2024-11-26",
+      "at_utc": "2026-11-25T09:37:39.701811+00:00",
+      "status": 200,
+      "seconds": 1.729,
+      "rate_headers": {}
+    },
+    {
+      "label": "grouped_2024-11-27",
+      "path": "/v2/aggs/grouped/locale/us/market/stocks/2024-11-27",
+      "at_utc": "2026-11-25T09:37:52.702732+00:00",
+      "status": 200,
+      "seconds": 1.691,
+      "rate_headers": {}
+    },
+    {
+      "label": "grouped_2024-12-02",
+      "path": "/v2/aggs/grouped/locale/us/market/stocks/2024-12-02",
+      "at_utc": "2026-11-25T09:38:05.702829+00:00",
+      "status": 200,
+      "seconds": 1.72,
+      "rate_headers": {}
+    },
+    {
+      "label": "splits",
+      "path": "/v3/reference/splits",
+      "at_utc": "2026-11-25T09:38:18.704962+00:00",
+      "status": 200,
+      "seconds": 0.866,
+      "rate_headers": {}
+    },
+    {
+      "label": "splits_old",
+      "path": "/v3/reference/splits",
+      "at_utc": "2026-11-25T09:38:31.705255+00:00",
+      "status": 200,
+      "seconds": 0.861,
+      "rate_headers": {}
+    },
+    {
+      "label": "delisted",
+      "path": "/v3/reference/tickers",
+      "at_utc": "2026-11-25T09:38:44.705771+00:00",
+      "status": 200,
+      "seconds": 0.95,
+      "rate_headers": {}
+    },
+    {
+      "label": "ticker_events",
+      "path": "/vX/reference/tickers/META/events",
+      "at_utc": "2026-11-25T09:38:57.706063+00:00",
+      "status": 200,
+      "seconds": 0.862,
+      "rate_headers": {}
+    },
+    {
+      "label": "rate_test_1",
+      "path": "/v3/reference/tickers/types",
+      "at_utc": "2026-11-25T09:40:03.569326+00:00",
+      "status": 200,
+      "seconds": 0.861,
+      "rate_headers": {}
+    },
+    {
+      "label": "rate_test_2",
+      "path": "/v3/reference/tickers/types",
+      "at_utc": "2026-11-25T09:40:04.430551+00:00",
+      "status": 200,
+      "seconds": 0.881,
+      "rate_headers": {}
+    },
+    {
+      "label": "rate_test_3",
+      "path": "/v3/reference/tickers/types",
+      "at_utc": "2026-11-25T09:40:05.312399+00:00",
+      "status": 200,
+      "seconds": 0.831,
+      "rate_headers": {}
+    },
+    {
+      "label": "rate_test_4",
+      "path": "/v3/reference/tickers/types",
+      "at_utc": "2026-11-25T09:40:06.144028+00:00",
+      "status": 200,
+      "seconds": 0.881,
+      "rate_headers": {}
+    },
+    {
+      "label": "rate_test_5",
+      "path": "/v3/reference/tickers/types",
+      "at_utc": "2026-11-25T09:40:07.025158+00:00",
+      "status": 200,
+      "seconds": 0.89,
+      "rate_headers": {}
+    },
+    {
+      "label": "rate_test_6",
+      "path": "/v3/reference/tickers/types",
+      "at_utc": "2026-11-25T09:40:07.915527+00:00",
+      "status": 429,
+      "seconds": 0.86,
+      "rate_headers": {}
+    }
+  ]
+}

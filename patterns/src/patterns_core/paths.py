@@ -39,6 +39,14 @@ def check(path: str | os.PathLike[str]) -> Path:
     raise PathOutsideSandbox(f"path is outside data/patterns and logs/patterns: {resolved}")
 
 
+def save_text(path: str | os.PathLike[str], text: str) -> Path:
+    """Write UTF-8 text (LF line endings) to a checked path, creating parent folders inside the sandbox."""
+    target = check(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="\n")
+    return target
+
+
 def data_path(*parts: str) -> Path:
     return check(allowed_roots()[0].joinpath(*parts))
 
