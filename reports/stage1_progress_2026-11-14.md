@@ -11,7 +11,7 @@ Passing the program checks does not show any edge. No post-09:30 announcement-da
 | Raw files (R4) | SHA-256 plus download time; browser downloads labelled as such | `logs/raw_download_manifest.jsonl` |
 | Frozen files | C4 stress, event list (parquet + csv), C5 counts, monthly skeleton | `logs/freeze_archive_sha256.txt` |
 | Reproducibility | Re-running 1.3 gives a byte-identical cleaned table (SHA-256 `76a3af036d15…`) | log |
-| Tests | `pytest`: 38 passed; `ruff check`: clean | — |
+| Tests | `pytest`: 39 passed (corrected 2026-11-25; this row previously said 38); `ruff check`: clean | — |
 
 ## 1.2 Release calendar (1999-03-10 to 2026-11-13)
 - BLS archive: CPI and Employment releases from 1994. Release date = the date code in each file name (`archives/*_MMDDYYYY`, `history/*_MMDDYY(YY).txt`).
