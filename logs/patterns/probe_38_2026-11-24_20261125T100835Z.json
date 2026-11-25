@@ -1,0 +1,133 @@
+{
+  "purpose": "spec 3.8 finalization sample",
+  "date": "2026-11-24",
+  "started_utc": "2026-11-25T10:08:35.553040+00:00",
+  "whitelist_stats": {
+    "CS": {
+      "pages": 6,
+      "rows": 5303
+    },
+    "ADRC": {
+      "pages": 1,
+      "rows": 379
+    },
+    "OS": {
+      "pages": 1,
+      "rows": 0
+    },
+    "NYRS": {
+      "pages": 1,
+      "rows": 0
+    },
+    "GDR": {
+      "pages": 1,
+      "rows": 0
+    }
+  },
+  "whitelist_size": 5682,
+  "grouped": {
+    "http_status": 200,
+    "api_status": "DELAYED",
+    "fetched_utc": "2026-11-25T10:10:45.555218+00:00",
+    "rows_total": 12650,
+    "rows_kept": 5528,
+    "volume_non_integer_kept": 5342,
+    "volume_literal_format_all_rows": {
+      "exponent": 2540,
+      "decimal": 9328,
+      "integer": 782
+    }
+  },
+  "saved": {
+    "bars": {
+      "file": "data/patterns/probe/grouped_2026-11-24_20261125T100835Z.json.gz",
+      "sha256": "bde6e51c70494c291bb2db15d6708598bbc43a114d43a3d19096d392124f918b",
+      "bytes": 186050
+    },
+    "whitelist": {
+      "file": "data/patterns/probe/tickers_snapshot_20261125T100835Z.json.gz",
+      "sha256": "3bd65d1ef9366c918ca795e06072adfa1e7e2bf2433cf85397106f5a8dc6da42",
+      "bytes": 45199
+    }
+  },
+  "finished_utc": "2026-11-25T10:10:47.572921+00:00",
+  "calls": [
+    {
+      "label": "tickers_CS_page1",
+      "path": "/v3/reference/tickers",
+      "at_utc": "2026-11-25T10:08:35.553087+00:00",
+      "status": 200,
+      "seconds": 1.324
+    },
+    {
+      "label": "tickers_CS_page2",
+      "path": "/v3/reference/tickers?cursor=YWN0aXZlPXRydWUmYXA9JTVCJTIyQ0hDVCUyMiUyQyUyMjIwMjYtMTEtMjQlMjIlNUQmYXM9JTVCJTIyQ0hDVDAwMDE2MzE1NjklMjIlNUQmbGltaXQ9MTAwMCZtYXJrZXQ9c3RvY2tzJnNvcnQ9dGlja2VyJnR5cGU9Q1M",
+      "at_utc": "2026-11-25T10:08:48.553325+00:00",
+      "status": 200,
+      "seconds": 1.22
+    },
+    {
+      "label": "tickers_CS_page3",
+      "path": "/v3/reference/tickers?cursor=YWN0aXZlPXRydWUmYXA9JTVCJTIyR0VOJTIyJTJDJTIyMjAyNi0xMS0yNCUyMiU1RCZhcz0lNUIlMjJHRU4wMDAwODQ5Mzk5JTIyJTVEJmxpbWl0PTEwMDAmbWFya2V0PXN0b2NrcyZzb3J0PXRpY2tlciZ0eXBlPUNT",
+      "at_utc": "2026-11-25T10:09:01.553785+00:00",
+      "status": 200,
+      "seconds": 1.168
+    },
+    {
+      "label": "tickers_CS_page4",
+      "path": "/v3/reference/tickers?cursor=YWN0aXZlPXRydWUmYXA9JTVCJTIyTUVUQSUyMiUyQyUyMjIwMjYtMTEtMjQlMjIlNUQmYXM9JTVCJTIyTUVUQTAwMDEzMjY4MDElMjIlNUQmbGltaXQ9MTAwMCZtYXJrZXQ9c3RvY2tzJnNvcnQ9dGlja2VyJnR5cGU9Q1M",
+      "at_utc": "2026-11-25T10:09:14.554002+00:00",
+      "status": 200,
+      "seconds": 1.128
+    },
+    {
+      "label": "tickers_CS_page5",
+      "path": "/v3/reference/tickers?cursor=YWN0aXZlPXRydWUmYXA9JTVCJTIyUkVBWCUyMiUyQyUyMjIwMjYtMTEtMjQlMjIlNUQmYXM9JTVCJTIyUkVBWDAwMDIxMzYzODclMjIlNUQmbGltaXQ9MTAwMCZtYXJrZXQ9c3RvY2tzJnNvcnQ9dGlja2VyJnR5cGU9Q1M",
+      "at_utc": "2026-11-25T10:09:27.554062+00:00",
+      "status": 200,
+      "seconds": 1.239
+    },
+    {
+      "label": "tickers_CS_page6",
+      "path": "/v3/reference/tickers?cursor=YWN0aXZlPXRydWUmYXA9JTVCJTIyVk5SWCUyMiUyQyUyMjIwMjYtMTEtMjQlMjIlNUQmYXM9JTVCJTIyVk5SWDAwMDAwOTMzMTQlMjIlNUQmbGltaXQ9MTAwMCZtYXJrZXQ9c3RvY2tzJnNvcnQ9dGlja2VyJnR5cGU9Q1M",
+      "at_utc": "2026-11-25T10:09:40.554198+00:00",
+      "status": 200,
+      "seconds": 1.034
+    },
+    {
+      "label": "tickers_ADRC_page1",
+      "path": "/v3/reference/tickers",
+      "at_utc": "2026-11-25T10:09:53.554440+00:00",
+      "status": 200,
+      "seconds": 1.164
+    },
+    {
+      "label": "tickers_OS_page1",
+      "path": "/v3/reference/tickers",
+      "at_utc": "2026-11-25T10:10:06.554791+00:00",
+      "status": 200,
+      "seconds": 0.843
+    },
+    {
+      "label": "tickers_NYRS_page1",
+      "path": "/v3/reference/tickers",
+      "at_utc": "2026-11-25T10:10:19.555089+00:00",
+      "status": 200,
+      "seconds": 0.881
+    },
+    {
+      "label": "tickers_GDR_page1",
+      "path": "/v3/reference/tickers",
+      "at_utc": "2026-11-25T10:10:32.555184+00:00",
+      "status": 200,
+      "seconds": 0.925
+    },
+    {
+      "label": "grouped_2026-11-24",
+      "path": "/v2/aggs/grouped/locale/us/market/stocks/2026-11-24",
+      "at_utc": "2026-11-25T10:10:45.555218+00:00",
+      "status": 200,
+      "seconds": 1.817
+    }
+  ]
+}

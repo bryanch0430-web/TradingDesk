@@ -29,6 +29,12 @@ def test_exclusion_list_contents():
     assert symbols == SPEC_LIST
 
 
+def test_probe_constants_match_exclusion_list():
+    from patterns_core import probe_massive
+
+    assert probe_massive.EXCLUDED == _exclusion_list()
+
+
 def _output_files():
     for base in (REPO / "data" / "patterns", REPO / "logs" / "patterns"):
         if base.exists():

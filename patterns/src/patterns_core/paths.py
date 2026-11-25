@@ -47,6 +47,15 @@ def save_text(path: str | os.PathLike[str], text: str) -> Path:
     return target
 
 
+def save_bytes_new(path: str | os.PathLike[str], data: bytes) -> Path:
+    """Write bytes to a checked path that must not exist yet (write-once files such as raw snapshots)."""
+    target = check(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("xb") as fh:
+        fh.write(data)
+    return target
+
+
 def data_path(*parts: str) -> Path:
     return check(allowed_roots()[0].joinpath(*parts))
 
