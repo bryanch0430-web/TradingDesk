@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+# Data stays out of git; integrity is tracked by SHA-256 in logs/.
+data/

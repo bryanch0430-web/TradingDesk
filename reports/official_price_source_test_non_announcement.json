@@ -1,0 +1,109 @@
+{
+  "label": "official price source test - between-source differences only, no verdict",
+  "non_announcement_days_per_source": {
+    "massive_b": 455,
+    "nasdaq_c": 455,
+    "yfinance_d": 455
+  },
+  "auction_identifiable": {
+    "massive_b": "no flag in daily bars",
+    "nasdaq_c": "no flag in website table",
+    "yfinance_d": "no flag",
+    "ibkr_a": "see tick probe"
+  },
+  "pairs": {
+    "massive_b vs nasdaq_c": {
+      "common_days": 455,
+      "open": {
+        "mean_abs_bps": 0.0,
+        "median_abs_bps": 0.0,
+        "max_abs_bps": 0.0,
+        "share_le_1bp": 1.0,
+        "days_gt_1bp": 0,
+        "largest_5": {
+          "2024-11-15": 0.0,
+          "2024-11-18": 0.0,
+          "2024-11-19": 0.0,
+          "2024-11-20": 0.0,
+          "2024-11-21": 0.0
+        }
+      },
+      "close": {
+        "mean_abs_bps": 0.0,
+        "median_abs_bps": 0.0,
+        "max_abs_bps": 0.0,
+        "share_le_1bp": 1.0,
+        "days_gt_1bp": 0,
+        "largest_5": {
+          "2024-11-15": 0.0,
+          "2024-11-18": 0.0,
+          "2024-11-19": 0.0,
+          "2024-11-20": 0.0,
+          "2024-11-21": 0.0
+        }
+      }
+    },
+    "massive_b vs yfinance_d": {
+      "common_days": 455,
+      "open": {
+        "mean_abs_bps": 0.003,
+        "median_abs_bps": 0.0,
+        "max_abs_bps": 0.093,
+        "share_le_1bp": 1.0,
+        "days_gt_1bp": 0,
+        "largest_5": {
+          "2025-02-14": 0.09,
+          "2025-08-29": 0.09,
+          "2026-03-09": 0.08,
+          "2026-02-17": 0.08,
+          "2026-02-23": 0.08
+        }
+      },
+      "close": {
+        "mean_abs_bps": 0.0,
+        "median_abs_bps": 0.0,
+        "max_abs_bps": 0.001,
+        "share_le_1bp": 1.0,
+        "days_gt_1bp": 0,
+        "largest_5": {
+          "2024-12-18": 0.0,
+          "2025-05-27": 0.0,
+          "2025-02-04": 0.0,
+          "2024-12-13": 0.0,
+          "2025-06-24": 0.0
+        }
+      }
+    },
+    "nasdaq_c vs yfinance_d": {
+      "common_days": 455,
+      "open": {
+        "mean_abs_bps": 0.003,
+        "median_abs_bps": 0.0,
+        "max_abs_bps": 0.093,
+        "share_le_1bp": 1.0,
+        "days_gt_1bp": 0,
+        "largest_5": {
+          "2025-02-14": 0.09,
+          "2025-08-29": 0.09,
+          "2026-03-09": 0.08,
+          "2026-02-17": 0.08,
+          "2026-02-23": 0.08
+        }
+      },
+      "close": {
+        "mean_abs_bps": 0.0,
+        "median_abs_bps": 0.0,
+        "max_abs_bps": 0.001,
+        "share_le_1bp": 1.0,
+        "days_gt_1bp": 0,
+        "largest_5": {
+          "2024-12-18": 0.0,
+          "2025-05-27": 0.0,
+          "2025-02-04": 0.0,
+          "2024-12-13": 0.0,
+          "2025-06-24": 0.0
+        }
+      }
+    }
+  }
+}

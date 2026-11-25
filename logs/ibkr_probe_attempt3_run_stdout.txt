@@ -1,0 +1,126 @@
+{
+ "status": "TICKS_RECEIVED",
+ "errors": [
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:usfarm.nj"
+  },
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:hfarm"
+  },
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:usopt.nj"
+  },
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:usfarm"
+  },
+  {
+   "code": 2106,
+   "msg": "HMDS data farm connection is OK:euhmds"
+  },
+  {
+   "code": 2106,
+   "msg": "HMDS data farm connection is OK:apachmds"
+  },
+  {
+   "code": 2106,
+   "msg": "HMDS data farm connection is OK:ushmds"
+  },
+  {
+   "code": 2106,
+   "msg": "HMDS data farm connection is OK:fundfarm"
+  },
+  {
+   "code": 2158,
+   "msg": "Sec-def data farm connection is OK:secdefhk"
+  }
+ ],
+ "n_ticks": {
+  "open": 1017,
+  "close": 0
+ },
+ "open_time_range": [
+  "2026-11-12 14:30:00+00:00",
+  "2026-11-12 14:30:00+00:00"
+ ],
+ "open_condition_combos": [
+  {
+   "exchange": "ARCA",
+   "conditions": " F I",
+   "n": 91
+  },
+  {
+   "exchange": "ARCA",
+   "conditions": " F  ",
+   "n": 70
+  },
+  {
+   "exchange": "NASDAQ",
+   "conditions": " FT ",
+   "n": 69
+  },
+  {
+   "exchange": "NASDAQ",
+   "conditions": " FTI",
+   "n": 67
+  },
+  {
+   "exchange": "ARCA",
+   "conditions": "   I",
+   "n": 55
+  },
+  {
+   "exchange": "ARCA",
+   "conditions": "",
+   "n": 53
+  },
+  {
+   "exchange": "DRCTEDGE",
+   "conditions": "   I",
+   "n": 49
+  },
+  {
+   "exchange": "FINRA",
+   "conditions": "   I",
+   "n": 48
+  },
+  {
+   "exchange": "BATS",
+   "conditions": " F  ",
+   "n": 46
+  },
+  {
+   "exchange": "BYX",
+   "conditions": " F  ",
+   "n": 39
+  },
+  {
+   "exchange": "NASDAQ",
+   "conditions": "  TI",
+   "n": 32
+  },
+  {
+   "exchange": "NASDAQ",
+   "conditions": "  T ",
+   "n": 30
+  },
+  {
+   "exchange": "MEMX",
+   "conditions": " F I",
+   "n": 21
+  },
+  {
+   "exchange": "EDGEA",
+   "conditions": " F  ",
+   "n": 19
+  },
+  {
+   "exchange": "MEMX",
+   "conditions": " F  ",
+   "n": 18
+  }
+ ]
+}

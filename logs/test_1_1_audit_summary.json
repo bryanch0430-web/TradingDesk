@@ -1,0 +1,178 @@
+{
+  "yfinance": {
+    "source": "yfinance",
+    "rows": 6965,
+    "first": "1999-03-10",
+    "last": "2026-11-13",
+    "columns": [
+      "Open",
+      "High",
+      "Low",
+      "Close",
+      "Adj Close",
+      "Volume",
+      "Dividends",
+      "Stock Splits",
+      "Capital Gains"
+    ],
+    "duplicates": [],
+    "missing_sessions_count": 0,
+    "missing_sessions": [],
+    "non_session_rows": [],
+    "missing_open_close": 0,
+    "volume_zero": 0,
+    "volume_negative": 0,
+    "ohlc_violation": 0,
+    "ohlc_violation_dates_safe": [],
+    "ohlc_violation_on_announcement_or_next_day": 0,
+    "outliers_total": 1,
+    "outliers_on_announcement_or_next_day": 0,
+    "outlier_examples_safe_days": [
+      {
+        "date": "2001-01-03",
+        "cc_return": 0.1684,
+        "z": 9.9
+      }
+    ]
+  },
+  "stooq": {
+    "source": "stooq",
+    "rows": 6964,
+    "first": "1999-03-10",
+    "last": "2026-11-13",
+    "columns": [
+      "Open",
+      "High",
+      "Low",
+      "Close",
+      "Volume"
+    ],
+    "duplicates": [],
+    "missing_sessions_count": 1,
+    "missing_sessions": [
+      "1999-11-16"
+    ],
+    "non_session_rows": [],
+    "missing_open_close": 0,
+    "volume_zero": 0,
+    "volume_negative": 0,
+    "ohlc_violation": 0,
+    "ohlc_violation_dates_safe": [],
+    "ohlc_violation_on_announcement_or_next_day": 0,
+    "outliers_total": 1,
+    "outliers_on_announcement_or_next_day": 0,
+    "outlier_examples_safe_days": [
+      {
+        "date": "2001-01-03",
+        "cc_return": 0.1686,
+        "z": 9.9
+      }
+    ]
+  },
+  "adjustment": {
+    "yf_adjclose_over_close_first_last": [
+      0.8418,
+      1.0
+    ],
+    "stooq_close_over_yf_close_first_last": [
+      0.8108,
+      1.0
+    ],
+    "interpretation": "ratio != 1 early, -> 1 late: that series is dividend-adjusted backwards",
+    "yf_split_rows": [
+      "2000-03-20"
+    ]
+  },
+  "continuity": {
+    "yfinance": [
+      {
+        "center": "2004-12-01",
+        "window": [
+          "2004-11-09",
+          "2004-12-22"
+        ],
+        "sessions_expected": 31,
+        "rows": 31,
+        "missing": [],
+        "duplicates": 0,
+        "max_abs_cc_return_safe_days": 0.0204,
+        "max_abs_gap_safe_days": 0.008,
+        "days_hidden_by_R2": 6
+      },
+      {
+        "center": "2011-03-23",
+        "window": [
+          "2011-03-02",
+          "2011-04-13"
+        ],
+        "sessions_expected": 31,
+        "rows": 31,
+        "missing": [],
+        "duplicates": 0,
+        "max_abs_cc_return_safe_days": 0.0241,
+        "max_abs_gap_safe_days": 0.0293,
+        "days_hidden_by_R2": 6
+      }
+    ],
+    "stooq": [
+      {
+        "center": "2004-12-01",
+        "window": [
+          "2004-11-09",
+          "2004-12-22"
+        ],
+        "sessions_expected": 31,
+        "rows": 31,
+        "missing": [],
+        "duplicates": 0,
+        "max_abs_cc_return_safe_days": 0.0205,
+        "max_abs_gap_safe_days": 0.008,
+        "days_hidden_by_R2": 6
+      },
+      {
+        "center": "2011-03-23",
+        "window": [
+          "2011-03-02",
+          "2011-04-13"
+        ],
+        "sessions_expected": 31,
+        "rows": 31,
+        "missing": [],
+        "duplicates": 0,
+        "max_abs_cc_return_safe_days": 0.0241,
+        "max_abs_gap_safe_days": 0.0293,
+        "days_hidden_by_R2": 6
+      }
+    ]
+  },
+  "cleaning_summary": {
+    "rows": 6965,
+    "exclude_data_error": 6,
+    "by_reason": {
+      "missing_open_close": 0,
+      "volume_zero": 0,
+      "ohlc_violation": 0,
+      "two_source_diff": 6
+    },
+    "div_events": 90,
+    "div_adjusted": 0,
+    "div_unknown": 90,
+    "first_warmup_ok_date": "2000-03-07",
+    "consecutive_announcement_days_g_kept": 4
+  },
+  "two_source": {
+    "common_days": 6964,
+    "flag_count_total": 6,
+    "flag_rate_total": 0.00086,
+    "flag_count_on_announcement_or_next_day": 1,
+    "flag_dates_safe_days": [
+      "2009-07-24",
+      "2009-07-27",
+      "2009-07-28",
+      "2009-07-29",
+      "2012-12-21"
+    ],
+    "yf_days_not_in_stooq": 1,
+    "note": "ex-dividend days included; tolerance 0.5% close-to-close"
+  }
+}

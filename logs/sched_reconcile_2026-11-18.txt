@@ -1,0 +1,55 @@
+API connection failed: ConnectionRefusedError(22, '遠端電腦拒絕網路連線。', None, 1225, None)
+Make sure API port on TWS/IBG is open
+Traceback (most recent call last):
+  File "C:\Users\Bryan\Documents\S3-event-research\scripts\paper_auction_order_test.py", line 218, in <module>
+    main()
+    ~~~~^^
+  File "C:\Users\Bryan\Documents\S3-event-research\scripts\paper_auction_order_test.py", line 102, in main
+    ib.connect("127.0.0.1", PORT, clientId=CLIENT_ID, readonly=(args.phase == "reconcile"), timeout=15)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Bryan\Documents\S3-event-research\.venv\Lib\site-packages\ib_async\ib.py", line 369, in connect
+    return self._run(
+           ~~~~~~~~~^
+        self.connectAsync(
+        ^^^^^^^^^^^^^^^^^^
+    ...<8 lines>...
+        )
+        ^
+    )
+    ^
+  File "C:\Users\Bryan\Documents\S3-event-research\.venv\Lib\site-packages\ib_async\ib.py", line 428, in _run
+    return util.run(*awaitables, timeout=self.RequestTimeout)
+           ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Bryan\Documents\S3-event-research\.venv\Lib\site-packages\ib_async\util.py", line 360, in run
+    result = loop.run_until_complete(task)
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\base_events.py", line 720, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "C:\Users\Bryan\Documents\S3-event-research\.venv\Lib\site-packages\ib_async\ib.py", line 2043, in connectAsync
+    await self.client.connectAsync(host, port, clientId, timeout)
+  File "C:\Users\Bryan\Documents\S3-event-research\.venv\Lib\site-packages\ib_async\client.py", line 216, in connectAsync
+    await asyncio.wait_for(self.conn.connectAsync(host, port), timeout)
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\Bryan\Documents\S3-event-research\.venv\Lib\site-packages\ib_async\connection.py", line 38, in connectAsync
+    self.transport, _ = await loop.create_connection(lambda: self, host, port)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\base_events.py", line 1161, in create_connection
+    raise exceptions[0]
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\base_events.py", line 1136, in create_connection
+    sock = await self._connect_sock(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+        exceptions, addrinfo, laddr_infos)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\base_events.py", line 1039, in _connect_sock
+    await self.sock_connect(sock, address)
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\proactor_events.py", line 726, in sock_connect
+    return await self._proactor.connect(sock, address)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\windows_events.py", line 804, in _poll
+    value = callback(transferred, key, ov)
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\windows_events.py", line 600, in finish_connect
+    ov.getresult()
+    ~~~~~~~~~~~~^^
+ConnectionRefusedError: [WinError 1225] 遠端電腦拒絕網路連線。

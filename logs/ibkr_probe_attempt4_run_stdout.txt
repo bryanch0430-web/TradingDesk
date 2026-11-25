@@ -1,0 +1,31 @@
+{
+ "status": "TICKS_RECEIVED",
+ "non_farm_errors": [],
+ "n_ticks_returned": 1210,
+ "returned_time_range_et": [
+  "2026-11-12 09:30:01-05:00",
+  "2026-11-12 09:30:02-05:00"
+ ],
+ "window_et": [
+  "09:30:01",
+  "09:30:10"
+ ],
+ "window_fully_covered": false,
+ "n_ticks_in_window": 1210,
+ "condition_chars_in_window": {
+  "I": "869",
+  "4": "367",
+  "F": "304",
+  "T": "46",
+  "O": "1",
+  "X": "1"
+ },
+ "opening_auction_hits_no_price": [
+  {
+   "time": "2026-11-12 14:30:01+00:00",
+   "exchange": "NASDAQ",
+   "conditions": " O X",
+   "size": 163570.0
+  }
+ ]
+}

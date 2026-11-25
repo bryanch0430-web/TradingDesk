@@ -1,0 +1,47 @@
+{
+  "label": "TIMING_ONLY - not a calibration result",
+  "n_outer": 50,
+  "seconds": 0.6721275000018068,
+  "seconds_per_outer_rep": 0.013442550000036135,
+  "estimated_hours_5x10000": 0.1867020833338352,
+  "report": {
+    "scenario": "TIMING_ONLY",
+    "n_outer": 50,
+    "B": 9999,
+    "M": 36,
+    "inner_seed_mode": "FIXED_SPEC_SEED",
+    "counts": {
+      "PASS": 1,
+      "BELOW": 0,
+      "INCONCLUSIVE": 49,
+      "UNAVAILABLE": 0,
+      "covered": 49
+    },
+    "rates": {
+      "pass_false_rate": 0.02,
+      "below_false_rate": 0.0,
+      "interval_available": 1.0,
+      "conditional_coverage": 0.98
+    },
+    "wilson95": {
+      "pass_false_rate": [
+        0.003539259271646236,
+        0.10495443589637815
+      ],
+      "below_false_rate": [
+        6.938893903907228e-18,
+        0.07134759913335872
+      ],
+      "interval_available": [
+        0.9286524008666414,
+        1.0
+      ],
+      "conditional_coverage": [
+        0.8950455641036219,
+        0.9964607407283539
+      ]
+    },
+    "seconds": 0.6721275000018068,
+    "note": "report-only; acceptance criteria pending A revision (B round 5)"
+  }
+}

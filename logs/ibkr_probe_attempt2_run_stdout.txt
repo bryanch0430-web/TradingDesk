@@ -1,0 +1,223 @@
+{
+ "status": "TICKS_RECEIVED",
+ "errors": [
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:usfarm.nj"
+  },
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:hfarm"
+  },
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:jfarm"
+  },
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:eufarm"
+  },
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:usfuture"
+  },
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:usopt.nj"
+  },
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:cashfarm"
+  },
+  {
+   "code": 2104,
+   "msg": "Market data farm connection is OK:usfarm"
+  },
+  {
+   "code": 2106,
+   "msg": "HMDS data farm connection is OK:euhmds"
+  },
+  {
+   "code": 2106,
+   "msg": "HMDS data farm connection is OK:apachmds"
+  },
+  {
+   "code": 2106,
+   "msg": "HMDS data farm connection is OK:ushmds"
+  },
+  {
+   "code": 2106,
+   "msg": "HMDS data farm connection is OK:fundfarm"
+  },
+  {
+   "code": 2158,
+   "msg": "Sec-def data farm connection is OK:secdefhk"
+  }
+ ],
+ "n_ticks": {
+  "open": 1017,
+  "close": 1040
+ },
+ "open_time_range": [
+  "2026-11-12 14:30:00+00:00",
+  "2026-11-12 14:30:00+00:00"
+ ],
+ "open_condition_combos": [
+  {
+   "exchange": "ARCA",
+   "conditions": " F I",
+   "n": 91
+  },
+  {
+   "exchange": "ARCA",
+   "conditions": " F  ",
+   "n": 70
+  },
+  {
+   "exchange": "NASDAQ",
+   "conditions": " FT ",
+   "n": 69
+  },
+  {
+   "exchange": "NASDAQ",
+   "conditions": " FTI",
+   "n": 67
+  },
+  {
+   "exchange": "ARCA",
+   "conditions": "   I",
+   "n": 55
+  },
+  {
+   "exchange": "ARCA",
+   "conditions": "",
+   "n": 53
+  },
+  {
+   "exchange": "DRCTEDGE",
+   "conditions": "   I",
+   "n": 49
+  },
+  {
+   "exchange": "FINRA",
+   "conditions": "   I",
+   "n": 48
+  },
+  {
+   "exchange": "BATS",
+   "conditions": " F  ",
+   "n": 46
+  },
+  {
+   "exchange": "BYX",
+   "conditions": " F  ",
+   "n": 39
+  },
+  {
+   "exchange": "NASDAQ",
+   "conditions": "  TI",
+   "n": 32
+  },
+  {
+   "exchange": "NASDAQ",
+   "conditions": "  T ",
+   "n": 30
+  },
+  {
+   "exchange": "MEMX",
+   "conditions": " F I",
+   "n": 21
+  },
+  {
+   "exchange": "EDGEA",
+   "conditions": " F  ",
+   "n": 19
+  },
+  {
+   "exchange": "MEMX",
+   "conditions": " F  ",
+   "n": 18
+  }
+ ],
+ "close_time_range": [
+  "2026-11-12 21:00:00+00:00",
+  "2026-11-12 21:02:57+00:00"
+ ],
+ "close_condition_combos": [
+  {
+   "exchange": "NASDAQ",
+   "conditions": "  T ",
+   "n": 192
+  },
+  {
+   "exchange": "ARCA",
+   "conditions": "  T ",
+   "n": 122
+  },
+  {
+   "exchange": "FINRA",
+   "conditions": "  TI",
+   "n": 109
+  },
+  {
+   "exchange": "NASDAQ",
+   "conditions": " FT ",
+   "n": 76
+  },
+  {
+   "exchange": "ARCA",
+   "conditions": "  TI",
+   "n": 70
+  },
+  {
+   "exchange": "ARCA",
+   "conditions": " FT ",
+   "n": 48
+  },
+  {
+   "exchange": "FINRA",
+   "conditions": "  T ",
+   "n": 41
+  },
+  {
+   "exchange": "ARCA",
+   "conditions": " FTI",
+   "n": 39
+  },
+  {
+   "exchange": "NASDAQ",
+   "conditions": " FTI",
+   "n": 35
+  },
+  {
+   "exchange": "BATS",
+   "conditions": " FT ",
+   "n": 28
+  },
+  {
+   "exchange": "DRCTEDGE",
+   "conditions": " FT ",
+   "n": 25
+  },
+  {
+   "exchange": "NASDAQ",
+   "conditions": "  TI",
+   "n": 24
+  },
+  {
+   "exchange": "BATS",
+   "conditions": "  T ",
+   "n": 21
+  },
+  {
+   "exchange": "BATS",
+   "conditions": " FTI",
+   "n": 21
+  },
+  {
+   "exchange": "DRCTEDGE",
+   "conditions": "  T ",
+   "n": 19
+  }
+ ]
+}
