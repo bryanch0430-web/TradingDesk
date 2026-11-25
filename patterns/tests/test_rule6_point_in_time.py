@@ -7,14 +7,19 @@ Static bans here (PATTERNS_SPEC.md section 11 item 6). Look-ahead through positi
 from __future__ import annotations
 
 import ast
+import datetime as dt
 from decimal import Decimal as D
 
 import pytest
 
 from helpers import REPO, SRC, lookahead_violations, parse, python_files
+from patterns_core import engine, sessions
 from patterns_core.bars import Bar, Split
 from patterns_core.components import compute
-from synthetic import lcg_bars
+from patterns_core.definitions import DEFAULTS
+from patterns_core.events import EventType, detection_events
+from patterns_core.universe import PRESETS
+from synthetic import Tape, lcg_bars
 
 
 @pytest.mark.parametrize("path", python_files(SRC), ids=lambda p: p.relative_to(REPO).as_posix())
@@ -84,11 +89,66 @@ def test_components_with_split_match_each_base_date():
                 assert abs(a / 3 - b) <= quantum, (bar.date, name, a, b)
 
 
-@pytest.mark.skip(reason="step 4: prefix invariance of the detectors (Flat Base, Pocket Pivot) on bars[:t]")
+# --- step 4: detectors and events ------------------------------------------------------------------
+
+
+def _market():
+    """Three hand-made identities: a Flat Base that breaks out, the same tape with a 2-for-1 split inside
+    the base, and a noisy uptrend that produces Pocket Pivot signals on some days."""
+    a = Tape()
+    a.uptrend()
+    first = a.next_day
+    a.flat(6)
+    a.add(99, 103, 98, 102)
+    a.flat(20, o=103, h=104, low=100, c=103)
+    split_day = a.bars[-23].date  # base day 5: the candidate already exists
+    raw = [
+        Bar(b.date, b.open * 2, b.high * 2, b.low * 2, b.close * 2, b.volume / 2) if b.date < split_day else b
+        for b in a.bars
+    ]
+    noisy = Tape()
+    for k in range(len(a.bars)):
+        c = D("40") * D("1.006") ** k * (1 + D(k % 5 - 2) / 100)
+        noisy.add(c, c * D("1.01"), c * D("0.99"), c, 1_500_000 + 250_000 * (k % 4))
+    market = [
+        engine.SymbolData("AAA|1", "AAA", tuple(a.bars)),
+        engine.SymbolData("BBB|1", "BBB", tuple(raw), (Split(split_day, D(1), D(2)),)),
+        engine.SymbolData("CCC|1", "CCC", tuple(noisy.bars)),
+    ]
+    return market, sessions.at(sessions.index(first) - 2), a.last_day
+
+
+def _upto(market, t):
+    return [
+        engine.SymbolData(s.symbol_key, s.symbol, tuple(b for b in s.bars if b.date <= t), s.splits)
+        for s in market
+    ]
+
+
+def _ctx(start):
+    return engine.Context(
+        DEFAULTS,
+        PRESETS["universe_v1_pilot"],
+        start=start,
+        exclusion=frozenset(),
+        clock=lambda: dt.datetime(2030, 1, 1, tzinfo=dt.UTC),
+    )
+
+
 def test_prefix_invariance_of_detectors():
-    raise NotImplementedError
+    market, start, end = _market()
+    full = engine.replay(market, _ctx(start), start, end)
+    assert {e.event_type for e in full} >= {EventType.CREATED, EventType.BREAKOUT, EventType.SIGNAL}
+    assert any(e.event_type == EventType.SPLIT_RESCALE for e in full)
+    days = sessions.between(start, end)
+    for t in days[3::7] + [end]:
+        cut = engine.replay(_upto(market, t), _ctx(start), start, t)
+        assert cut == [e for e in full if e.bar_date <= t], t
 
 
-@pytest.mark.skip(reason="step 4: day-by-day run and one replay produce the same detection events")
 def test_run_and_replay_produce_same_detection_events():
-    raise NotImplementedError
+    market, start, end = _market()
+    ran = engine.run(market, [], _ctx(start), end)  # day by day, state rebuilt from events each day
+    assert any(e.event_type == EventType.ENTRY_REF_RECORDED for e in ran)  # tracking really happened
+    replayed = engine.replay(market, _ctx(start), start, end)
+    assert detection_events(ran) == replayed

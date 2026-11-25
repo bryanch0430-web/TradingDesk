@@ -44,3 +44,55 @@ def lcg_bars(n: int, seed: int = 20261125) -> list[Bar]:
         volume = D(3 * (100000 + (x >> 4) % 50000))
         out.append(Bar(day(i), o, high, low, close, volume))
     return out
+
+
+# --- step 4: bars on real XNYS trading days ----------------------------------------------------------
+
+from patterns_core import sessions  # noqa: E402
+
+CENT = D("0.01")
+TAPE_START = dt.date(2025, 1, 2)
+
+
+def _c(x) -> D:
+    return D(str(x)).quantize(CENT)
+
+
+class Tape:
+    """Bars on consecutive XNYS trading days; ``skip`` leaves trading days without a bar."""
+
+    def __init__(self, start: dt.date = TAPE_START):
+        self.i = sessions.index(start)
+        self.bars: list[Bar] = []
+
+    @property
+    def next_day(self) -> dt.date:
+        return sessions.at(self.i)
+
+    @property
+    def last_day(self) -> dt.date:
+        return sessions.at(self.i - 1)
+
+    def add(self, o, h, low, c, v=2_000_000) -> dt.date:
+        day_ = sessions.at(self.i)
+        self.bars.append(Bar(day_, _c(o), _c(h), _c(low), _c(c), D(str(v))))
+        self.i += 1
+        return day_
+
+    def skip(self, n: int = 1) -> list[dt.date]:
+        days = [sessions.at(self.i + k) for k in range(n)]
+        self.i += n
+        return days
+
+    def uptrend(self, n: int = 260, end_close="100", rate="1.007", v=2_000_000) -> dt.date:
+        """Exponential rise ending at end_close; 25-bar windows are deeper than 15%, so no Flat Base."""
+        end, r = D(end_close), D(rate)
+        closes = [_c(end / r ** (n - 1 - k)) for k in range(n)]
+        prev = closes[0]
+        for c in closes:
+            self.add(prev, _c(c * D("1.003")), _c(c * D("0.997")), c, v)
+            prev = c
+        return self.last_day
+
+    def flat(self, n: int, o="99", h="101", low="95", c="99", v=2_000_000) -> list[dt.date]:
+        return [self.add(o, h, low, c, v) for _ in range(n)]
