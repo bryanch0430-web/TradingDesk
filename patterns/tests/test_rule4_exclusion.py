@@ -5,7 +5,6 @@ from __future__ import annotations
 import gzip
 import re
 
-import pytest
 import yaml
 
 from helpers import PATTERNS, REPO
@@ -53,6 +52,28 @@ def test_no_excluded_symbol_in_outputs():
     assert hits == []
 
 
-@pytest.mark.skip(reason="step 5: fetch-layer and universe-layer filtering, and the non-common-stock check")
-def test_fetch_and_universe_layers_drop_excluded_and_non_whitelisted_symbols():
-    raise NotImplementedError
+def test_fetch_and_universe_layers_drop_excluded_and_non_whitelisted_symbols(sandbox_config):
+    """Fetch layer: QQQ (even mislabelled as common stock), an ETF (SPY) and an unknown ticker (ZZZU) are in
+    the fake responses; none of them may reach any saved file, manifest, log or console line.
+    Universe layer: the exclusion list is checked a second time, whatever the bars look like."""
+    import datetime as dt
+    from decimal import Decimal
+
+    from patterns_core import cli
+    from patterns_core.bars import Bar
+    from patterns_core.universe import PRESETS, load_exclusion_list, membership
+    from step5_helpers import NEVER_STORED, Market, client, clock, sandbox_text
+
+    c, _ = client(Market())
+    lines: list[str] = []
+    first, last = dt.date(2026, 11, 16), dt.date(2026, 11, 18)
+    assert (
+        cli.backfill(c, first, last, now=clock(dt.datetime(2026, 11, 26, tzinfo=dt.UTC)), out=lines.append)
+        == 0
+    )
+    text = sandbox_text(sandbox_config) + "\n".join(lines)
+    for token in NEVER_STORED:
+        assert not re.search(rf"\b{token}\b", text), token
+    bar = Bar(last, Decimal(100), Decimal(101), Decimal(99), Decimal(100), Decimal(10**9))
+    for sym in sorted(load_exclusion_list()):
+        assert not membership(sym, [bar], {last}, last, PRESETS["universe_v2"], load_exclusion_list()).member

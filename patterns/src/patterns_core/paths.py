@@ -57,6 +57,15 @@ def save_bytes_new(path: str | os.PathLike[str], data: bytes) -> Path:
     return target
 
 
+def append_line(path: str | os.PathLike[str], line: str) -> Path:
+    """Append one line (LF) to a checked append-only log, creating parent folders inside the sandbox."""
+    target = check(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(line.rstrip("\n") + "\n")
+    return target
+
+
 def load_bytes(path: str | os.PathLike[str]) -> bytes:
     """Read bytes from a checked path inside data/patterns or logs/patterns."""
     return check(path).read_bytes()

@@ -31,8 +31,44 @@ def test_source_never_builds_apikey_urls(path):
     assert [(ln, s) for ln, s in string_constants(parse(path)) if "apikey=" in s.lower()] == []
 
 
-@pytest.mark.skip(reason="step 5: fake key + mocked HTTP (including an HTTP error and a traceback)")
-def test_fake_key_never_reaches_outputs():
-    # Plan: monkeypatch PATTERNS_MASSIVE_API_KEY to a fake value, run the fetch layer against mocked HTTP,
-    # then assert the fake value is absent from data/patterns, logs/patterns, stdout and stderr.
-    raise NotImplementedError
+def test_fake_key_never_reaches_outputs(sandbox_config, monkeypatch, capsys):
+    """A fake key, fake HTTP that echoes the key in an error body and in a network exception, and a
+    printed traceback: the key may appear only in the Authorization header, nowhere else."""
+    import datetime as dt
+    import traceback
+
+    import requests
+
+    from patterns_core import cli
+    from patterns_core.massive import Client, RequestFailed
+    from step5_helpers import BASE, Market, Resp, clock, sandbox_text
+
+    fake = "FAKE-KEY-9f8e7d6c5b4a"
+    monkeypatch.setenv("PATTERNS_MASSIVE_API_KEY", fake)
+    market = Market()
+    calls: list[tuple[str, dict, dict]] = []
+
+    class Session:
+        def get(self, url, params=None, headers=None, timeout=None):
+            calls.append((url, dict(params or {}), dict(headers or {})))
+            if params and params.get("active") == "false":
+                return Resp(500, f"internal error for token {fake}")
+            if "/stocks/2026-11-17" in url:
+                raise requests.ConnectionError(f"failed {url} with Authorization: Bearer {fake}")
+            return market(url, dict(params or {}))
+
+    c = Client(session=Session(), spacing_s=0, sleep=lambda _s: None)  # key read from the environment
+    rc = cli.backfill(
+        c, dt.date(2026, 11, 16), dt.date(2026, 11, 18), now=clock(dt.datetime(2026, 11, 26, tzinfo=dt.UTC))
+    )
+    assert rc == 4  # stopped on the network error
+    try:
+        c.get("probe", "/v2/aggs/grouped/locale/us/market/stocks/2026-11-17")
+    except RequestFailed:
+        traceback.print_exc()
+    out = capsys.readouterr()
+    assert fake not in out.out and fake not in out.err and "<redacted>" in out.out + out.err
+    assert fake not in sandbox_text(sandbox_config)
+    assert all(fake not in url and fake not in str(params) for url, params, _ in calls)
+    assert all(h.get("Authorization") == f"Bearer {fake}" for _, _, h in calls)
+    assert all(url.startswith(BASE) for url, _, _ in calls)

@@ -57,3 +57,13 @@ def _sandbox_root(tmp_path, monkeypatch):
     (root / "logs" / "patterns").mkdir(parents=True)
     monkeypatch.setenv("PATTERNS_REPO_ROOT", str(root))
     return root
+
+
+@pytest.fixture
+def sandbox_config(_sandbox_root):
+    """The sandbox root plus a copy of the real read-only patterns/config (exclusion list etc.)."""
+    target = _sandbox_root / "patterns" / "config"
+    target.mkdir(parents=True)
+    source = REPO / "patterns" / "config" / "exclusion_list.yaml"
+    (target / "exclusion_list.yaml").write_bytes(source.read_bytes())
+    return _sandbox_root
