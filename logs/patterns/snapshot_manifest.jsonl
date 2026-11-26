@@ -1,0 +1,2 @@
+{"bytes":45315,"file":"active_20261126T065028Z.json.gz","kind":"active","rows":5682,"sha256":"c1039719ac9c5e67bbc1d473173e56af06c918ce8bdd4a4b2c301369f119ed9d","taken_utc":"2026-11-26T06:50:28+00:00"}
+{"bytes":13698,"cutoff":"2024-11-26","file":"delisted_20261126T065228Z.json.gz","kind":"delisted","rows":1193,"sha256":"0a41f716bb8d16df0142cc7ef387908bdabb2847f96d49e3fcb0c79bc609897a","taken_utc":"2026-11-26T06:52:28+00:00"}
