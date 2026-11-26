@@ -16,7 +16,7 @@ from patterns_core.bars import Split
 from patterns_core.event_log import BrokenLog
 from patterns_core.events import EventType, Pattern, Stage
 from patterns_core.state import rebuild
-from step4_helpers import ctx, of_type, run_tape
+from step4_helpers import ctx, flat_base_tape, of_type, run_tape
 from synthetic import Tape
 
 NOW = dt.datetime(2030, 1, 2, tzinfo=dt.UTC)
@@ -24,10 +24,7 @@ NOW = dt.datetime(2030, 1, 2, tzinfo=dt.UTC)
 
 def _scenario(splits_after_entry: bool = False):
     """Flat Base -> breakout -> entry -> both targets; optionally a 2-for-1 split after the entry."""
-    t = Tape()
-    t.uptrend()
-    first = t.next_day
-    t.flat(3)
+    t, first = flat_base_tape()
     t.add(99, 103, 98, 102)  # breakout
     t.add(102, 103, 101, 102)  # entry
     splits = ()
@@ -318,7 +315,8 @@ def test_groups_are_in_spec_order_and_no_result_or_total_appears():
     assert not (set(report.COLUMNS) & report.RESULT_FIELDS)
     header = rep.csv_text.splitlines()[0].split(",")
     assert tuple(header) == report.COLUMNS
-    positions = [rep.md_text.index(f"## {s}") for s in report.GROUP_ORDER]
+    positions = [rep.md_text.index(f"## {s}") for s in report.GROUPS]
+    assert report.GROUPS[-1] == report.TIGHT_GROUP
     assert positions == sorted(positions)
     assert report.REFERENCE_NOTE in rep.md_text and report.REPLAY_NOTE not in rep.md_text
     for word in ("total", "count", "realized", "exit_price", "sessions_held", "breadth"):
@@ -406,7 +404,7 @@ def test_cli_report_with_an_empty_log_writes_empty_groups(full_config):
     day = dt.date(2026, 11, 25)
     assert cli.report_day(day, out=out.append) == 0
     md = paths.load_bytes(paths.data_path("reports", f"watchlist_{day.isoformat()}.md")).decode("utf-8")
-    assert md.count("(none)") == len(report.GROUP_ORDER)
+    assert md.count("(none)") == len(report.GROUPS)
     assert out == [
         f"report {day.isoformat()}: watchlist_{day.isoformat()}.csv, watchlist_{day.isoformat()}.md"
     ]
@@ -428,6 +426,24 @@ def test_cli_verify_events_on_a_good_log():
     out: list[str] = []
     assert cli.verify_events(out=out.append) == 0
     assert out[0].startswith(f"verify-events: {len(ev)} lines, ok=True")
+
+
+def test_tight_range_flat_base_goes_to_the_last_group_only():
+    t, first = flat_base_tape(low="97")  # depth (101 - 96) / 101 = 0.049505 < 0.05
+    ev = run_tape(t, first)
+    rep = report.build(t.last_day, ev, _market(t), ctx(first), D("0.08"))
+    (row,) = rep.rows
+    assert row["group"] == report.TIGHT_GROUP and row["stage"] == "NEAR_PIVOT" and row["tight_range"] is True
+    tight_section = rep.md_text.split("## TIGHT_RANGE", 1)[1]
+    near_section = rep.md_text.split("## NEAR_PIVOT", 1)[1].split("## BREAKOUT", 1)[0]
+    assert "TEST" in tight_section and "TEST" not in near_section
+
+
+def test_normal_flat_base_is_not_in_the_tight_group():
+    t, first = flat_base_tape()  # depth 0.059406
+    ev = run_tape(t, first)
+    (row,) = report.build(t.last_day, ev, _market(t), ctx(first), D("0.08")).rows
+    assert row["group"] == "NEAR_PIVOT" and row["tight_range"] is False
 
 
 def test_stage_values_used_by_the_report_exist():

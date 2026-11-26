@@ -11,7 +11,7 @@ import pytest
 from helpers import PATTERNS
 from patterns_core import definitions, engine, events, identity, sessions, universe
 from patterns_core.events import EventType, Stage, TerminalReason
-from step4_helpers import FIXED_CLOCK, base_tape, ctx, of_type, run_tape
+from step4_helpers import FIXED_CLOCK, base_tape, ctx, flat_base_tape, of_type, run_tape
 from synthetic import Tape
 
 UTC = dt.UTC
@@ -39,8 +39,7 @@ def test_event_id_differs_for_two_targets_on_one_bar_and_same_window_recreated()
 
 
 def test_event_ids_unique_in_a_full_scenario():
-    t, first = base_tape()
-    t.flat(3)
+    t, first = flat_base_tape()
     t.add(99, 103, 98, 102)
     t.add(102.5, 104, 102, 103.5)
     t.add(104, 126, 103, 125)  # both targets (117.5, 125) on one bar
@@ -75,8 +74,7 @@ def test_half_day_flag():
 
 
 def test_written_at_and_late_on_events():
-    t, first = base_tape()
-    t.flat(3)
+    t, first = flat_base_tape()
     created_day = t.last_day
     early = dt.datetime.combine(created_day, dt.time(23, 0), tzinfo=UTC)
     ev = run_tape(t, first, clock=lambda: early)
@@ -90,8 +88,8 @@ def test_written_at_and_late_on_events():
 
 
 def test_rerunning_a_day_adds_nothing():
-    t, first = base_tape()
-    t.flat(5)
+    t, first = flat_base_tape()
+    t.flat(2)
     t.add(99, 103, 98, 102)
     sd = engine.SymbolData("TEST|1", "TEST", tuple(t.bars))
     c = ctx(first)
@@ -109,8 +107,7 @@ def test_run_refuses_days_before_go_live():
 
 
 def test_events_ordered_by_symbol_then_processing_order():
-    t, first = base_tape()
-    t.flat(3)
+    t, first = flat_base_tape()
     a = engine.SymbolData("BBB|1", "BBB", tuple(t.bars))
     b = engine.SymbolData("AAA|1", "AAA", tuple(t.bars))
     ev = engine.run([a, b], [], ctx(first), t.last_day)
@@ -118,8 +115,7 @@ def test_events_ordered_by_symbol_then_processing_order():
 
 
 def test_versions_and_raw_hash_are_recorded_prev_hash_is_step_6():
-    t, first = base_tape()
-    t.flat(3)
+    t, first = flat_base_tape()
     ev = run_tape(t, first, raw_sha256={t.last_day: "ab" * 32}, ops_version="ops-1", code_version="c0ffee")
     (c,) = of_type(ev, EventType.CREATED)
     assert (c.definition_version, c.universe_version, c.ops_version, c.code_version) == (
@@ -183,8 +179,7 @@ def test_identity_reuse_after_delisting():
 
 
 def test_engine_ends_live_items_of_a_retired_key():
-    t, first = base_tape()
-    t.flat(3)
+    t, first = flat_base_tape()
     retire = t.add(99, 101, 95, 99)
     ev = run_tape(t, first, retired={"TEST|1": retire})
     term = of_type(ev, EventType.TERMINAL)[-1]

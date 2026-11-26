@@ -80,6 +80,8 @@ RAW_FEATURE_KEYS = (
     "early_close",
     "in_flat_base",
     "recent_signal",
+    "pivot_age_bars",
+    "tight_range",
 )
 
 

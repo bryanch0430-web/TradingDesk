@@ -30,6 +30,7 @@ class Candidate:
     base_low: Decimal | None = None
     pivot_price: Decimal | None = None
     stop_loss: Decimal | None = None
+    pivot_date: dt.date | None = None  # bar of the current pivot (creation: p; then each PIVOT_UPDATED day)
     trigger_date: dt.date | None = None  # BREAKOUT / SIGNAL day
     entry_date: dt.date | None = None
     entry_ref: Decimal | None = None
@@ -80,6 +81,7 @@ def apply(state: dict[str, Candidate], e: Event) -> None:
             pivot_price=e.pivot_price,
             stop_loss=e.stop_loss,
         )
+        state[e.candidate_id].pivot_date = state[e.candidate_id].window_start
         return
     if e.event_type == EventType.SIGNAL:
         state[e.candidate_id] = Candidate(
@@ -102,6 +104,7 @@ def apply(state: dict[str, Candidate], e: Event) -> None:
     elif e.event_type == EventType.PIVOT_UPDATED:
         c.base_high = e.base_high
         c.pivot_price = e.pivot_price
+        c.pivot_date = e.bar_date
     elif e.event_type == EventType.BREAKOUT:
         c.stage = Stage.BREAKOUT
         c.trigger_date = e.bar_date

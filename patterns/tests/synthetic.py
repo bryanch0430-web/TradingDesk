@@ -96,3 +96,12 @@ class Tape:
 
     def flat(self, n: int, o="99", h="101", low="95", c="99", v=2_000_000) -> list[dt.date]:
         return [self.add(o, h, low, c, v) for _ in range(n)]
+
+    def pivot_base(
+        self, after: int = 24, pivot_high="101", h="100.5", low="95", c="99", v=2_000_000
+    ) -> dt.date:
+        """v0.9/v0.10 Flat Base shape: one pivot bar (high ``pivot_high``) and ``after`` lower-high bars.
+        With the default 24 the window [p, t] reaches base_min_bars = 25 on the last bar added."""
+        self.add("99", pivot_high, "96", "99", v)
+        self.flat(after, o="99", h=h, low=low, c=c, v=v)
+        return self.last_day

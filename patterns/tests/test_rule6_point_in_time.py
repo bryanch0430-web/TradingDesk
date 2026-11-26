@@ -98,10 +98,11 @@ def _market():
     a = Tape()
     a.uptrend()
     first = a.next_day
-    a.flat(6)
+    a.pivot_base()  # v0.9 shape: created on the last of these bars
+    a.flat(4)  # highs 101 = pivot: no update
     a.add(99, 103, 98, 102)
     a.flat(20, o=103, h=104, low=100, c=103)
-    split_day = a.bars[-23].date  # base day 5: the candidate already exists
+    split_day = a.bars[-23].date  # two days after creation: the candidate already exists
     raw = [
         Bar(b.date, b.open * 2, b.high * 2, b.low * 2, b.close * 2, b.volume / 2) if b.date < split_day else b
         for b in a.bars

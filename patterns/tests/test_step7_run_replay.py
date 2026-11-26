@@ -27,6 +27,7 @@ from patterns_core import (
 from patterns_core.events import EventType
 from patterns_core.universe import load_exclusion_list
 from step4_helpers import ctx as make_ctx
+from step4_helpers import flat_base_tape
 from step5_helpers import Market, client, clock
 from synthetic import Tape
 
@@ -140,10 +141,7 @@ def test_run_with_nothing_to_process(full_config):
 
 
 def _breakout_tape():
-    t = Tape()
-    t.uptrend()
-    first = t.next_day
-    t.flat(3)
+    t, first = flat_base_tape()
     t.add(99, 103, 98, 102)  # breakout
     t.add(102, 103, 101, 102)  # entry
     t.add(104, 126, 103, 125)  # both targets
@@ -299,13 +297,13 @@ def _save_days(tapes: dict[str, Tape]) -> list[dt.date]:
 def _replay_tapes():
     good = Tape()
     good.uptrend()
-    good.flat(12)
+    good.pivot_base()  # created on the last of these bars (inside the 20-day replay window)
     good.add(99, 103, 98, 102)  # breakout
     for _ in range(4):
         good.add(102, 104, 101, 103)
     thin = Tape()
     thin.uptrend(v=1000)  # same shape, tiny dollar volume: never a pilot member
-    thin.flat(12, v=1000)
+    thin.pivot_base(v=1000)
     thin.add(99, 103, 98, 102, v=1000)
     for _ in range(4):
         thin.add(102, 104, 101, 103, v=1000)
@@ -380,5 +378,17 @@ def test_replay_marks_a_dirty_tree_in_code_version(full_config):
 
 
 def test_stage_counts_only_count_listed_rows():
-    rows = [{"stage": "FORMING"}, {"stage": "FORMING"}, {"stage": "SIGNAL"}, {"stage": "TRACKING"}]
-    assert daily.stage_counts(rows) == {"FORMING": 2, "NEAR_PIVOT": 0, "BREAKOUT": 0, "SIGNAL": 1}
+    rows = [
+        {"group": "FORMING"},
+        {"group": "FORMING"},
+        {"group": "SIGNAL"},
+        {"group": "TRACKING"},
+        {"group": "TIGHT_RANGE"},
+    ]
+    assert daily.stage_counts(rows) == {
+        "FORMING": 2,
+        "NEAR_PIVOT": 0,
+        "BREAKOUT": 0,
+        "SIGNAL": 1,
+        "TIGHT_RANGE": 1,
+    }

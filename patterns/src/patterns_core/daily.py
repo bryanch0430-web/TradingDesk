@@ -172,8 +172,11 @@ def _market_for(tickers: set[str], table) -> list[engine.SymbolData]:
 
 
 def stage_counts(rows: Sequence[dict]) -> dict[str, int]:
-    """Number of listed items per stage (section 0 rule P5 allows candidate counts)."""
-    return {str(s): sum(1 for r in rows if r["stage"] == str(s)) for s in COUNTED_STAGES}
+    """Listed items per group (rule P5 allows candidate counts): the four stages outside the tight-range
+    group, then the tight-range group (v0.9) on its own."""
+    out = {str(s): sum(1 for r in rows if r["group"] == str(s)) for s in COUNTED_STAGES}
+    out[report.TIGHT_GROUP] = sum(1 for r in rows if r["group"] == report.TIGHT_GROUP)
+    return out
 
 
 # --- forward processing ----------------------------------------------------------------------------
@@ -355,7 +358,8 @@ def replay(
     events = engine.replay(data, ctx, first, last)
     summary = write_replay(first, last, events, data, ctx, settings, tickers_loaded=len(tickers))
     for d in summary["days"]:
-        out(f"{d['date']} " + " ".join(f"{s}={d[s]}" for s in map(str, COUNTED_STAGES)))
+        groups = (*map(str, COUNTED_STAGES), report.TIGHT_GROUP)
+        out(f"{d['date']} " + " ".join(f"{g}={d[g]}" for g in groups))
     out(
         f"first day: {summary['first_day_flat_base_created']} Flat Base candidates created, "
         f"{summary['first_day_pocket_pivot_signals']} Pocket Pivot signals (all preexisting)"

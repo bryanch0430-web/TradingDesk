@@ -7,7 +7,7 @@ from decimal import Decimal as D
 
 from patterns_core import pocket_pivot, sessions
 from patterns_core.events import EventType, Pattern
-from step4_helpers import base_tape, day_after, of_type, run_tape
+from step4_helpers import base_tape, day_after, flat_base_tape, of_type, run_tape
 from synthetic import Tape
 
 
@@ -51,8 +51,7 @@ def test_recent_signal_is_null_during_first_horizon_days_after_start():
 
 
 def test_engine_signal_inside_flat_base_and_flags():
-    t, first = base_tape()
-    t.flat(3)
+    t, first = flat_base_tape()
     t.add(99, 101, 98, 100, v=3_000_000)  # close up, volume above every down-day volume
     ev = run_tape(t, first, patterns=frozenset({Pattern.FLAT_BASE, Pattern.POCKET_PIVOT}))
     signals = [e for e in of_type(ev, EventType.SIGNAL) if e.bar_date == t.last_day]
@@ -65,8 +64,7 @@ def test_engine_signal_inside_flat_base_and_flags():
 
 
 def test_in_flat_base_is_null_when_flat_base_disabled():
-    t, first = base_tape()
-    t.flat(3)
+    t, first = flat_base_tape()
     t.add(99, 101, 98, 100, v=3_000_000)
     ev = run_tape(t, first, patterns=frozenset({Pattern.POCKET_PIVOT}))
     sig = [e for e in of_type(ev, EventType.SIGNAL) if e.bar_date == t.last_day][0]

@@ -10,7 +10,7 @@ from patterns_core.bars import Bar, Split
 from patterns_core.definitions import DEFAULTS
 from patterns_core.events import EventType, Pattern, Stage, TerminalReason
 from patterns_core.state import Candidate
-from step4_helpers import base_tape, day_after, of_type, run_tape
+from step4_helpers import day_after, flat_base_tape, of_type, run_tape
 
 T0 = dt.date(2025, 3, 3)  # trigger day (a Monday)
 
@@ -126,8 +126,7 @@ def test_entry_waits_at_most_five_trading_days():
 
 
 def _breakout_tape():
-    t, first = base_tape()
-    t.flat(3)
+    t, first = flat_base_tape()
     breakout = t.add(99, 103, 98, 102)  # pivot 101, stop = lowest low of last 10 bars = 95
     return t, first, breakout
 

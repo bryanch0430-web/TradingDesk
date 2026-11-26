@@ -3,8 +3,9 @@
 Input: the event log up to and including the report date, the market data of the live candidates, and
 the operating settings. Output: data/patterns/reports/watchlist_<date>.csv and .md.
 
-* Only live (not terminated) items, grouped NEAR_PIVOT, BREAKOUT, SIGNAL, TRACKING, FORMING; inside a
-  group sorted by symbol, then candidate_id.
+* Only live (not terminated) items, grouped NEAR_PIVOT, BREAKOUT, SIGNAL, TRACKING, FORMING; a Flat Base
+  item whose tight_range label is true on the report day goes to a last group TIGHT_RANGE instead
+  (v0.9). Inside a group sorted by symbol, then candidate_id.
 * Columns: symbol, pattern, stage, pivot, stop and its percentage, the two targets, distance to the
   pivot, the labels, and whether the risk exceeds max_risk_pct. No result field ever appears.
 * INTERPRETATIONS:
@@ -37,7 +38,10 @@ from patterns_core.numeric import in_context, q_ratio
 from patterns_core.state import Candidate, rebuild
 
 GROUP_ORDER = (Stage.NEAR_PIVOT, Stage.BREAKOUT, Stage.SIGNAL, Stage.TRACKING, Stage.FORMING)
-LABELS = ("vol_confirmed", "vol_dryup", "tt", "nr7", "squeeze_on", "early_close")
+TIGHT_GROUP = "TIGHT_RANGE"
+GROUPS = (*(str(s) for s in GROUP_ORDER), TIGHT_GROUP)
+GROUP_TITLES = {TIGHT_GROUP: "TIGHT_RANGE (very narrow range: base depth below 5%)"}
+LABELS = ("vol_confirmed", "vol_dryup", "tt", "nr7", "squeeze_on", "early_close", "tight_range")
 COLUMNS = (
     "group",
     "symbol",
@@ -108,7 +112,9 @@ def _row(c: Candidate, v: engine.View, entry_risk: Decimal | None, max_risk: Dec
     else:
         stop_pct = p.get("risk_pct_planned") if c.pattern == Pattern.FLAT_BASE else None
     row = {
-        "group": str(c.stage),
+        "group": TIGHT_GROUP
+        if c.pattern == Pattern.FLAT_BASE and f.get("tight_range") is True
+        else str(c.stage),
         "symbol": c.symbol,
         "pattern": str(c.pattern),
         "stage": str(c.stage),
@@ -122,7 +128,7 @@ def _row(c: Candidate, v: engine.View, entry_risk: Decimal | None, max_risk: Dec
         "bar_on_date": v.bar_on_day,
         "risk_over_max": None if stop_pct is None else stop_pct > max_risk,
     }
-    row["_sort"] = (GROUP_ORDER.index(c.stage), c.symbol, c.candidate_id)
+    row["_sort"] = (GROUPS.index(row["group"]), c.symbol, c.candidate_id)
     return row
 
 
@@ -195,9 +201,9 @@ def _md(
     for w in warnings:
         lines += ["", f"> **Warning:** {w}"]
     cols = COLUMNS[1:]
-    for stage in GROUP_ORDER:
-        lines += ["", f"## {stage}", ""]
-        mine = [r for r in rows if r["group"] == str(stage)]
+    for group in GROUPS:
+        lines += ["", f"## {GROUP_TITLES.get(group, group)}", ""]
+        mine = [r for r in rows if r["group"] == group]
         if not mine:
             lines.append("(none)")
             continue

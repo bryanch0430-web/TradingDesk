@@ -7,12 +7,11 @@ from decimal import Decimal as D
 from patterns_core.bars import Split
 from patterns_core.events import EventType, Pattern, TerminalReason
 from patterns_core.state import rebuild
-from step4_helpers import PP_ONLY, base_tape, of_type, run_tape
+from step4_helpers import PP_ONLY, flat_base_tape, of_type, run_tape
 
 
 def _breakout_tape():
-    t, first = base_tape()
-    t.flat(3)
+    t, first = flat_base_tape()
     breakout = t.add(99, 103, 98, 102)  # pivot 101, stop = lowest low of last 10 bars = 95
     return t, first, breakout
 

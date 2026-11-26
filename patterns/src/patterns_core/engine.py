@@ -10,6 +10,7 @@ Writing the event log to disk is step 6.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -110,6 +111,8 @@ def _features(day: _Day, c: Candidate | None, extra: Mapping | None = None) -> d
         f["base_bars"] = sessions.index(day.t) - sessions.index(c.window_start) + 1
         if c.base_high is not None and c.base_low is not None:
             f["base_depth_pct"] = flat_base.depth(c.base_high, c.base_low)
+            f["tight_range"] = flat_base.tight_range(f["base_depth_pct"])
+        f["pivot_age_bars"] = flat_base.pivot_age(c, day.t)
         pivot = c.pivot_price
         if day.bar is not None and pivot is not None:
             f["distance_to_pivot_pct"] = q_ratio((pivot - q_price(day.bar.close)) / pivot)
@@ -194,6 +197,16 @@ def _rescale(value: Decimal | None, split: Split) -> Decimal | None:
     return None if value is None else q_price(value * split.split_from / split.split_to)
 
 
+def _after(c: Candidate, action: Action, t: dt.date) -> Candidate:
+    """The candidate as a PIVOT_UPDATED leaves it, so that event's features (base_depth_pct,
+    distance_to_pivot_pct, pivot_age_bars = 1, tight_range) describe the new pivot like its price fields."""
+    if action.event_type != EventType.PIVOT_UPDATED:
+        return c
+    return dataclasses.replace(
+        c, base_high=action.fields["base_high"], pivot_price=action.fields["pivot_price"], pivot_date=t
+    )
+
+
 def _process_symbol(day: _Day, em: _Emitter, tracking_on: bool) -> None:
     ctx, t, sd, defs = day.ctx, day.t, day.sd, day.ctx.definitions
     state = em.state
@@ -219,7 +232,7 @@ def _process_symbol(day: _Day, em: _Emitter, tracking_on: bool) -> None:
             preexisting=c.preexisting,
             action=Action(action.event_type, action.stage, action.detail, action.terminal_reason, {}),
             prices=prices,
-            features=_features(day, c, extra_features),
+            features=_features(day, _after(c, action, t), extra_features),
         )
 
     # identity change (section 3.6): end every live item of the retired key
@@ -291,9 +304,9 @@ def _process_symbol(day: _Day, em: _Emitter, tracking_on: bool) -> None:
             key=lambda c: (c.created, c.candidate_id),
             default=None,
         )
-        start_after, create_after = flat_base.creation_limits(previous)
-        if create_after is None or t > create_after:
-            base = flat_base.find_base(day.adjusted, defs, start_after)
+        limit = flat_base.creation_limits(previous)
+        if limit.create_after is None or t > limit.create_after:
+            base = flat_base.find_base(day.adjusted, defs, limit)
             if base is not None:
                 cid = flat_base_candidate_id(sd.symbol_key, base.start, t)
                 stop = flat_base.display_stop(day.adjusted, defs)
@@ -311,6 +324,7 @@ def _process_symbol(day: _Day, em: _Emitter, tracking_on: bool) -> None:
                     base_low=base.base_low,
                     pivot_price=base.base_high,
                     stop_loss=stop,
+                    pivot_date=base.start,
                 )
                 emit(provisional, Action(EventType.CREATED, stage))
 

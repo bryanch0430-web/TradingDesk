@@ -1,4 +1,4 @@
-"""Flat Base state machine (PATTERNS_SPEC.md v0.5 section 6.1).
+"""Flat Base state machine (PATTERNS_SPEC.md v0.10 section 6.1; creation rule from v0.9/v0.10).
 
 All inputs are bars adjusted as of t (the last bar is t) and every comparison uses quantized values.
 """
@@ -18,6 +18,22 @@ from patterns_core.events import EventType, Stage, TerminalReason
 from patterns_core.numeric import in_context, q_price, q_ratio
 from patterns_core.state import Candidate
 
+TIGHT_RANGE_BELOW = Decimal("0.05")  # section 9.2 fixed constant (E's provisional value)
+
+
+@dataclass(frozen=True)
+class PivotLimit:
+    """Section 6.1 creation item 2: where the pivot bar p may lie, and when creation may happen."""
+
+    pivot_on_or_after: dt.date | None = None  # after a breakout: p not before the breakout day
+    pivot_after: dt.date | None = None  # after INVALIDATED: p after the termination day
+    create_after: dt.date | None = None  # after EXPIRED / DATA_ENDED: creation after the termination day
+
+    def allows_pivot(self, p: dt.date) -> bool:
+        if self.pivot_on_or_after is not None and p < self.pivot_on_or_after:
+            return False
+        return not (self.pivot_after is not None and p <= self.pivot_after)
+
 
 @dataclass(frozen=True)
 class BaseWindow:
@@ -34,36 +50,58 @@ def depth(base_high: Decimal, base_low: Decimal) -> Decimal:
 
 
 @in_context
-def find_base(bars: Sequence[Bar], defs: Definitions, start_after: dt.date | None) -> BaseWindow | None:
-    """Longest L from base_max_bars down to base_min_bars whose window [t-L+1, t] has depth <= max and,
-    when ``start_after`` is given, starts strictly after it (the re-creation restrictions)."""
-    for length in range(defs.base_max_bars, defs.base_min_bars - 1, -1):
-        if length > len(bars):
-            continue
-        w = bars[-length:]
-        if start_after is not None and w[0].date <= start_after:
-            continue
-        high = q_price(max(b.high for b in w))
-        low = q_price(min(b.low for b in w))
-        d = depth(high, low)
-        if d <= defs.max_base_depth_pct:
-            return BaseWindow(w[0].date, length, high, low, d)
-    return None
+def find_base(bars: Sequence[Bar], defs: Definitions, limit: PivotLimit | None = None) -> BaseWindow | None:
+    """Section 6.1 creation items 1 and 2 (v0.10).
+
+    1. p = the bar with the highest (quantized) high among the last base_max_bars bars including t; ties
+       go to the most recent bar. Window [p, t]; base_high = High(p); base_low = lowest low in the window.
+       Needs t - p + 1 >= base_min_bars and depth <= max_base_depth_pct.
+    2. p is found first; if it breaks the re-creation limit there is no base today (no other bar is
+       tried as the pivot)."""
+    look = bars[-defs.base_max_bars :]
+    if not look:
+        return None
+    best = 0
+    best_high = q_price(look[0].high)
+    for i in range(1, len(look)):
+        h = q_price(look[i].high)
+        if h >= best_high:  # ">=": the most recent of equal highs
+            best, best_high = i, h
+    window = look[best:]
+    if len(window) < defs.base_min_bars:
+        return None
+    low = q_price(min(b.low for b in window))
+    d = depth(best_high, low)
+    if d > defs.max_base_depth_pct:
+        return None
+    if limit is not None and not limit.allows_pivot(window[0].date):
+        return None
+    return BaseWindow(window[0].date, len(window), best_high, low, d)
 
 
-def creation_limits(previous: Candidate | None) -> tuple[dt.date | None, dt.date | None]:
-    """Section 6.1 creation item 2, for the stock's previous Flat Base candidate.
-    Returns (window must start after, creation must be after)."""
+def creation_limits(previous: Candidate | None) -> PivotLimit:
+    """Section 6.1 creation item 2 (v0.10), for the stock's previous Flat Base candidate.
+    A candidate that broke out uses the breakout rule whatever happened in tracking afterwards (P7)."""
     if previous is None:
-        return None, None
-    if previous.trigger_date is not None:  # broke out (whatever happened in tracking afterwards)
-        return previous.trigger_date, None
+        return PivotLimit()
+    if previous.trigger_date is not None:
+        return PivotLimit(pivot_on_or_after=previous.trigger_date)
     if previous.stage == Stage.INVALIDATED:
-        return previous.terminal_date, None
-    if previous.stage == Stage.EXPIRED:
-        return None, previous.terminal_date
-    # INTERPRETATION: the spec lists no restriction after DATA_ENDED; only "not on the same day".
-    return None, previous.terminal_date
+        return PivotLimit(pivot_after=previous.terminal_date)
+    # EXPIRED and DATA_ENDED: no limit on the window, creation only after the termination day
+    return PivotLimit(create_after=previous.terminal_date)
+
+
+def pivot_age(c: Candidate, t: dt.date) -> int | None:
+    """Section 8 pivot_age_bars: trading days the current pivot has held, both ends included."""
+    if c.pivot_date is None:
+        return None
+    return sessions.index(t) - sessions.index(c.pivot_date) + 1
+
+
+def tight_range(base_depth_pct: Decimal | None) -> bool | None:
+    """Section 8 tight_range: quantized base_depth_pct < 0.05 (a label only)."""
+    return None if base_depth_pct is None else base_depth_pct < TIGHT_RANGE_BELOW
 
 
 @in_context
