@@ -70,6 +70,7 @@ def step(c: Candidate, bar: Bar | None, t: dt.date, defs: Definitions, missing: 
                 Stage.TRACKING,
                 fields={
                     "entry_ref": entry_ref,
+                    "r1": r1,
                     "tp1": tp1,
                     "tp2": tp2,
                     "risk_pct_actual": q_ratio(r1 / entry_ref),

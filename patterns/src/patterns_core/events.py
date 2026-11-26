@@ -127,10 +127,12 @@ class Event:
     written_at: dt.datetime
     late: bool
     # prices
+    window_start: dt.date | None = None  # Flat Base window start (section 8, v0.6)
     pivot_price: Decimal | None = None
     base_high: Decimal | None = None
     base_low: Decimal | None = None
     stop_loss: Decimal | None = None
+    r1: Decimal | None = None  # R1 of section 6.3, from ENTRY_REF_RECORDED, rescaled on splits (v0.6)
     risk_pct_planned: Decimal | None = None
     entry_ref: Decimal | None = None
     risk_pct_actual: Decimal | None = None

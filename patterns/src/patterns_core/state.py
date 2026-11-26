@@ -72,7 +72,7 @@ def apply(state: dict[str, Candidate], e: Event) -> None:
             symbol=e.symbol,
             pattern=e.pattern,
             created=e.bar_date,
-            window_start=_window_start(e.candidate_id),
+            window_start=e.window_start if e.window_start is not None else _window_start(e.candidate_id),
             preexisting=e.preexisting,
             stage=e.stage,
             base_high=e.base_high,
@@ -111,7 +111,7 @@ def apply(state: dict[str, Candidate], e: Event) -> None:
         c.stage = Stage.TRACKING
         c.entry_date = e.bar_date
         c.entry_ref = e.entry_ref
-        c.r1 = e.entry_ref - c.stop_loss
+        c.r1 = e.r1 if e.r1 is not None else e.entry_ref - c.stop_loss
         c.tp1, c.tp2 = e.tp1, e.tp2
     elif e.event_type == EventType.TP_REACHED:
         if e.tp_level == 1:
@@ -123,7 +123,9 @@ def apply(state: dict[str, Candidate], e: Event) -> None:
             value = getattr(e, name)
             if value is not None:
                 setattr(c, name, value)
-        if c.r1 is not None:
+        if e.r1 is not None:
+            c.r1 = e.r1
+        elif c.r1 is not None:
             c.r1 = q_price(c.r1 * e.split_from / e.split_to)
     elif e.event_type == EventType.TERMINAL:
         c.stage = e.stage

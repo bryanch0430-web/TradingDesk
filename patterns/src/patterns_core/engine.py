@@ -139,14 +139,17 @@ class _Emitter:
 
     def emit(self, *, candidate_id, sd, pattern, preexisting, action: Action, prices: dict, features: dict):
         values = {**prices, **action.fields}
+        detail = action.detail
+        if action.event_type == EventType.TERMINAL and not detail and action.terminal_reason is not None:
+            detail = str(action.terminal_reason)  # section 8 (v0.6): TERMINAL detail = terminal reason
         e = Event(
-            event_id=make_event_id(candidate_id, action.event_type, self.t, action.detail),
+            event_id=make_event_id(candidate_id, action.event_type, self.t, detail),
             candidate_id=candidate_id,
             symbol_key=sd.symbol_key,
             symbol=sd.symbol,
             pattern=pattern,
             event_type=action.event_type,
-            detail=action.detail,
+            detail=detail,
             stage=action.stage,
             terminal_reason=action.terminal_reason,
             preexisting=preexisting,
@@ -169,10 +172,12 @@ class _Emitter:
 def _snapshot_prices(c: Candidate, day: _Day) -> dict:
     """Price fields carried on every event of a candidate (its current levels)."""
     out = {
+        "window_start": c.window_start,
         "pivot_price": c.pivot_price,
         "base_high": c.base_high,
         "base_low": c.base_low,
         "stop_loss": c.stop_loss,
+        "r1": c.r1,
         "entry_ref": c.entry_ref,
         "tp1": c.tp1,
         "tp2": c.tp2,
@@ -236,7 +241,16 @@ def _process_symbol(day: _Day, em: _Emitter, tracking_on: bool) -> None:
         for c in mine():
             fields = {
                 name: _rescale(getattr(c, name), split)
-                for name in ("base_high", "base_low", "pivot_price", "stop_loss", "entry_ref", "tp1", "tp2")
+                for name in (
+                    "base_high",
+                    "base_low",
+                    "pivot_price",
+                    "stop_loss",
+                    "r1",
+                    "entry_ref",
+                    "tp1",
+                    "tp2",
+                )
             }
             fields.update(split_from=split.split_from, split_to=split.split_to)
             emit(
@@ -304,9 +318,7 @@ def _process_symbol(day: _Day, em: _Emitter, tracking_on: bool) -> None:
     _pocket_pivot(day, em, state, any(c.forming for c in mine()))
 
 
-def _pocket_pivot(
-    day: _Day, em: _Emitter, state: dict[str, Candidate], forming_now: bool
-) -> None:
+def _pocket_pivot(day: _Day, em: _Emitter, state: dict[str, Candidate], forming_now: bool) -> None:
     ctx, t, sd = day.ctx, day.t, day.sd
     if Pattern.POCKET_PIVOT not in ctx.enabled_patterns:
         return
