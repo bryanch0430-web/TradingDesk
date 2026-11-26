@@ -369,6 +369,27 @@ def process_day(
     return em.events
 
 
+@dataclass(frozen=True)
+class View:
+    """Display values of one live candidate on day t (section 10 watchlist); never written to the log."""
+
+    bar_on_day: bool
+    prices: dict
+    features: dict
+
+
+def view(sd: SymbolData, t: dt.date, ctx: Context, c: Candidate) -> View:
+    """Same rules as the event fields: before the breakout the stop is the look-back low as of t
+    (section 7) and the planned risk and targets are measured from the pivot."""
+    day = _Day(sd, t, ctx)
+    prices = _snapshot_prices(c, day)
+    if c.forming and day.bar is not None:
+        prices["stop_loss"] = flat_base.display_stop(day.adjusted, ctx.definitions)
+    if c.pattern == Pattern.FLAT_BASE and c.entry_ref is None:
+        prices.update(_planned(prices["pivot_price"], prices["stop_loss"]))
+    return View(day.bar is not None, prices, _features(day, c))
+
+
 def run_day(t: dt.date, market: Sequence[SymbolData], events: Sequence[Event], ctx: Context) -> list[Event]:
     """Forward processing of one day (go-live or later). Returns only events not yet recorded."""
     if t < ctx.start:

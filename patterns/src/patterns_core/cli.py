@@ -12,6 +12,10 @@ Run from patterns/src:  ..\\.venv\\Scripts\\python.exe -m patterns_core.cli <com
       Re-hash every file listed in the raw, snapshot and splits manifests.
   revision-check --date T
       Section 3.8 rule 2 for day T (re-fetch T-3 sessions and count revisions).
+  verify-events
+      Check the event log's hash chain, event ids and integrity records (section 8).
+  report --date T
+      Watchlist for trading day T from the event log: data/patterns/reports/watchlist_T.csv and .md.
 
 Output never contains prices or symbols.
 """
@@ -28,18 +32,25 @@ import exchange_calendars as xcals
 import pandas as pd
 
 from patterns_core import (
+    definitions,
+    engine,
+    event_log,
     grouped,
     identity_store,
     jsonio,
     market,
     missing,
+    ops,
     paths,
+    report,
     revision,
     sessions,
     snapshots,
     splits_store,
 )
+from patterns_core.event_log import BrokenLog
 from patterns_core.massive import SPACING_S, Client, MissingKey, RateLimited, RequestFailed
+from patterns_core.state import rebuild
 from patterns_core.universe import load_exclusion_list
 
 NY = ZoneInfo("America/New_York")
@@ -195,6 +206,48 @@ def verify_raw(out: Callable[[str], None] = print) -> int:
     return 1 if bad else 0
 
 
+def verify_events(out: Callable[[str], None] = print) -> int:
+    v = event_log.verify()
+    out(
+        f"verify-events: {v.lines} lines, ok={v.ok}, manifest entries={v.manifest_entries}, "
+        f"unrecorded tail={v.unrecorded_tail}" + (f", problem: {v.problem}" if v.problem else "")
+    )
+    return 0 if v.ok else 1
+
+
+def report_day(day: dt.date, out: Callable[[str], None] = print) -> int:
+    if not sessions.is_session(day):
+        out(f"{day.isoformat()} is not an XNYS trading day")
+        return 2
+    settings = ops.load()
+    try:
+        events = event_log.read_events()
+    except BrokenLog as exc:
+        out(f"event log does not verify: {exc}")
+        return 5
+    live = [c for c in rebuild(e for e in events if e.bar_date <= day).values() if not c.terminal]
+    tickers = {c.symbol for c in live}
+    data = (
+        market.build_market(
+            identity_store.load_table(), splits_store.load_rows(splits_store.latest()), tickers
+        )
+        if tickers
+        else []
+    )
+    ctx = engine.Context(
+        definitions.load(),
+        settings.universe,
+        start=day,
+        exclusion=load_exclusion_list(),
+        enabled_patterns=settings.enabled_patterns,
+        ops_version=settings.version,
+    )
+    rep = report.build(day, events, data, ctx, settings.max_risk_pct, report.load_revisions())
+    csv_path, md_path = report.write(rep)
+    out(f"report {day.isoformat()}: {csv_path.name}, {md_path.name}")
+    return 0
+
+
 def main(argv: list[str] | None = None, client_factory: Callable[[], Client] = Client) -> int:
     ap = argparse.ArgumentParser(prog="patterns_core.cli")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -205,10 +258,17 @@ def main(argv: list[str] | None = None, client_factory: Callable[[], Client] = C
     sub.add_parser("verify-raw")
     r = sub.add_parser("revision-check")
     r.add_argument("--date", required=True, type=dt.date.fromisoformat)
+    sub.add_parser("verify-events")
+    rp = sub.add_parser("report")
+    rp.add_argument("--date", required=True, type=dt.date.fromisoformat)
     args = ap.parse_args(argv)
 
     if args.command == "verify-raw":
         return verify_raw()
+    if args.command == "verify-events":
+        return verify_events()
+    if args.command == "report":
+        return report_day(args.date)
     now_utc = _utcnow()
     try:
         if args.command == "backfill":

@@ -1,0 +1,7 @@
+# patterns operating settings (PATTERNS_SPEC.md v0.7 section 9.3). Every change gives a new ops_version.
+# Decimals are quoted strings; floats are refused.
+universe_preset: universe_v1_pilot
+enabled_patterns:
+  - FLAT_BASE
+  - POCKET_PIVOT
+max_risk_pct: "0.08"
