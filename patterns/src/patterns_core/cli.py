@@ -8,6 +8,7 @@ Run from patterns/src:  ..\\.venv\\Scripts\\python.exe -m patterns_core.cli <com
       missing-bar log. Resumable: days already saved are skipped. HTTP 429 stops cleanly (exit 3).
       Defaults: from = first trading day on/after today minus 2 years (New York date), to = the latest
       closed trading day. --dry-run prints the planned requests and time without any request.
+      Refuses (exit 2, no request) when --to is a day that has not closed yet, or --from is after --to.
   verify-raw
       Re-hash every file listed in the raw, snapshot and splits manifests.
   revision-check --date T
@@ -250,7 +251,11 @@ def report_day(day: dt.date, out: Callable[[str], None] = print) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None, client_factory: Callable[[], Client] = Client) -> int:
+def main(
+    argv: list[str] | None = None,
+    client_factory: Callable[[], Client] = Client,
+    now: Callable[[], dt.datetime] = _utcnow,
+) -> int:
     ap = argparse.ArgumentParser(prog="patterns_core.cli")
     sub = ap.add_subparsers(dest="command", required=True)
     b = sub.add_parser("backfill")
@@ -283,11 +288,21 @@ def main(argv: list[str] | None = None, client_factory: Callable[[], Client] = C
         except MissingKey as exc:
             print(str(exc))
             return 2
-    now_utc = _utcnow()
+    now_utc = now()
     try:
         if args.command == "backfill":
             first = args.first or default_first(now_utc)
             last = args.last or latest_closed(now_utc)
+            closed = latest_closed(now_utc)
+            if last > closed:  # the free plan answers 403 for a day that has not closed yet
+                print(
+                    f"backfill refused: {last.isoformat()} has not closed yet (latest closed trading day: "
+                    f"{closed.isoformat()}); nothing was requested."
+                )
+                return 2
+            if first > last:
+                print(f"backfill refused: --from {first.isoformat()} is after --to {last.isoformat()}")
+                return 2
             if args.dry_run:
                 p = plan(first, last, now_utc)
                 todo = p.pop("todo_days")
