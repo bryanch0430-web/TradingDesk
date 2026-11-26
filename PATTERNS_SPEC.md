@@ -1,7 +1,7 @@
-# patterns 規格(草稿 v0.8)
+# patterns 規格(草稿 v0.9)
 
-> 狀態:**草稿。用戶已核准步驟 0 與 1(已完成,第 1 項實測除外)。步驟 0 至 6 已完成;步驟 7 已由用戶核准(2026-11-26);步驟 8(上線)待核准。**
-> 日期:2026-11-25。起草:整合主席 E。v0.8 併入回補結果與步驟 6 的實作確認(對照表見第 15 節)。
+> 狀態:**草稿。用戶已核准步驟 0 與 1(已完成,第 1 項實測除外)。步驟 0 至 7 已完成,但 Flat Base 的建立規則在本版修改,步驟 4 的偵測器與步驟 7 的 replay 要依本版重做;步驟 8(上線)待核准。**
+> 日期:2026-11-25。起草:整合主席 E。v0.9 依 E 對 replay 的獨立核對,修正 Flat Base 的建立規則(對照表見第 15 節)。
 > 先讀根目錄的 `CLAUDE.md`;本檔與它衝突時,隔離規則以 `CLAUDE.md` 第 6 節為準,其餘以本檔為準。
 > 本檔沒有任何優勢主張,也沒有經過 A、B、D 審查。預設數值來自 E 的一般知識,未經查證。
 
@@ -175,7 +175,11 @@
 「形成中」指候選已建立、尚未突破、也未終止。一檔股票同一時間最多一個形成中的 Flat Base 候選。
 
 **建立。** 某股票沒有形成中的候選、在標的池內、`tt` 為真時,在 t 日:
-1. 由 `base_max_bars` 往下到 `base_min_bars`,找第一個(即最長的)L,使視窗 `[t−L+1, t]` 滿足 `(base_high − base_low) / base_high ≤ max_base_depth_pct`。`base_high` 是視窗內最高價的最大值,`base_low` 是最低價的最小值。
+1. **以樞紐高點為起點(v0.9 修改)。** 在最近 `base_max_bars` 根(含 t)當中,找出最高價最大的那一根 p;有多根並列時取最近的一根。`base_high = High(p)`,視窗是 `[p, t]`,`base_low` 是視窗內最低價的最小值。必須同時符合:
+   - 視窗長度 `t − p + 1 ≥ base_min_bars`,也就是股價已經至少 `base_min_bars` 根沒有創出新高;
+   - `(base_high − base_low) / base_high ≤ max_base_depth_pct`。
+
+   修改原因:舊規則取「深度不超過上限的最長視窗」,視窗會一直往回延伸到剛好碰到上限,結果把持續上漲的股票也當成整理區間(見第 15 節)。
 2. 視窗起點還要符合:
    - 該股票上一個候選已突破 → 起點晚於突破日。
    - 上一個候選以 `INVALIDATED` 終止 → 起點晚於終止日(被破壞的區間要重新累積)。
@@ -261,7 +265,7 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 | 價位 | `window_start`, `pivot_price`, `base_high`, `base_low`, `stop_loss`, `r1`, `risk_pct_planned`, `entry_ref`, `risk_pct_actual`, `tp1`, `tp2`, `ema10`, `ema21` |
 | 結果 | `tp_level`, `tp1_reached`, `tp2_reached`, `bars_to_tp1`, `bars_to_tp2`, `exit_price`, `realized_r`, `sessions_held`, `same_bar_ambiguous` |
 | 拆股 | `split_from`, `split_to` |
-| 特徵 `raw_features` | `base_bars`, `base_depth_pct`, `distance_to_pivot_pct`, `vol_ratio`, `vol_confirmed`, `vol_dryup`, `tt`, `nr7`, `squeeze_on`, `squeeze_bars`, `atr14`, `adv50_usd`, `early_close`, `in_flat_base`, `recent_signal` |
+| 特徵 `raw_features` | `base_bars`, `base_depth_pct`, `distance_to_pivot_pct`, `vol_ratio`, `vol_confirmed`, `vol_dryup`, `tt`, `nr7`, `squeeze_on`, `squeeze_bars`, `atr14`, `adv50_usd`, `early_close`, `in_flat_base`, `recent_signal`, `pivot_age_bars`, `tight_range` |
 | 版本 | `definition_version`, `universe_version`, `ops_version`, `code_version`, `raw_file_sha256`, `prev_hash` |
 
 - `pattern`:`FLAT_BASE`、`POCKET_PIVOT`。
@@ -271,7 +275,9 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 - `preexisting`:候選是否在上線日當天建立。
 - `window_start`:Flat Base 視窗的起點日期。`r1`:6.3 的 `R1`,在 `ENTRY_REF_RECORDED` 寫入,拆股時一併換算。
 - `detail`:依事件種類填寫,例如目標編號、終止原因、階段變化。
-- `base_bars`:由視窗起點到 t 的交易日數,存續期間可以超過 `base_max_bars`。
+- `base_bars`:由視窗起點(建立時的樞紐高點)到 t 的交易日數,存續期間可以超過 `base_max_bars`。
+- `pivot_age_bars`:目前這個樞紐價已經維持了多少個交易日(建立時等於 `base_bars`;樞紐上移後由 1 重新起算)。
+- `tight_range`:`base_depth_pct < 0.05`。只是標籤,用來把極窄的區間(例如已宣布收購、股價貼近收購價的股票)在報表上分開列出。
 - `base_depth_pct` = `(base_high − base_low) / base_high`。
 - `distance_to_pivot_pct` = `(pivot − Close) / pivot`;`atr14` 是當日的 ATR14;`adv50_usd` 是第 4 節第 5 項的平均成交額,量化到 0.0001。
 - `vol_confirmed` = `vol_ratio ≥ breakout_vol_mult`,只是標籤,不是門檻。
@@ -286,8 +292,8 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 
 | 參數 | 預設 | 用在 |
 |---|---|---|
-| `base_min_bars` | 25 | 建立時視窗的最短長度 |
-| `base_max_bars` | 65 | 建立時視窗的最長長度;也是建立後等待突破的最長交易日數 |
+| `base_min_bars` | 25 | 建立時,樞紐高點之後最少要有的根數(含樞紐那一根) |
+| `base_max_bars` | 65 | 建立時尋找樞紐高點的回看根數;也是建立後等待突破的最長交易日數 |
 | `max_base_depth_pct` | 0.15 | Flat Base 最大深度 |
 | `near_pivot_pct` | 0.03 | `NEAR_PIVOT` 的距離 |
 | `stop_lookback_bars` | 10 | Flat Base 停損 |
@@ -298,7 +304,7 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 放在 `patterns/config/definitions/<預設組>.yaml`。第一個預設組是 `v1.yaml`,`definition_version` 是 `v1`。凍結時把檔案雜湊寫入 `logs/patterns/definition_freeze.jsonl`,並有測試檢查兩者一致。
 
 ### 9.2 固定常數(寫在程式內,不開放設定)
-SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;趨勢模板的 0.75;成交量平均 50 根;`vol_dryup` 的 10 與 50;NR7 的 7;布林 20 與 2.0;肯特納 1.5;Pocket Pivot 回看 10 根;目標 2R 與 3R;缺 K 線容忍 5 個交易日;量化單位 0.0001 與 0.000001。
+SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;趨勢模板的 0.75;成交量平均 50 根;`vol_dryup` 的 10 與 50;NR7 的 7;布林 20 與 2.0;肯特納 1.5;Pocket Pivot 回看 10 根;目標 2R 與 3R;缺 K 線容忍 5 個交易日;量化單位 0.0001 與 0.000001;`tight_range` 的 0.05(E 的暫定值)。
 
 ### 9.3 操作設定(可調整;每次變更產生新的 `ops_version`)
 `universe_preset`、`enabled_patterns`、`max_risk_pct`。放在 `patterns/config/patterns.yaml`。請求間隔(13 秒)與報表位置(`data/patterns/reports/`)是固定值,不開放設定。操作設定不得影響任何寫入事件日誌的數值,兩項例外:`universe_preset`(以 `universe_version` 記錄),以及 `enabled_patterns`(決定哪些形態會產生事件;`FLAT_BASE` 停用時 `in_flat_base` 填空值;以 `ops_version` 記錄)。
@@ -317,7 +323,7 @@ SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;�
 - 上線日當天會一次建立許多既有的候選(`preexisting = true`),這是預期行為。
 - 交易日一律依紐約時間與 XNYS 日曆判定。
 - 手動執行 `run` 的時間:實測收盤後約 9 小時已可取得資料,所以台北下午執行即可;要算前瞻,必須在下一個交易日紐約 09:30 之前寫入。資料還沒到時會記錄 `DATA_NOT_READY`,稍後再執行一次。
-- **觀察清單**輸出到 `data/patterns/reports/watchlist_<日期>.csv` 與 `.md`,只列未終止的項目,依 `NEAR_PIVOT`、`BREAKOUT`、`SIGNAL`、`TRACKING`、`FORMING` 分組。
+- **觀察清單**輸出到 `data/patterns/reports/watchlist_<日期>.csv` 與 `.md`,只列未終止的項目,依 `NEAR_PIVOT`、`BREAKOUT`、`SIGNAL`、`TRACKING`、`FORMING` 分組。`tight_range` 為真的 Flat Base 項目不放在這些組內,另外列在最後一組「極窄區間」。
 - 每列顯示:代號、形態、階段、樞紐價、停損(與百分比)、兩個目標價、與樞紐的距離、各標籤、風險是否超過 `max_risk_pct`。不顯示任何結果欄位。
   - 突破前的停損以報表當日為準(第 7 節),所以可能與最後一筆事件記錄的停損不同。
   - 停損百分比:已有進場價時用 `risk_pct_actual`,否則用 `risk_pct_planned`;Pocket Pivot 在進場前兩者都沒有,留空。
@@ -343,7 +349,7 @@ SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;�
 7. **密鑰:** 設假密鑰後掃描資料、紀錄與標準輸出;包含 HTTP 錯誤與 traceback 的路徑(不得出現含 `apiKey=` 的網址)。
 
 **功能測試:**
-- **人工樣本:** 以手工編造的 K 線覆蓋 Flat Base 的每一條路徑(建立即接近、樞紐上移、突破、同根突破與跌破、跌破、過深、過期及其邊界日、終止後重建的三種限制)、Pocket Pivot(含沒有下跌日)、NR7(含波幅為零)、Squeeze(含邊界相等)、結果追蹤的每一種終止(含跳空穿過停損、同根歧義、先達標後停損、進場日延後、進場日與 t 之間拆股)。另外要有「到期日缺 K 線」的樣本:Flat Base 的過期日、追蹤範圍的最後一天;以及存續中的候選在停損回看期內缺 K 線。
+- **人工樣本:** 建立規則要有這幾個樣本:持續上漲、每隔幾天創新高的股票不得建立候選;樞紐高點之後剛好滿 `base_min_bars` 根才建立;最高價並列時取最近一根。另外以手工編造的 K 線覆蓋 Flat Base 的每一條路徑(建立即接近、樞紐上移、突破、同根突破與跌破、跌破、過深、過期及其邊界日、終止後重建的三種限制)、Pocket Pivot(含沒有下跌日)、NR7(含波幅為零)、Squeeze(含邊界相等)、結果追蹤的每一種終止(含跳空穿過停損、同根歧義、先達標後停損、進場日延後、進場日與 t 之間拆股)。另外要有「到期日缺 K 線」的樣本:Flat Base 的過期日、追蹤範圍的最後一天;以及存續中的候選在停損回看期內缺 K 線。
 - **識別碼:** `event_id` 唯一,包含同一根達到兩個目標、終止後以相同視窗起點重建兩種情況。
 - **事件日誌:** 雜湊鏈驗證;同一日期跑兩次,日誌不變。
 - **時間:** 跨夏令時間切換日(3 月、11 月)的 `late` 判定;半日市。
@@ -383,10 +389,10 @@ SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;�
 1. **已完成(2026-11-26)。** 3.4 與 3.8 的實測。尚欠 2026-12-01 的第三次比對,不影響後續步驟。
 2. **規格修訂。** 步驟 3、4 已由用戶核准(2026-11-25)。
 3. **已完成(2026-11-25)。** 數值工具(`Decimal`、量化)、基礎元件與測試。只用人工樣本。
-4. **已完成(2026-11-25)。** 事件的資料結構與識別碼、狀態機、偵測器、結果追蹤;人工樣本測試;`run` 與 `replay` 一致性測試。只用人工樣本。
+4. **已完成(2026-11-25);v0.9 要重做 Flat Base 的建立規則與相關測試。** 事件的資料結構與識別碼、狀態機、偵測器、結果追蹤;人工樣本測試;`run` 與 `replay` 一致性測試。只用人工樣本。
 5. **已完成(2026-11-26;存了 501 個交易日)。** 資料層:股票資料快照、白名單過濾、下載、清單、拆股、到齊檢查;執行 `backfill`。回補後回報缺漏率,由用戶決定 3.6 的納入條件是否放寬。
 6. **已完成(2026-11-26)。** 事件日誌的寫檔、雜湊鏈、完整性紀錄、報表。
-7. **已由用戶核准(2026-11-26)。** 以試行標的池對最近 20 個交易日做 `replay`,產出清單供用戶目視核對。同時把 `run` 接好並測試(填入 `code_version`、有未 commit 改動時拒絕執行、讀取上線日、寫入事件日誌),但不建立 `go_live.json`,不寫入任何前瞻事件。
+7. **已完成一次(2026-11-26);v0.9 修改後要重跑。** 以試行標的池對最近 20 個交易日做 `replay`,產出清單供用戶目視核對。同時把 `run` 接好並測試(填入 `code_version`、有未 commit 改動時拒絕執行、讀取上線日、寫入事件日誌),但不建立 `go_live.json`,不寫入任何前瞻事件。
 8. 上線:E 向 B 備案規則 P5;用戶核准;凍結定義參數;寫入上線日。之後每個交易日手動執行 `run`,直到階段二的排程完成。
 
 ## 15. v0.1 → v0.2 修訂對照(Claude Code 2026-11-25 的審閱)
@@ -491,3 +497,20 @@ SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;�
 | 操作設定 | 移除頻率上限與報表位置,改為固定值 | 9.3 |
 | 觀察清單的停損、百分比與上限標示 | 寫明 | 10 |
 | `run` 的接線 | 提前到步驟 7 完成與測試 | 14 |
+
+### v0.8 → v0.9(E 對步驟 7 replay 的獨立核對,2026-11-27)
+
+**核對方法與結果:**
+- E 不使用專案的任何程式碼,依規格 v0.8 另寫一份偵測邏輯,由空狀態重播同樣的 20 個交易日。結果與 replay 的 1,063 筆事件完全相同(種類、日期、代號、視窗起點、階段、終止原因),`base_high`、`base_low`、停損三個數值也沒有任何一筆不符。**程式確實照規格執行。**
+- 但規格本身有問題。217 個建立的 Flat Base 候選當中:
+  - 170 個(78%)的深度在 13% 以上,也就是視窗被延伸到幾乎剛好碰到 15% 的上限;
+  - 139 個(64%)的區間高點是在最近 15 根之內創出的,只有 72 個(33%)的高點已經維持 25 根以上;
+  - 78 個(36%)由視窗起點到終點上漲超過 8%。
+- 看圖也一樣:多數「區間」其實是一段上漲加上最後幾天的橫盤。
+
+| 項目 | 處理 | 位置 |
+|---|---|---|
+| Flat Base 的建立規則太寬 | 改為以樞紐高點為起點,高點之後至少 `base_min_bars` 根沒有創新高 | 6.1、9.1 |
+| 極窄區間(例如收購中的股票) | 加 `tight_range` 標籤,報表另列一組 | 8、9.2、10 |
+| 樞紐維持了多久 | 加 `pivot_age_bars` 欄位 | 8 |
+| 測試 | 加「持續上漲不得建立候選」等樣本 | 11 |
