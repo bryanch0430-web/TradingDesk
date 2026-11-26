@@ -21,6 +21,11 @@ def _calendar():
     return xcals.get_calendar("XNYS", start=_FIRST, end=_LAST)
 
 
+def latest_closed(now_utc: dt.datetime) -> dt.date:
+    """New York date of the latest XNYS session that has closed at ``now_utc``."""
+    return _calendar().previous_close(pd.Timestamp(now_utc)).tz_convert(NY).date()
+
+
 @lru_cache(maxsize=1)
 def _sessions() -> tuple[dt.date, ...]:
     return tuple(ts.date() for ts in _calendar().sessions)

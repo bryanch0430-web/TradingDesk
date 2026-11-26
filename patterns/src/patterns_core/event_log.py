@@ -199,6 +199,13 @@ def verify() -> Verification:
     return Verification(True, len(lines), prev, None, len(manifest), len(lines) - recorded)
 
 
+def verify_or_raise() -> Verification:
+    v = verify()
+    if not v.ok:
+        raise BrokenLog(v.problem)
+    return v
+
+
 def read_events() -> list[Event]:
     """Every event in file order, after a successful ``verify``."""
     v = verify()

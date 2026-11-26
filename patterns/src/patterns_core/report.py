@@ -15,6 +15,8 @@ the operating settings. Output: data/patterns/reports/watchlist_<date>.csv and .
   - Labels: vol_confirmed, vol_dryup, tt, nr7, squeeze_on, early_close of the report date.
   - "Exceeds" means strictly greater than max_risk_pct.
   - No row counts or other totals are printed (rule P5 caution).
+* Replay lists (``replay=True``, section 10): an item past its BREAKOUT / SIGNAL is listed only on that
+  day, and the survivorship-bias note is shown.
 * A revision warning is shown when logs/patterns/revision_check.jsonl has a comparison with changed
   rows for a day on or before the report date (section 11). Counts and dates only.
 """
@@ -146,6 +148,8 @@ def build(
 ) -> Report:
     upto = [e for e in events if e.bar_date <= day]
     live = [c for c in rebuild(upto).values() if not c.terminal]
+    if replay:  # section 10: replay lists show a triggered item only on its trigger day
+        live = [c for c in live if c.trigger_date is None or c.trigger_date == day]
     by_key = {sd.symbol_key: sd for sd in market}
     entry_risk = _entry_risk(upto)
     rows = []
@@ -203,11 +207,11 @@ def _md(
     return "\n".join(lines) + "\n"
 
 
-def write(rep: Report, subdir: str = "reports") -> tuple:
+def write(rep: Report, subdir: tuple[str, ...] = ("reports",)) -> tuple:
     """Save the two files under data/patterns/<subdir>/ (overwritten when the same day is re-run)."""
     base = f"watchlist_{rep.day.isoformat()}"
-    csv_path = paths.save_text(paths.data_path(subdir, f"{base}.csv"), rep.csv_text)
-    md_path = paths.save_text(paths.data_path(subdir, f"{base}.md"), rep.md_text)
+    csv_path = paths.save_text(paths.data_path(*subdir, f"{base}.csv"), rep.csv_text)
+    md_path = paths.save_text(paths.data_path(*subdir, f"{base}.md"), rep.md_text)
     return csv_path, md_path
 
 

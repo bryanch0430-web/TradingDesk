@@ -14,6 +14,11 @@ Run from patterns/src:  ..\\.venv\\Scripts\\python.exe -m patterns_core.cli <com
       Section 3.8 rule 2 for day T (re-fetch T-3 sessions and count revisions).
   verify-events
       Check the event log's hash chain, event ids and integrity records (section 8).
+  run
+      Forward processing from logs/patterns/go_live.json to the latest closed day (section 10); refuses
+      without that file or with uncommitted changes under patterns/.
+  replay --from DATE --to DATE
+      Detection only from an empty state; lists in data/patterns/replay/<from>_<to>/ (section 10).
   report --date T
       Watchlist for trading day T from the event log: data/patterns/reports/watchlist_T.csv and .md.
 
@@ -28,10 +33,8 @@ import sys
 from collections.abc import Callable
 from zoneinfo import ZoneInfo
 
-import exchange_calendars as xcals
-import pandas as pd
-
 from patterns_core import (
+    daily,
     definitions,
     engine,
     event_log,
@@ -64,8 +67,7 @@ def _utcnow() -> dt.datetime:
 
 
 def latest_closed(now_utc: dt.datetime) -> dt.date:
-    cal = xcals.get_calendar("XNYS")
-    return cal.previous_close(pd.Timestamp(now_utc)).tz_convert(NY).date()
+    return sessions.latest_closed(now_utc)
 
 
 def default_first(now_utc: dt.datetime) -> dt.date:
@@ -259,6 +261,10 @@ def main(argv: list[str] | None = None, client_factory: Callable[[], Client] = C
     r = sub.add_parser("revision-check")
     r.add_argument("--date", required=True, type=dt.date.fromisoformat)
     sub.add_parser("verify-events")
+    sub.add_parser("run")
+    rr = sub.add_parser("replay")
+    rr.add_argument("--from", dest="first", required=True, type=dt.date.fromisoformat)
+    rr.add_argument("--to", dest="last", required=True, type=dt.date.fromisoformat)
     rp = sub.add_parser("report")
     rp.add_argument("--date", required=True, type=dt.date.fromisoformat)
     args = ap.parse_args(argv)
@@ -269,6 +275,14 @@ def main(argv: list[str] | None = None, client_factory: Callable[[], Client] = C
         return verify_events()
     if args.command == "report":
         return report_day(args.date)
+    if args.command == "replay":
+        return daily.replay(args.first, args.last)
+    if args.command == "run":
+        try:
+            return daily.run(client_factory)
+        except MissingKey as exc:
+            print(str(exc))
+            return 2
     now_utc = _utcnow()
     try:
         if args.command == "backfill":

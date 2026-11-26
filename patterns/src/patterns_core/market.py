@@ -104,3 +104,8 @@ def build_market(
         )
         out.append(SymbolData(key, ticker, tuple(bars[key]), mine))
     return out
+
+
+def row_bar(day: dt.date, row: dict) -> Bar | None:
+    """Public form of the row -> Bar rule used by ``build_market`` (step 7 pre-filter)."""
+    return _bar(day, row)
