@@ -1,7 +1,7 @@
-# patterns 規格(草稿 v0.5)
+# patterns 規格(草稿 v0.6)
 
-> 狀態:**草稿。用戶已核准步驟 0 與 1(已完成,第 1 項實測除外)。步驟 3 已完成;步驟 4 已由用戶核准;步驟 5 之後還要等 3.8 的實測。**
-> 日期:2026-11-25。起草:整合主席 E。v0.5 併入步驟 3 的實作確認、Claude Code 對 v0.4 的覆核與 3.8 第 0 步的結果(對照表見第 15 節)。
+> 狀態:**草稿。用戶已核准步驟 0 與 1(已完成,第 1 項實測除外)。步驟 3、4 已完成;步驟 5 之後還要等 3.8 的實測與用戶核准。**
+> 日期:2026-11-25。起草:整合主席 E。v0.6 併入步驟 4 的實作確認(對照表見第 15 節)。
 > 先讀根目錄的 `CLAUDE.md`;本檔與它衝突時,隔離規則以 `CLAUDE.md` 第 6 節為準,其餘以本檔為準。
 > 本檔沒有任何優勢主張,也沒有經過 A、B、D 審查。預設數值來自 E 的一般知識,未經查證。
 
@@ -67,7 +67,7 @@
 
 ### 3.3 數值與價格調整
 - **數值型別:** 價格與指標一律用 `Decimal`(精度 28,`ROUND_HALF_EVEN`)。讀 JSON 時以 `parse_float=Decimal` 保留原文。**只量化最後的結果**(要比較、要寫入事件或報表的數值):價格類量化到 0.0001,比率類量化到 0.000001;遞推與累加的中間值不量化。**所有比較都在量化後的數值上進行。**
-- **成交量也用 `Decimal`,不假設是整數。**實測發現最近一個交易日的成交量多數帶小數,而且會以指數記號出現(例如 `1.2e+07`)。平均成交量與成交額同樣用 `Decimal`。
+- **成交量也用 `Decimal`,不假設是整數。**實測發現最近一個交易日的成交量多數帶小數,而且會以指數記號出現(例如 `1.2e+07`)。平均成交量與成交額同樣用 `Decimal`。成交量之間的比較(例如 Pocket Pivot)直接用拆股還原後的數值,不量化。
 - **拆股還原以 t 為基準:** 處理 t 日時,對除權日 ≤ t 的拆股,把除權日之前的價格除以比例、成交量乘以比例。除權日當天及之後的 K 線不調整。除權日以拆股端點的 `execution_date` 為準。之後才發生的拆股不得使用。
 - 在 t 日做出的判定不回頭重算。之後遇到拆股,只換算已記錄的價位(見 6.5)。
 - 不做股息調整。除息造成的跳空可能觸發跌破或停損;報表與驗證都要披露這一點。
@@ -97,7 +97,7 @@
 - **識別鍵:** 每檔股票第一次出現在本地資料時,指派一個固定的 `symbol_key`(`代號 | 序號`,序號由 1 起),記在 `data/patterns/identity/identity_table.jsonl`(只增不改,雜湊記入 `logs/patterns/`)。指派之後,`symbol_key` 只在身分變更時才換成新的序號。
 - 同一張表記錄每次快照看到的 `composite_figi`,只用來比對,不是識別鍵的一部分(實測約兩成普通股沒有 FIGI)。
 - **身分變更只在兩種情況成立:**(a) 同一代號在前後兩次快照都有 FIGI,而且兩個值不同;(b) 已下市清單顯示該代號的下市日期落在本地已有 K 線的期間之內,之後該代號又以在市身分出現。某次快照缺 FIGI、或由沒有變成有,都不算身分變更。
-- 身分變更時:舊的存續候選以 `DATA_ENDED`(原因 `IDENTITY_CHANGED`)終止,新的要重新累積 252 根。
+- 身分變更時:在 `effective_from` 當天、或其後第一個處理日,舊 `symbol_key` 的所有未終止項目以 `DATA_ENDED`(原因 `IDENTITY_CHANGED`)終止;新的要重新累積 252 根。新舊兩段 K 線的分隔由資料層依 `effective_from` 處理。
 - 改代號的股票,第一階段不接續歷史(舊代號因缺 K 線而終止,新代號重新累積)。這是已知限制。
 - 識別表每筆紀錄都有生效日 `effective_from`,該日起的 K 線屬於新的 `symbol_key`:情況 (a) 用上一次快照之後的第一個交易日;情況 (b) 用下市日期之後的第一根 K 線。
 - 回補期間沒有歷史快照,情況 (a) 無法判定,假設代號連續(已知限制,報表要註明)。情況 (b) 只需要已下市清單的日期,回補時同樣適用。
@@ -142,7 +142,7 @@
 
 全部在「以 t 為基準還原」的日線上計算,只用截至 t 的最近 252 根。**遞推指標不由快取起點遞推**:每次都在這 252 根的視窗內,以最前面 n 根的簡單平均為種子,由第 n+1 根遞推到 t。這樣數值只取決於最近 252 根,與快取起點無關。遞推過程不量化,只量化第 t 根的結果(見 3.3)。
 
-各元件需要的最少根數:SMA、EMA、ATR(n) 要 n 根;`hi_52w` 與 `tt` 要 252 根;`vol_ratio` 要 51 根;`vol_dryup` 要 50 根;`nr7` 要 7 根;`squeeze_on` 要 20 根。根數不足、或作為除數的平均成交量為 0 時,該元件填空值。
+各元件需要的最少根數:SMA、EMA、ATR(n) 要 n 根;`hi_52w` 與 `tt` 要 252 根;`vol_ratio` 要 51 根;`vol_dryup` 要 50 根;`nr7` 要 7 根;`squeeze_on` 要 20 根;Pocket Pivot 的判定要 12 根(回看的第一根也需要前一日收盤)。根數不足、或作為除數的平均成交量為 0 時,該元件填空值。
 
 | 元件 | 定義 |
 |---|---|
@@ -169,7 +169,7 @@
 2. 視窗起點還要符合:
    - 該股票上一個候選已突破 → 起點晚於突破日。
    - 上一個候選以 `INVALIDATED` 終止 → 起點晚於終止日(被破壞的區間要重新累積)。
-   - 上一個候選以 `EXPIRED` 終止 → 沒有限制,但最早在終止日的下一個交易日建立。
+   - 上一個候選以 `EXPIRED` 或 `DATA_ENDED` 終止 → 視窗起點沒有限制,但最早在終止日的下一個交易日建立。
 3. 找到 → 建立候選,寫 `CREATED`。階段依下面第 5 項判定(可以直接是 `NEAR_PIVOT`)。**建立當天不執行每日更新。**
 
 **每日更新(建立日之後的每個交易日,依序執行;第 1、2、4 項成立就結束當日處理,第 3 項成立後繼續往下):**
@@ -197,7 +197,7 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 這是結果的定義,上線時凍結。設 `BREAKOUT` 或 `SIGNAL` 發生在 t:
 
 - **停損:** Flat Base 用截至 t(含 t)最近 `stop_lookback_bars` 根的最低價;Pocket Pivot 用 `Low(t)`。在 t 日定下後不再移動(拆股換算除外)。
-- **進場日 e:** t 之後第一個有 K 線的交易日,最多等 5 個交易日;等不到 → `DATA_ENDED`(原因 `NO_ENTRY_BAR`)。
+- **進場日 e:** t 之後第一個有 K 線的交易日,最多等 5 個交易日(第 5 個交易日有 K 線仍算進場);到第 5 個交易日都沒有 → `DATA_ENDED`(原因 `NO_ENTRY_BAR`)。
 - **參考進場價:** `entry_ref = Open(e)`。
   - `entry_ref ≤ stop_loss` → 終止,`NO_ENTRY`(原因 `GAP_BELOW_STOP`),`realized_r` 留空。
   - 否則 `R1 = entry_ref − stop_loss`,`tp1 = entry_ref + 2 × R1`,`tp2 = entry_ref + 3 × R1`,寫 `ENTRY_REF_RECORDED`,階段變成 `TRACKING`。
@@ -205,7 +205,7 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
   1. 沒有 K 線 → 跳過;連續缺 5 個交易日 → `DATA_ENDED`(原因 `MISSING_BARS`),`realized_r` 留空。
   2. `j > e` 且 `Open(j) ≤ stop_loss` → `FAILED`(原因 `STOP_GAP`),出場價是 `Open(j)`。
   3. `Low(j) ≤ stop_loss` → `FAILED`(原因 `STOP_HIT`),出場價是 `stop_loss`。同一根也觸及尚未達到的目標時,標記 `same_bar_ambiguous`,該目標不算達到。
-  4. `High(j) ≥ tp1`、`High(j) ≥ tp2`:首次達到時各寫一筆 `TP_REACHED`(`tp_level` 分別是 1 與 2),記錄由 e 起算的交易日數。
+  4. `High(j) ≥ tp1`、`High(j) ≥ tp2`:首次達到時各寫一筆 `TP_REACHED`(`tp_level` 分別是 1 與 2),記錄由 e 起算的交易日數(e 算第 1 天)。進場日 e 當天同樣做第 3、4 項檢查。
   5. j 是追蹤範圍最後一天;若那天沒有 K 線,則是其後第一個有 K 線的交易日(仍先做第 2 至 4 項)→ `HORIZON_END`(原因 `HORIZON`),出場價是 `Close(j)`。
 - `realized_r = (出場價 − entry_ref) / R1`。不含任何成本。
 - `FAILED` 只表示停損被觸及。之前是否達到目標,看 `tp1_reached`、`tp2_reached`。日後的統計以這些欄位為準,不以狀態名稱為準。
@@ -215,7 +215,7 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 
 ### 6.5 每個交易日的處理次序
 1. 讀入資料,以 t 為基準還原。
-2. **拆股換算:** 除權日在 t(或上次處理之後到 t 之間)的拆股,對**所有未終止的項目**(包含已突破或已有訊號、還在等進場價的項目),換算 `base_high`、`base_low`、`pivot_price`、`stop_loss`、`entry_ref`、`R1`、`tp1`、`tp2`,量化到 0.0001,寫 `SPLIT_RESCALE`(含 `split_from`、`split_to`)。之後的比較都用換算後的數值。
+2. **拆股換算:** 除權日在上一個交易日之後、t 或之前的拆股,對**所有未終止的項目**(包含已突破或已有訊號、還在等進場價的項目),換算 `base_high`、`base_low`、`pivot_price`、`stop_loss`、`entry_ref`、`R1`、`tp1`、`tp2`,量化到 0.0001,寫 `SPLIT_RESCALE`(含 `split_from`、`split_to`)。之後的比較都用換算後的數值。
 3. 結果追蹤(6.3)。
 4. Flat Base 每日更新(6.1)。
 5. Flat Base 建立(6.1)。
@@ -224,7 +224,7 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 
 ## 7. 風險計算
 
-- **突破前(顯示用):** `pivot_price = base_high`;`stop_loss` 是截至 t(含 t)最近 `stop_lookback_bars` 根的最低價;`risk_pct_planned = (pivot − stop) / pivot`;目標價以樞紐價為基準。
+- **突破前(顯示用):** `pivot_price = base_high`;`stop_loss` 是截至 t(含 t)最近 `stop_lookback_bars` 根的最低價;`risk_pct_planned = (pivot − stop) / pivot`;`R = pivot − stop`,兩個目標價是 `pivot + 2R` 與 `pivot + 3R`。
 - **突破後:** 依 6.3,以 `entry_ref` 計算 `risk_pct_actual` 與目標價。兩組數字都保留。
 - `max_risk_pct`(預設 8%)**不移動停損**,也不寫入事件。它只在產出報表時用來標示風險超過上限的列。
 - 2R、3R 與 8% 是算術參考,沒有實證依據;報表與介面要如此標示。
@@ -248,7 +248,7 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 |---|---|
 | 識別 | `event_id`, `candidate_id`, `symbol_key`, `symbol`, `pattern`, `event_type`, `detail`, `stage`, `terminal_reason`, `preexisting` |
 | 時間 | `bar_date`, `written_at`, `late` |
-| 價位 | `pivot_price`, `base_high`, `base_low`, `stop_loss`, `risk_pct_planned`, `entry_ref`, `risk_pct_actual`, `tp1`, `tp2`, `ema10`, `ema21` |
+| 價位 | `window_start`, `pivot_price`, `base_high`, `base_low`, `stop_loss`, `r1`, `risk_pct_planned`, `entry_ref`, `risk_pct_actual`, `tp1`, `tp2`, `ema10`, `ema21` |
 | 結果 | `tp_level`, `tp1_reached`, `tp2_reached`, `bars_to_tp1`, `bars_to_tp2`, `exit_price`, `realized_r`, `sessions_held`, `same_bar_ambiguous` |
 | 拆股 | `split_from`, `split_to` |
 | 特徵 `raw_features` | `base_bars`, `base_depth_pct`, `distance_to_pivot_pct`, `vol_ratio`, `vol_confirmed`, `vol_dryup`, `tt`, `nr7`, `squeeze_on`, `squeeze_bars`, `atr14`, `adv50_usd`, `early_close`, `in_flat_base`, `recent_signal` |
@@ -259,9 +259,11 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 - `stage`:`FORMING`、`NEAR_PIVOT`、`BREAKOUT`、`SIGNAL`、`TRACKING`;終止狀態 `INVALIDATED`、`EXPIRED`、`NO_ENTRY`、`FAILED`、`HORIZON_END`、`DATA_ENDED`。
 - `terminal_reason`:`BASE_LOW_BROKEN`、`DEPTH_EXCEEDED`、`MAX_AGE`、`GAP_BELOW_STOP`、`STOP_GAP`、`STOP_HIT`、`HORIZON`、`NO_ENTRY_BAR`、`MISSING_BARS`、`IDENTITY_CHANGED`。
 - `preexisting`:候選是否在上線日當天建立。
+- `window_start`:Flat Base 視窗的起點日期。`r1`:6.3 的 `R1`,在 `ENTRY_REF_RECORDED` 寫入,拆股時一併換算。
+- `detail`:依事件種類填寫,例如目標編號、終止原因、階段變化。
 - `base_bars`:由視窗起點到 t 的交易日數,存續期間可以超過 `base_max_bars`。
 - `base_depth_pct` = `(base_high − base_low) / base_high`。
-- `distance_to_pivot_pct` = `(pivot − Close) / pivot`;`atr14` 是當日的 ATR14;`adv50_usd` 是第 4 節第 5 項的平均成交額。
+- `distance_to_pivot_pct` = `(pivot − Close) / pivot`;`atr14` 是當日的 ATR14;`adv50_usd` 是第 4 節第 5 項的平均成交額,量化到 0.0001。
 - `vol_confirmed` = `vol_ratio ≥ breakout_vol_mult`,只是標籤,不是門檻。
 - `early_close`:當日是否半日市。
 - `sessions_held`:由進場日 e 到出場日的交易日數(含頭尾)。`bars_to_tp1`、`bars_to_tp2` 同樣由 e 起算。
@@ -283,7 +285,7 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 | `outcome_horizon_bars` | 40 | 結果追蹤期;`recent_signal` 的回看期 |
 | `swing_k` | 5 | 轉折點(階段三才用) |
 
-放在 `patterns/config/definitions/<預設組>.yaml`。凍結時把檔案雜湊寫入 `logs/patterns/definition_freeze.jsonl`,並有測試檢查兩者一致。
+放在 `patterns/config/definitions/<預設組>.yaml`。第一個預設組是 `v1.yaml`,`definition_version` 是 `v1`。凍結時把檔案雜湊寫入 `logs/patterns/definition_freeze.jsonl`,並有測試檢查兩者一致。
 
 ### 9.2 固定常數(寫在程式內,不開放設定)
 SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;趨勢模板的 0.75;成交量平均 50 根;`vol_dryup` 的 10 與 50;NR7 的 7;布林 20 與 2.0;肯特納 1.5;Pocket Pivot 回看 10 根;目標 2R 與 3R;缺 K 線容忍 5 個交易日;量化單位 0.0001 與 0.000001。
@@ -366,7 +368,7 @@ SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;�
 1. **已完成,第 1 項除外。** 3.4 的實測。尚欠:收盤後多久可取得,以及 3.8 的定稿實測。
 2. **規格修訂。** 步驟 3、4 已由用戶核准(2026-11-25)。
 3. **已完成(2026-11-25)。** 數值工具(`Decimal`、量化)、基礎元件與測試。只用人工樣本。
-4. 事件的資料結構與識別碼、狀態機、偵測器、結果追蹤;人工樣本測試;`run` 與 `replay` 一致性測試。只用人工樣本。
+4. **已完成(2026-11-25)。** 事件的資料結構與識別碼、狀態機、偵測器、結果追蹤;人工樣本測試;`run` 與 `replay` 一致性測試。只用人工樣本。
 5. **要等 3.8 的結果與用戶對方案的決定。** 資料層:股票資料快照、白名單過濾、下載、清單、拆股、到齊檢查;執行 `backfill`。回補後回報缺漏率,由用戶決定 3.6 的納入條件是否放寬。
 6. 事件日誌的寫檔、雜湊鏈、完整性紀錄、報表。
 7. 以試行標的池對最近 20 個交易日做 `replay`,產出清單供用戶目視核對。
@@ -441,3 +443,17 @@ SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;�
 | 中:新身分由哪一天生效 | 識別表加 `effective_from` | 3.6 |
 | 中:回補與代號重用規則衝突 | 情況 (b) 在回補時同樣適用 | 3.6 |
 | 3.8 第 0 步的結果 | 寫入;以回應狀態為定稿標記 | 3.8 |
+
+### v0.5 → v0.6(步驟 4 的實作確認,2026-11-26)
+
+| 項目 | 處理 | 位置 |
+|---|---|---|
+| 定義參數檔名與版本 | `v1.yaml`、`v1` | 9.1 |
+| Pocket Pivot 最少根數 | 12 根 | 5 |
+| 成交量比較 | 不量化 | 3.3 |
+| 突破前的目標價 | 寫明公式 | 7 |
+| 進場等候的邊界、進場日當天的檢查 | 寫明 | 6.3 |
+| `DATA_ENDED` 之後重建 | 與 `EXPIRED` 相同 | 6.1 |
+| 身分變更時的終止 | 寫明 | 3.6 |
+| 拆股換算的日期範圍 | 上一個交易日之後、t 或之前 | 6.5 |
+| 欄位缺口 | 加 `r1`、`window_start`;說明 `detail` | 8 |
