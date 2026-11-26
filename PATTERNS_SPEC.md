@@ -1,4 +1,4 @@
-# patterns 規格(草稿 v0.10)
+# patterns 規格(草稿 v0.11)
 
 > 狀態:**草稿。用戶已核准步驟 0 與 1(已完成,第 1 項實測除外)。步驟 0 至 7 已完成,但 Flat Base 的建立規則在本版修改,步驟 4 的偵測器與步驟 7 的 replay 要依本版重做;步驟 8(上線)待核准。**
 > 日期:2026-11-25。起草:整合主席 E。v0.9 依 E 對 replay 的獨立核對,修正 Flat Base 的建立規則(對照表見第 15 節)。
@@ -265,7 +265,7 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 | 價位 | `window_start`, `pivot_price`, `base_high`, `base_low`, `stop_loss`, `r1`, `risk_pct_planned`, `entry_ref`, `risk_pct_actual`, `tp1`, `tp2`, `ema10`, `ema21` |
 | 結果 | `tp_level`, `tp1_reached`, `tp2_reached`, `bars_to_tp1`, `bars_to_tp2`, `exit_price`, `realized_r`, `sessions_held`, `same_bar_ambiguous` |
 | 拆股 | `split_from`, `split_to` |
-| 特徵 `raw_features` | `base_bars`, `base_depth_pct`, `distance_to_pivot_pct`, `vol_ratio`, `vol_confirmed`, `vol_dryup`, `tt`, `nr7`, `squeeze_on`, `squeeze_bars`, `atr14`, `adv50_usd`, `early_close`, `in_flat_base`, `recent_signal`, `pivot_age_bars`, `tight_range` |
+| 特徵 `raw_features` | `base_bars`, `base_depth_pct`, `distance_to_pivot_pct`, `vol_ratio`, `vol_confirmed`, `vol_dryup`, `tt`, `nr7`, `squeeze_on`, `squeeze_bars`, `atr14`, `adv50_usd`, `early_close`, `in_flat_base`, `recent_signal`, `pivot_age_bars`, `atr_pct`, `tight_range` |
 | 版本 | `definition_version`, `universe_version`, `ops_version`, `code_version`, `raw_file_sha256`, `prev_hash` |
 
 - `pattern`:`FLAT_BASE`、`POCKET_PIVOT`。
@@ -277,7 +277,8 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 - `detail`:依事件種類填寫,例如目標編號、終止原因、階段變化。
 - `base_bars`:由視窗起點(建立時的樞紐高點)到 t 的交易日數,存續期間可以超過 `base_max_bars`。
 - `pivot_age_bars`:目前這個樞紐價已經維持了多少個交易日(建立時等於 `base_bars`;樞紐上移後由 1 重新起算)。
-- `tight_range`:`base_depth_pct < 0.05`。只是標籤,用來把極窄的區間(例如已宣布收購、股價貼近收購價的股票)在報表上分開列出。
+- `atr_pct`:`ATR14 / Close(t)`,比率類。
+- `tight_range`:`base_depth_pct < 0.05`,或 `atr_pct < 0.01`。只是標籤,用來把極窄或幾乎不動的股票(例如已宣布收購、股價貼近收購價)在報表上分開列出。兩個門檻都是 E 的暫定值。
 - `base_depth_pct` = `(base_high − base_low) / base_high`。
 - `distance_to_pivot_pct` = `(pivot − Close) / pivot`;`atr14` 是當日的 ATR14;`adv50_usd` 是第 4 節第 5 項的平均成交額,量化到 0.0001。
 - `vol_confirmed` = `vol_ratio ≥ breakout_vol_mult`,只是標籤,不是門檻。
@@ -304,7 +305,7 @@ t 日同時符合以下各項,寫一筆 `SIGNAL` 事件,並進入 6.3:
 放在 `patterns/config/definitions/<預設組>.yaml`。第一個預設組是 `v1.yaml`,`definition_version` 是 `v1`。凍結時把檔案雜湊寫入 `logs/patterns/definition_freeze.jsonl`,並有測試檢查兩者一致。
 
 ### 9.2 固定常數(寫在程式內,不開放設定)
-SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;趨勢模板的 0.75;成交量平均 50 根;`vol_dryup` 的 10 與 50;NR7 的 7;布林 20 與 2.0;肯特納 1.5;Pocket Pivot 回看 10 根;目標 2R 與 3R;缺 K 線容忍 5 個交易日;量化單位 0.0001 與 0.000001;`tight_range` 的 0.05(E 的暫定值)。
+SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;趨勢模板的 0.75;成交量平均 50 根;`vol_dryup` 的 10 與 50;NR7 的 7;布林 20 與 2.0;肯特納 1.5;Pocket Pivot 回看 10 根;目標 2R 與 3R;缺 K 線容忍 5 個交易日;量化單位 0.0001 與 0.000001;`tight_range` 的 0.05 與 0.01(E 的暫定值)。
 
 ### 9.3 操作設定(可調整;每次變更產生新的 `ops_version`)
 `universe_preset`、`enabled_patterns`、`max_risk_pct`。放在 `patterns/config/patterns.yaml`。請求間隔(13 秒)與報表位置(`data/patterns/reports/`)是固定值,不開放設定。操作設定不得影響任何寫入事件日誌的數值,兩項例外:`universe_preset`(以 `universe_version` 記錄),以及 `enabled_patterns`(決定哪些形態會產生事件;`FLAT_BASE` 停用時 `in_flat_base` 填空值;以 `ops_version` 記錄)。
@@ -320,6 +321,7 @@ SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;�
 | `verify-raw` | 依清單核對原始檔雜湊 |
 
 - **上線日:** 記錄在 `logs/patterns/go_live.json`。沒有這個檔時 `run` 拒絕執行。上線日之前的日期只能 `replay`。
+- **資料要連續:** 上線日之前的每一個交易日都必須已經由 `backfill` 存好。本地最後一個已存檔的交易日與待處理日之間若有缺漏,`run` 拒絕執行並指出缺哪幾天(否則所有股票都會因為缺 K 線而失去資格)。
 - 上線日當天會一次建立許多既有的候選(`preexisting = true`),這是預期行為。
 - 交易日一律依紐約時間與 XNYS 日曆判定。
 - 手動執行 `run` 的時間:實測收盤後約 9 小時已可取得資料,所以台北下午執行即可;要算前瞻,必須在下一個交易日紐約 09:30 之前寫入。資料還沒到時會記錄 `DATA_NOT_READY`,稍後再執行一次。
@@ -515,3 +517,6 @@ SMA 50 / 150 / 200;EMA 10 / 21 / 20;ATR 14 / 20;計算視窗與暖機 252 根;�
 | 樞紐維持了多久 | 加 `pivot_age_bars` 欄位 | 8 |
 | 測試 | 加「持續上漲不得建立候選」等樣本 | 11 |
 | 重建限制與新建立規則的讀法(v0.10) | 先找 p 再檢查限制;突破後改為「p 不早於突破日」 | 6.1 |
+| v0.10 重跑後的獨立核對(v0.11) | E 的獨立程式改成新規則後,與 replay 的 595 筆事件完全相同,數值沒有不符;看圖確認候選是高點之後的整理 | — |
+| 跳空後貼成直線的股票仍出現在接近樞紐一組(v0.11) | `tight_range` 加上 `atr_pct < 0.01` 的條件 | 8、9.2 |
+| 上線日之前的資料缺口(v0.11) | `run` 檢查資料連續,有缺就拒絕執行 | 10 |
