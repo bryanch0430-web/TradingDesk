@@ -211,6 +211,7 @@ class Components:
     ema21: Decimal | None
     atr14: Decimal | None
     atr20: Decimal | None
+    atr_pct: Decimal | None  # v0.11: ATR14 / Close(t), a ratio (unquantized ATR14 over the close)
     hi_52w: Decimal | None
     tt: bool | None
     vol_ratio: Decimal | None
@@ -231,6 +232,8 @@ def compute(bars: Sequence[Bar], splits: Sequence[Split], t: dt.date) -> Compone
     s50, s150, s200 = (sma(closes, n) for n in SMA_LENGTHS)
     high = hi_52w(w)
     squeeze = squeeze_series(w)
+    a14 = atr(w, 14)
+    atr_pct = q_ratio(a14 / w[-1].close) if a14 is not None and w[-1].close > 0 else None
     return Components(
         date=t,
         bars_in_window=len(w),
@@ -243,6 +246,7 @@ def compute(bars: Sequence[Bar], splits: Sequence[Split], t: dt.date) -> Compone
         ema21=q_price(ema(closes, 21)),
         atr14=q_price(atr(w, 14)),
         atr20=q_price(atr(w, 20)),
+        atr_pct=atr_pct,
         hi_52w=q_price(high),
         tt=trend_template(w[-1].close, s50, s150, s200, high),
         vol_ratio=vol_ratio(w),

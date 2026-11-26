@@ -182,6 +182,18 @@ def stage_counts(rows: Sequence[dict]) -> dict[str, int]:
 # --- forward processing ----------------------------------------------------------------------------
 
 
+def continuity_gaps(first_pending: dt.date) -> list[dt.date] | None:
+    """Section 10 (v0.11): every trading day from the earliest saved day up to the day before the first
+    pending day must be saved. Returns the missing days, or None when nothing is saved at all."""
+    saved = grouped.originals()
+    if not saved:
+        return None
+    before = sessions.previous_session(first_pending)
+    if before < min(saved):
+        return []
+    return [d for d in sessions.between(min(saved), before) if d not in saved]
+
+
 def processed_days() -> set[dt.date]:
     return {
         dt.date.fromisoformat(r["date"])
@@ -286,6 +298,17 @@ def run(
     if not pending:
         out("run: nothing to process")
         return 0
+    gaps = continuity_gaps(pending[0])
+    if gaps is None:
+        out("run refused: no saved trading day; run backfill first")
+        return 6
+    if gaps:
+        out(
+            f"run refused: {len(gaps)} trading day(s) before {pending[0].isoformat()} are not saved: "
+            + ", ".join(d.isoformat() for d in gaps)
+            + ". Run backfill for them first."
+        )
+        return 6
     settings = ops.load()
     exclusion = load_exclusion_list()
     code = 0

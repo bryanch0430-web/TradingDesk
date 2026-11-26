@@ -18,7 +18,8 @@ from patterns_core.events import EventType, Stage, TerminalReason
 from patterns_core.numeric import in_context, q_price, q_ratio
 from patterns_core.state import Candidate
 
-TIGHT_RANGE_BELOW = Decimal("0.05")  # section 9.2 fixed constant (E's provisional value)
+TIGHT_RANGE_BELOW = Decimal("0.05")  # section 9.2 fixed constants (E's provisional values)
+TIGHT_ATR_PCT_BELOW = Decimal("0.01")
 
 
 @dataclass(frozen=True)
@@ -99,9 +100,17 @@ def pivot_age(c: Candidate, t: dt.date) -> int | None:
     return sessions.index(t) - sessions.index(c.pivot_date) + 1
 
 
-def tight_range(base_depth_pct: Decimal | None) -> bool | None:
-    """Section 8 tight_range: quantized base_depth_pct < 0.05 (a label only)."""
-    return None if base_depth_pct is None else base_depth_pct < TIGHT_RANGE_BELOW
+def tight_range(base_depth_pct: Decimal | None, atr_pct: Decimal | None = None) -> bool | None:
+    """Section 8 tight_range (v0.11): base_depth_pct < 0.05 or atr_pct < 0.01, on quantized values.
+    A label only. INTERPRETATION: an unknown part counts as unknown (true if the other part is true,
+    otherwise empty), so a missing value is never replaced by another value (section 8)."""
+    parts = [
+        None if base_depth_pct is None else base_depth_pct < TIGHT_RANGE_BELOW,
+        None if atr_pct is None else atr_pct < TIGHT_ATR_PCT_BELOW,
+    ]
+    if True in parts:
+        return True
+    return None if None in parts else False
 
 
 @in_context

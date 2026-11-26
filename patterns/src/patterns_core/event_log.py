@@ -55,7 +55,7 @@ ENUM_FIELDS = {
     "terminal_reason": TerminalReason,
 }
 DECIMAL_FEATURES = frozenset(
-    {"base_depth_pct", "distance_to_pivot_pct", "vol_ratio", "vol_dryup", "atr14", "adv50_usd"}
+    {"base_depth_pct", "distance_to_pivot_pct", "vol_ratio", "vol_dryup", "atr14", "atr_pct", "adv50_usd"}
 )
 EVENT_FIELDS = tuple(f.name for f in dataclasses.fields(Event))
 

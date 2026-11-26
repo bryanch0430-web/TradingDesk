@@ -106,12 +106,13 @@ def _features(day: _Day, c: Candidate | None, extra: Mapping | None = None) -> d
             squeeze_on=comps.squeeze_on,
             squeeze_bars=comps.squeeze_bars,
             atr14=comps.atr14,
+            atr_pct=comps.atr_pct,
         )
     if c is not None and c.pattern == Pattern.FLAT_BASE:
         f["base_bars"] = sessions.index(day.t) - sessions.index(c.window_start) + 1
         if c.base_high is not None and c.base_low is not None:
             f["base_depth_pct"] = flat_base.depth(c.base_high, c.base_low)
-            f["tight_range"] = flat_base.tight_range(f["base_depth_pct"])
+            f["tight_range"] = flat_base.tight_range(f["base_depth_pct"], f["atr_pct"])
         f["pivot_age_bars"] = flat_base.pivot_age(c, day.t)
         pivot = c.pivot_price
         if day.bar is not None and pivot is not None:

@@ -295,8 +295,8 @@ def test_pivot_limit_is_checked_after_p_is_found_and_no_other_bar_is_tried():
 
 
 def test_tight_range_label_is_strictly_below_five_percent():
-    assert flat_base.tight_range(D("0.049999")) is True
-    assert flat_base.tight_range(D("0.050000")) is False
+    assert flat_base.tight_range(D("0.049999"), D("0.02")) is True
+    assert flat_base.tight_range(D("0.050000"), D("0.02")) is False  # v0.11: atr_pct part false too
     assert flat_base.tight_range(None) is None
 
 

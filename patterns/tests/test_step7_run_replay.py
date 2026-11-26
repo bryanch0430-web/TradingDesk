@@ -183,9 +183,21 @@ def test_apply_days_continues_from_the_log_after_a_gap_in_runs():
 
 
 def _seed_snapshot(when: dt.datetime) -> None:
+    """Snapshots taken at ``when`` plus 2026-11-13 already backfilled (the trading day before the
+    go-live day 11-16), so the v0.11 continuity check passes."""
     c, _ = client(Market())
     snapshots.take_active(c, load_exclusion_list(), when)
     snapshots.take_delisted(c, load_exclusion_list(), dt.date(2026, 11, 1), when + dt.timedelta(seconds=1))
+    snap = snapshots.latest("active")
+    res = grouped.fetch_day(
+        c,
+        dt.date(2026, 11, 13),
+        snapshots.load(snap)["tickers"],
+        snap["file"],
+        load_exclusion_list(),
+        clock(when + dt.timedelta(seconds=5)),
+    )
+    assert res.saved
 
 
 def test_run_downloads_with_a_snapshot_dated_on_or_before_each_day_and_processes_in_order(full_config):
@@ -209,7 +221,12 @@ def test_run_downloads_with_a_snapshot_dated_on_or_before_each_day_and_processes
     ]
     assert all(r["code_version"] == "c" * 40 for r in runs)
     originals = grouped.originals()
-    assert sorted(originals) == [dt.date(2026, 11, 16), dt.date(2026, 11, 17), dt.date(2026, 11, 18)]
+    assert sorted(originals) == [
+        dt.date(2026, 11, 13),  # backfilled before go-live
+        dt.date(2026, 11, 16),
+        dt.date(2026, 11, 17),
+        dt.date(2026, 11, 18),
+    ]
     old_snapshot = snapshots.latest("active", dt.datetime(2026, 11, 14, tzinfo=dt.UTC))["file"]
     assert {e["snapshot_file"] for e in originals.values()} == {old_snapshot}  # not the 26 Nov one
     assert len(jsonio.read_lines(event_log.manifest_path())) == 3
@@ -392,3 +409,66 @@ def test_stage_counts_only_count_listed_rows():
         "SIGNAL": 1,
         "TIGHT_RANGE": 1,
     }
+
+
+# ---------------------------------------------------------------- v0.11: data must be continuous before run
+
+
+def _save_sessions(days):
+    for day in days:
+        target = grouped.original_path(day)
+        _, digest, size = jsonio.save_new(target, {"date": day.isoformat(), "results": []})
+        jsonio.append(
+            grouped.manifest_path(),
+            {
+                "date": day.isoformat(),
+                "file": f"raw/grouped/{day.isoformat()}.json.gz",
+                "sha256": digest,
+                "bytes": size,
+                "rows_kept": 0,
+                "revision": False,
+            },
+        )
+
+
+def test_continuity_gaps_lists_every_missing_trading_day_before_the_first_pending_day():
+    assert daily.continuity_gaps(dt.date(2026, 11, 30)) is None  # nothing saved at all
+    _save_sessions([dt.date(2026, 11, d) for d in (18, 19, 24, 25)])
+    # 11-20 and 11-23 missing; 11-26 is Thanksgiving (no session); 11-27 is a half day (a session)
+    assert daily.continuity_gaps(dt.date(2026, 11, 30)) == [
+        dt.date(2026, 11, 20),
+        dt.date(2026, 11, 23),
+        dt.date(2026, 11, 27),
+    ]
+    assert daily.continuity_gaps(dt.date(2026, 11, 20)) == []  # 11-18 and 11-19 saved
+    assert daily.continuity_gaps(dt.date(2026, 11, 18)) == []  # nothing before the earliest saved day
+
+
+def test_run_refuses_a_gap_before_the_first_pending_day_and_names_the_days(full_config):
+    _save_sessions([dt.date(2026, 11, 24), dt.date(2026, 11, 25)])
+    _go_live(dt.date(2026, 11, 30))
+    lines: list[str] = []
+    rc = daily.run(
+        client_factory=lambda: pytest.fail("no request"),
+        out=lines.append,
+        git=lambda: CLEAN,
+        latest_closed=lambda _now: dt.date(2026, 11, 30),
+    )
+    assert rc == 6
+    assert lines == [
+        "run refused: 1 trading day(s) before 2026-11-30 are not saved: 2026-11-27. "
+        "Run backfill for them first."
+    ]
+    assert not paths.check(daily.run_log_path()).exists() and not paths.check(event_log.log_path()).exists()
+
+
+def test_run_refuses_when_nothing_is_saved(full_config):
+    _go_live(dt.date(2026, 11, 30))
+    lines: list[str] = []
+    rc = daily.run(
+        client_factory=lambda: pytest.fail("no request"),
+        out=lines.append,
+        git=lambda: CLEAN,
+        latest_closed=lambda _now: dt.date(2026, 11, 30),
+    )
+    assert rc == 6 and "backfill" in lines[0]
