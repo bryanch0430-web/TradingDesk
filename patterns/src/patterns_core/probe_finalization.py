@@ -182,7 +182,87 @@ def age_scan(dates: list[str]) -> int:
     return 0
 
 
+def _load_gz(name: str) -> dict:
+    return json.loads(gzip.decompress(paths.load_bytes(paths.data_path("probe", name))), parse_float=Decimal)
+
+
+def _num(value) -> Decimal | None:
+    return None if value is None else Decimal(str(value))
+
+
+def compare(date: str, first_bars: str, snapshot: str) -> int:
+    """Spec 3.8 step 2: re-fetch D and count revised rows against the first saved sample. Counts only;
+    the re-fetched rows are not saved. Rows are restricted to the same ticker snapshot as the first sample."""
+    key = os.environ.get(KEY_ENV)
+    if not key:
+        print(f"{KEY_ENV} is not set; nothing was requested.")
+        return 2
+    started = dt.datetime.now(dt.UTC)
+    old = _load_gz(first_bars)
+    tickers = set(_load_gz(snapshot)["tickers"]) - EXCLUDED
+    old_by = {x["T"]: x for x in old["results"] if x["T"] in tickers}
+    c = Client(key)
+    summary: dict = {
+        "purpose": "spec 3.8 step 2 revision check",
+        "date": date,
+        "first_sample": {
+            "file": f"data/patterns/probe/{first_bars}",
+            "fetched_utc": old.get("fetched_utc"),
+            "api_status": old.get("api_status"),
+            "rows": len(old_by),
+        },
+        "started_utc": started.isoformat(),
+    }
+    try:
+        r, rec = c.get(
+            f"grouped_{date}",
+            f"/v2/aggs/grouped/locale/us/market/stocks/{date}",
+            {"adjusted": "false", "include_otc": "false"},
+        )
+    except Stop429 as exc:
+        summary["stopped_on_429"] = str(exc)
+        r = None
+    if r is not None:
+        body = _json(r)
+        new_by = {x["T"]: x for x in (body.get("results") or []) if x.get("T") in tickers}
+        both = old_by.keys() & new_by.keys()
+        changed = Counter()
+        for sym in both:
+            a, b = old_by[sym], new_by[sym]
+            diff = {f for f in ("o", "h", "l", "c", "v", "vw", "n", "t") if _num(a.get(f)) != _num(b.get(f))}
+            for f in diff:
+                changed[f] += 1
+            if diff & {"o", "h", "l", "c"}:
+                changed["any_ohlc"] += 1
+            if diff:
+                changed["any_field"] += 1
+        summary["refetch"] = {
+            "http_status": r.status_code,
+            "api_status": body.get("status"),
+            "fetched_utc": rec["at_utc"],
+            "rows": len(new_by),
+            "rows_in_both": len(both),
+            "rows_only_in_first": len(old_by.keys() - new_by.keys()),
+            "rows_only_in_refetch": len(new_by.keys() - old_by.keys()),
+            "rows_changed_by_field": {
+                f: changed.get(f, 0) for f in ("o", "h", "l", "c", "v", "vw", "n", "t")
+            },
+            "rows_with_any_ohlc_change": changed.get("any_ohlc", 0),
+            "rows_with_any_change": changed.get("any_field", 0),
+        }
+    summary["finished_utc"] = dt.datetime.now(dt.UTC).isoformat()
+    summary["calls"] = [{k: v for k, v in call.items() if k != "rate_headers"} for call in c.calls]
+    text = json.dumps(summary, indent=2, ensure_ascii=False, default=str) + "\n"
+    out = paths.save_text(paths.logs_path(f"probe_38_compare_{date}_{started:%Y%m%dT%H%M%SZ}.json"), text)
+    print(json.dumps({k: v for k, v in summary.items() if k != "calls"}, indent=2, default=str))
+    print(f"written: {out}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 4 and argv[0] == "--compare":
+        dt.date.fromisoformat(argv[1])
+        return compare(argv[1], argv[2], argv[3])
     if len(argv) >= 2 and argv[0] == "--age-scan":
         for d in argv[1:]:
             dt.date.fromisoformat(d)

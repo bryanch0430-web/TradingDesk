@@ -1,0 +1,42 @@
+{
+  "purpose": "spec 3.8 step 2 revision check",
+  "date": "2026-11-24",
+  "first_sample": {
+    "file": "data/patterns/probe/grouped_2026-11-24_20261125T100835Z.json.gz",
+    "fetched_utc": "2026-11-25T10:10:45.555218+00:00",
+    "api_status": "DELAYED",
+    "rows": 5528
+  },
+  "started_utc": "2026-11-26T06:16:50.513778+00:00",
+  "refetch": {
+    "http_status": 200,
+    "api_status": "OK",
+    "fetched_utc": "2026-11-26T06:16:50.533115+00:00",
+    "rows": 5528,
+    "rows_in_both": 5528,
+    "rows_only_in_first": 0,
+    "rows_only_in_refetch": 0,
+    "rows_changed_by_field": {
+      "o": 0,
+      "h": 0,
+      "l": 0,
+      "c": 0,
+      "v": 0,
+      "vw": 0,
+      "n": 0,
+      "t": 0
+    },
+    "rows_with_any_ohlc_change": 0,
+    "rows_with_any_change": 0
+  },
+  "finished_utc": "2026-11-26T06:16:52.250772+00:00",
+  "calls": [
+    {
+      "label": "grouped_2026-11-24",
+      "path": "/v2/aggs/grouped/locale/us/market/stocks/2026-11-24",
+      "at_utc": "2026-11-26T06:16:50.533115+00:00",
+      "status": 200,
+      "seconds": 1.656
+    }
+  ]
+}

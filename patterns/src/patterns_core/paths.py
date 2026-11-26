@@ -57,6 +57,11 @@ def save_bytes_new(path: str | os.PathLike[str], data: bytes) -> Path:
     return target
 
 
+def load_bytes(path: str | os.PathLike[str]) -> bytes:
+    """Read bytes from a checked path inside data/patterns or logs/patterns."""
+    return check(path).read_bytes()
+
+
 def config_root() -> Path:
     """patterns/config: definition parameters, operating settings, exclusion list. Read-only."""
     return repo_root() / "patterns" / "config"
