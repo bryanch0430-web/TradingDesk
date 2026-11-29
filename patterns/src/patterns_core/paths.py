@@ -94,6 +94,15 @@ def read_config_text(path: str | os.PathLike[str]) -> str:
     return target.read_text(encoding="utf-8")
 
 
+def read_config_bytes(path: str | os.PathLike[str]) -> bytes:
+    """Read the exact bytes of a file in patterns/config (for hashing, e.g. the definition freeze)."""
+    target = Path(path).resolve()
+    base = config_root().resolve()
+    if not (target == base or target.is_relative_to(base)):
+        raise PathOutsideSandbox(f"path is outside patterns/config: {target}")
+    return target.read_bytes()
+
+
 def data_path(*parts: str) -> Path:
     return check(allowed_roots()[0].joinpath(*parts))
 

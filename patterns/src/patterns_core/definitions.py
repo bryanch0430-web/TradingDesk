@@ -7,12 +7,14 @@ INTERPRETATION: the spec does not name the preset file; step 4 uses ``v1`` (defi
 
 from __future__ import annotations
 
+import datetime as dt
+import hashlib
 from dataclasses import dataclass
 from decimal import Decimal
 
 import yaml
 
-from patterns_core import paths
+from patterns_core import jsonio, paths
 from patterns_core.numeric import to_decimal
 
 DEFAULT_PRESET = "v1"
@@ -68,3 +70,46 @@ def parse(data: dict) -> Definitions:
 def load(preset: str = DEFAULT_PRESET) -> Definitions:
     text = paths.read_config_text(paths.config_path("definitions", f"{preset}.yaml"))
     return parse(yaml.safe_load(text))
+
+
+# --- freeze (section 9.1: the file hash goes to logs/patterns/definition_freeze.jsonl) ----------------
+
+
+class FreezeMismatch(RuntimeError):
+    """The preset file no longer matches its frozen hash."""
+
+
+def freeze_path():
+    return paths.logs_path("definition_freeze.jsonl")
+
+
+def file_sha256(preset: str = DEFAULT_PRESET) -> str:
+    data = paths.read_config_bytes(paths.config_path("definitions", f"{preset}.yaml"))
+    return hashlib.sha256(data).hexdigest()
+
+
+def frozen(preset: str = DEFAULT_PRESET) -> dict | None:
+    """The freeze record of a preset, or None when it was never frozen."""
+    records = [r for r in jsonio.read_lines(freeze_path()) if r.get("definition_version") == preset]
+    return records[0] if records else None
+
+
+def freeze(preset: str, now, spec_version: str) -> dict:
+    """Write the freeze record once. Freezing again with the same file returns the existing record;
+    a changed file raises FreezeMismatch (a change needs a new preset and definition_version)."""
+    load(preset)  # the file must parse with the strict rules before it is frozen
+    digest = file_sha256(preset)
+    existing = frozen(preset)
+    if existing is not None:
+        if existing["sha256"] != digest:
+            raise FreezeMismatch(f"definitions/{preset}.yaml changed after it was frozen")
+        return existing
+    record = {
+        "definition_version": preset,
+        "file": f"patterns/config/definitions/{preset}.yaml",
+        "sha256": digest,
+        "frozen_utc": now.astimezone(dt.UTC).isoformat(),
+        "spec_version": spec_version,
+    }
+    jsonio.append(freeze_path(), record)
+    return record

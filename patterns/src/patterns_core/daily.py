@@ -86,6 +86,29 @@ def load_go_live() -> dt.date:
     return day
 
 
+def create_go_live(day: dt.date, now: dt.datetime, preset: str = "v1", spec_version: str = "v1.0") -> dict:
+    """Section 14 step 8d: write logs/patterns/go_live.json once (write-once file). Refuses a day that is
+    not a trading day, an existing file, or definitions that are not frozen or no longer match."""
+    if not sessions.is_session(day):
+        raise Refused(f"{day.isoformat()} is not an XNYS trading day")
+    if paths.check(go_live_path()).exists():
+        raise Refused("logs/patterns/go_live.json already exists")
+    record = definitions.frozen(preset)
+    if record is None:
+        raise Refused(f"definitions {preset} are not frozen")
+    if record["sha256"] != definitions.file_sha256(preset):
+        raise Refused(f"definitions/{preset}.yaml no longer matches its frozen hash")
+    payload = {
+        "go_live": day.isoformat(),
+        "created_utc": now.astimezone(dt.UTC).isoformat(),
+        "definition_version": preset,
+        "definition_sha256": record["sha256"],
+        "spec_version": spec_version,
+    }
+    paths.save_bytes_new(go_live_path(), (jsonio.dumps(payload) + "\n").encode("utf-8"))
+    return payload
+
+
 @dataclass(frozen=True)
 class GitState:
     commit: str
