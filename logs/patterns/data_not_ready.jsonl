@@ -1,0 +1,1 @@
+{"api_status":"NOT_AUTHORIZED","checked_utc":"2026-11-26T18:35:16+00:00","date":"2026-11-27","failures":["http_status_403","api_status_not_ok","rows_below_minimum","sentinel_1_missing","sentinel_2_missing","sentinel_3_missing","below_90pct_of_previous_day"],"http_status":403,"rows_total":0}
