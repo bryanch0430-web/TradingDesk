@@ -375,8 +375,10 @@
 {"date":"2026-11-19","symbol":"ACAA","symbol_key":"ACAA|1"}
 {"date":"2026-11-20","symbol":"ACAA","symbol_key":"ACAA|1"}
 {"date":"2026-11-24","symbol":"ACAA","symbol_key":"ACAA|1"}
+{"date":"2026-11-27","symbol":"ACAA","symbol_key":"ACAA|1"}
 {"date":"2026-10-27","symbol":"ACCL","symbol_key":"ACCL|1"}
 {"date":"2026-11-04","symbol":"ACCL","symbol_key":"ACCL|1"}
+{"date":"2026-11-30","symbol":"ACCL","symbol_key":"ACCL|1"}
 {"date":"2025-05-19","symbol":"ACCS","symbol_key":"ACCS|1"}
 {"date":"2026-06-25","symbol":"ACGC","symbol_key":"ACGC|1"}
 {"date":"2026-07-06","symbol":"ACGC","symbol_key":"ACGC|1"}
@@ -415,6 +417,7 @@
 {"date":"2026-11-12","symbol":"ACGC","symbol_key":"ACGC|1"}
 {"date":"2026-11-13","symbol":"ACGC","symbol_key":"ACGC|1"}
 {"date":"2026-11-20","symbol":"ACGC","symbol_key":"ACGC|1"}
+{"date":"2026-11-27","symbol":"ACGC","symbol_key":"ACGC|1"}
 {"date":"2026-02-12","symbol":"ADAC","symbol_key":"ADAC|1"}
 {"date":"2026-02-13","symbol":"ADAC","symbol_key":"ADAC|1"}
 {"date":"2026-02-19","symbol":"ADAC","symbol_key":"ADAC|1"}
@@ -663,6 +666,8 @@
 {"date":"2026-11-11","symbol":"AEAQ","symbol_key":"AEAQ|1"}
 {"date":"2026-11-13","symbol":"AEAQ","symbol_key":"AEAQ|1"}
 {"date":"2026-11-18","symbol":"AEAQ","symbol_key":"AEAQ|1"}
+{"date":"2026-11-25","symbol":"AEAQ","symbol_key":"AEAQ|1"}
+{"date":"2026-11-27","symbol":"AEAQ","symbol_key":"AEAQ|1"}
 {"date":"2025-02-25","symbol":"AEON","symbol_key":"AEON|1"}
 {"date":"2026-08-05","symbol":"AESP","symbol_key":"AESP|1"}
 {"date":"2026-08-07","symbol":"AESP","symbol_key":"AESP|1"}
@@ -694,6 +699,8 @@
 {"date":"2026-11-12","symbol":"AESP","symbol_key":"AESP|1"}
 {"date":"2026-11-13","symbol":"AESP","symbol_key":"AESP|1"}
 {"date":"2026-11-18","symbol":"AESP","symbol_key":"AESP|1"}
+{"date":"2026-11-25","symbol":"AESP","symbol_key":"AESP|1"}
+{"date":"2026-11-27","symbol":"AESP","symbol_key":"AESP|1"}
 {"date":"2024-12-19","symbol":"AFJK","symbol_key":"AFJK|1"}
 {"date":"2025-01-16","symbol":"AFJK","symbol_key":"AFJK|1"}
 {"date":"2025-01-17","symbol":"AFJK","symbol_key":"AFJK|1"}
@@ -1057,6 +1064,8 @@
 {"date":"2026-11-17","symbol":"AGM.A","symbol_key":"AGM.A|1"}
 {"date":"2026-11-18","symbol":"AGM.A","symbol_key":"AGM.A|1"}
 {"date":"2026-11-23","symbol":"AGM.A","symbol_key":"AGM.A|1"}
+{"date":"2026-11-25","symbol":"AGM.A","symbol_key":"AGM.A|1"}
+{"date":"2026-11-27","symbol":"AGM.A","symbol_key":"AGM.A|1"}
 {"date":"2025-03-31","symbol":"AHG","symbol_key":"AHG|1"}
 {"date":"2026-02-18","symbol":"AHG","symbol_key":"AHG|1"}
 {"date":"2026-03-06","symbol":"AHG","symbol_key":"AHG|1"}
@@ -1269,6 +1278,7 @@
 {"date":"2026-10-09","symbol":"AKA","symbol_key":"AKA|1"}
 {"date":"2026-10-28","symbol":"AKA","symbol_key":"AKA|1"}
 {"date":"2026-10-29","symbol":"AKA","symbol_key":"AKA|1"}
+{"date":"2026-11-27","symbol":"AKA","symbol_key":"AKA|1"}
 {"date":"2024-12-06","symbol":"AKO.A","symbol_key":"AKO.A|1"}
 {"date":"2024-12-31","symbol":"AKO.A","symbol_key":"AKO.A|1"}
 {"date":"2025-01-10","symbol":"AKO.A","symbol_key":"AKO.A|1"}
@@ -1416,6 +1426,8 @@
 {"date":"2026-11-13","symbol":"AKO.A","symbol_key":"AKO.A|1"}
 {"date":"2026-11-20","symbol":"AKO.A","symbol_key":"AKO.A|1"}
 {"date":"2026-11-23","symbol":"AKO.A","symbol_key":"AKO.A|1"}
+{"date":"2026-11-25","symbol":"AKO.A","symbol_key":"AKO.A|1"}
+{"date":"2026-11-27","symbol":"AKO.A","symbol_key":"AKO.A|1"}
 {"date":"2026-07-24","symbol":"AKO.B","symbol_key":"AKO.B|1"}
 {"date":"2024-12-18","symbol":"AKTS","symbol_key":"AKTS|1"}
 {"date":"2024-12-19","symbol":"AKTS","symbol_key":"AKTS|1"}
@@ -1926,6 +1938,9 @@
 {"date":"2026-11-11","symbol":"ALOV","symbol_key":"ALOV|1"}
 {"date":"2026-11-12","symbol":"ALOV","symbol_key":"ALOV|1"}
 {"date":"2026-11-20","symbol":"ALOV","symbol_key":"ALOV|1"}
+{"date":"2026-11-24","symbol":"ALOV","symbol_key":"ALOV|1"}
+{"date":"2026-11-25","symbol":"ALOV","symbol_key":"ALOV|1"}
+{"date":"2026-11-27","symbol":"ALOV","symbol_key":"ALOV|1"}
 {"date":"2026-07-17","symbol":"ALPX","symbol_key":"ALPX|1"}
 {"date":"2026-07-31","symbol":"ALPX","symbol_key":"ALPX|1"}
 {"date":"2026-08-03","symbol":"ALPX","symbol_key":"ALPX|1"}
@@ -2024,6 +2039,9 @@
 {"date":"2026-10-27","symbol":"ALUB","symbol_key":"ALUB|1"}
 {"date":"2026-10-30","symbol":"ALUB","symbol_key":"ALUB|1"}
 {"date":"2026-11-19","symbol":"ALUB","symbol_key":"ALUB|1"}
+{"date":"2026-11-24","symbol":"ALUB","symbol_key":"ALUB|1"}
+{"date":"2026-11-25","symbol":"ALUB","symbol_key":"ALUB|1"}
+{"date":"2026-11-27","symbol":"ALUB","symbol_key":"ALUB|1"}
 {"date":"2026-10-02","symbol":"AMAC","symbol_key":"AMAC|1"}
 {"date":"2026-10-06","symbol":"AMAC","symbol_key":"AMAC|1"}
 {"date":"2026-10-07","symbol":"AMAC","symbol_key":"AMAC|1"}
@@ -2062,6 +2080,8 @@
 {"date":"2026-10-26","symbol":"ANGH","symbol_key":"ANGH|1"}
 {"date":"2026-11-03","symbol":"ANGH","symbol_key":"ANGH|1"}
 {"date":"2026-11-10","symbol":"ANGH","symbol_key":"ANGH|1"}
+{"date":"2026-11-25","symbol":"ANGH","symbol_key":"ANGH|1"}
+{"date":"2026-11-27","symbol":"ANGH","symbol_key":"ANGH|1"}
 {"date":"2025-04-21","symbol":"ANL","symbol_key":"ANL|1"}
 {"date":"2025-05-06","symbol":"ANL","symbol_key":"ANL|1"}
 {"date":"2025-05-22","symbol":"ANL","symbol_key":"ANL|1"}
@@ -2211,6 +2231,11 @@
 {"date":"2026-11-13","symbol":"APAC","symbol_key":"APAC|1"}
 {"date":"2026-11-16","symbol":"APAC","symbol_key":"APAC|1"}
 {"date":"2026-11-17","symbol":"APAC","symbol_key":"APAC|1"}
+{"date":"2026-11-20","symbol":"APAC","symbol_key":"APAC|1"}
+{"date":"2026-11-23","symbol":"APAC","symbol_key":"APAC|1"}
+{"date":"2026-11-24","symbol":"APAC","symbol_key":"APAC|1"}
+{"date":"2026-11-25","symbol":"APAC","symbol_key":"APAC|1"}
+{"date":"2026-11-27","symbol":"APAC","symbol_key":"APAC|1"}
 {"date":"2025-05-06","symbol":"APLM","symbol_key":"APLM|1"}
 {"date":"2025-06-06","symbol":"APLM","symbol_key":"APLM|1"}
 {"date":"2025-09-18","symbol":"APLM","symbol_key":"APLM|1"}
@@ -2288,6 +2313,8 @@
 {"date":"2026-11-18","symbol":"APMC","symbol_key":"APMC|1"}
 {"date":"2026-11-19","symbol":"APMC","symbol_key":"APMC|1"}
 {"date":"2026-11-20","symbol":"APMC","symbol_key":"APMC|1"}
+{"date":"2026-11-25","symbol":"APMC","symbol_key":"APMC|1"}
+{"date":"2026-11-27","symbol":"APMC","symbol_key":"APMC|1"}
 {"date":"2026-06-26","symbol":"APUR","symbol_key":"APUR|1"}
 {"date":"2026-06-29","symbol":"APUR","symbol_key":"APUR|1"}
 {"date":"2026-07-10","symbol":"APUR","symbol_key":"APUR|1"}
@@ -2441,6 +2468,7 @@
 {"date":"2026-11-09","symbol":"ARCI","symbol_key":"ARCI|1"}
 {"date":"2026-11-10","symbol":"ARCI","symbol_key":"ARCI|1"}
 {"date":"2026-11-13","symbol":"ARCI","symbol_key":"ARCI|1"}
+{"date":"2026-11-30","symbol":"ARCI","symbol_key":"ARCI|1"}
 {"date":"2026-06-11","symbol":"ARCL","symbol_key":"ARCL|1"}
 {"date":"2026-06-22","symbol":"ARCL","symbol_key":"ARCL|1"}
 {"date":"2026-06-24","symbol":"ARCL","symbol_key":"ARCL|1"}
@@ -2497,6 +2525,9 @@
 {"date":"2026-11-18","symbol":"ARCL","symbol_key":"ARCL|1"}
 {"date":"2026-11-19","symbol":"ARCL","symbol_key":"ARCL|1"}
 {"date":"2026-11-20","symbol":"ARCL","symbol_key":"ARCL|1"}
+{"date":"2026-11-24","symbol":"ARCL","symbol_key":"ARCL|1"}
+{"date":"2026-11-25","symbol":"ARCL","symbol_key":"ARCL|1"}
+{"date":"2026-11-27","symbol":"ARCL","symbol_key":"ARCL|1"}
 {"date":"2025-10-15","symbol":"ARIS","symbol_key":"ARIS|1"}
 {"date":"2025-10-16","symbol":"ARIS","symbol_key":"ARIS|1"}
 {"date":"2025-10-17","symbol":"ARIS","symbol_key":"ARIS|1"}
@@ -3326,6 +3357,7 @@
 {"date":"2026-08-18","symbol":"BCCQ","symbol_key":"BCCQ|1"}
 {"date":"2026-08-19","symbol":"BCCQ","symbol_key":"BCCQ|1"}
 {"date":"2026-08-20","symbol":"BCCQ","symbol_key":"BCCQ|1"}
+{"date":"2026-11-27","symbol":"BCCQ","symbol_key":"BCCQ|1"}
 {"date":"2026-03-25","symbol":"BCG","symbol_key":"BCG|1"}
 {"date":"2026-01-12","symbol":"BCSS","symbol_key":"BCSS|1"}
 {"date":"2026-01-16","symbol":"BCSS","symbol_key":"BCSS|1"}
@@ -3620,6 +3652,9 @@
 {"date":"2026-11-16","symbol":"BEBE","symbol_key":"BEBE|1"}
 {"date":"2026-11-19","symbol":"BEBE","symbol_key":"BEBE|1"}
 {"date":"2026-11-20","symbol":"BEBE","symbol_key":"BEBE|1"}
+{"date":"2026-11-24","symbol":"BEBE","symbol_key":"BEBE|1"}
+{"date":"2026-11-25","symbol":"BEBE","symbol_key":"BEBE|1"}
+{"date":"2026-11-27","symbol":"BEBE","symbol_key":"BEBE|1"}
 {"date":"2026-03-19","symbol":"BGIN","symbol_key":"BGIN|1"}
 {"date":"2026-08-04","symbol":"BGIN","symbol_key":"BGIN|1"}
 {"date":"2026-04-22","symbol":"BGLC","symbol_key":"BGLC|1"}
@@ -3692,6 +3727,9 @@
 {"date":"2026-11-18","symbol":"BHAV","symbol_key":"BHAV|1"}
 {"date":"2026-11-19","symbol":"BHAV","symbol_key":"BHAV|1"}
 {"date":"2026-11-23","symbol":"BHAV","symbol_key":"BHAV|1"}
+{"date":"2026-11-25","symbol":"BHAV","symbol_key":"BHAV|1"}
+{"date":"2026-11-27","symbol":"BHAV","symbol_key":"BHAV|1"}
+{"date":"2026-11-30","symbol":"BHAV","symbol_key":"BHAV|1"}
 {"date":"2025-01-08","symbol":"BHM","symbol_key":"BHM|1"}
 {"date":"2025-03-18","symbol":"BHM","symbol_key":"BHM|1"}
 {"date":"2025-05-05","symbol":"BHM","symbol_key":"BHM|1"}
@@ -4436,6 +4474,9 @@
 {"date":"2026-11-11","symbol":"BLIV","symbol_key":"BLIV|1"}
 {"date":"2026-11-12","symbol":"BLIV","symbol_key":"BLIV|1"}
 {"date":"2026-11-13","symbol":"BLIV","symbol_key":"BLIV|1"}
+{"date":"2026-11-25","symbol":"BLIV","symbol_key":"BLIV|1"}
+{"date":"2026-11-27","symbol":"BLIV","symbol_key":"BLIV|1"}
+{"date":"2026-11-30","symbol":"BLIV","symbol_key":"BLIV|1"}
 {"date":"2026-02-23","symbol":"BLRK","symbol_key":"BLRK|1"}
 {"date":"2026-02-24","symbol":"BLRK","symbol_key":"BLRK|1"}
 {"date":"2026-02-25","symbol":"BLRK","symbol_key":"BLRK|1"}
@@ -4946,6 +4987,7 @@
 {"date":"2026-11-20","symbol":"BREZ","symbol_key":"BREZ|1"}
 {"date":"2026-11-23","symbol":"BREZ","symbol_key":"BREZ|1"}
 {"date":"2026-11-24","symbol":"BREZ","symbol_key":"BREZ|1"}
+{"date":"2026-11-27","symbol":"BREZ","symbol_key":"BREZ|1"}
 {"date":"2024-11-29","symbol":"BRFH","symbol_key":"BRFH|1"}
 {"date":"2025-06-25","symbol":"BRFH","symbol_key":"BRFH|1"}
 {"date":"2025-07-02","symbol":"BRFH","symbol_key":"BRFH|1"}
@@ -5925,6 +5967,7 @@
 {"date":"2026-11-10","symbol":"CAII","symbol_key":"CAII|1"}
 {"date":"2026-11-12","symbol":"CAII","symbol_key":"CAII|1"}
 {"date":"2026-11-24","symbol":"CAII","symbol_key":"CAII|1"}
+{"date":"2026-11-27","symbol":"CAII","symbol_key":"CAII|1"}
 {"date":"2024-11-29","symbol":"CAPN","symbol_key":"CAPN|1"}
 {"date":"2024-12-03","symbol":"CAPN","symbol_key":"CAPN|1"}
 {"date":"2024-12-04","symbol":"CAPN","symbol_key":"CAPN|1"}
@@ -6132,6 +6175,23 @@
 {"date":"2026-10-27","symbol":"CAPN","symbol_key":"CAPN|1"}
 {"date":"2026-10-29","symbol":"CAPN","symbol_key":"CAPN|1"}
 {"date":"2026-10-30","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-04","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-05","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-06","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-09","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-10","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-11","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-12","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-13","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-16","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-17","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-18","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-19","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-20","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-23","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-24","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-25","symbol":"CAPN","symbol_key":"CAPN|1"}
+{"date":"2026-11-27","symbol":"CAPN","symbol_key":"CAPN|1"}
 {"date":"2026-07-29","symbol":"CAPR","symbol_key":"CAPR|1"}
 {"date":"2026-04-07","symbol":"CAQ","symbol_key":"CAQ|1"}
 {"date":"2026-04-28","symbol":"CAQ","symbol_key":"CAQ|1"}
@@ -6488,6 +6548,7 @@
 {"date":"2026-10-30","symbol":"CASK","symbol_key":"CASK|1"}
 {"date":"2026-10-30","symbol":"CATL","symbol_key":"CATL|1"}
 {"date":"2026-11-04","symbol":"CATL","symbol_key":"CATL|1"}
+{"date":"2026-11-27","symbol":"CATL","symbol_key":"CATL|1"}
 {"date":"2024-12-13","symbol":"CBFV","symbol_key":"CBFV|1"}
 {"date":"2026-05-29","symbol":"CCAQ","symbol_key":"CCAQ|1"}
 {"date":"2026-06-02","symbol":"CCAQ","symbol_key":"CCAQ|1"}
@@ -6636,6 +6697,9 @@
 {"date":"2026-11-12","symbol":"CCII","symbol_key":"CCII|1"}
 {"date":"2026-11-17","symbol":"CCII","symbol_key":"CCII|1"}
 {"date":"2026-11-18","symbol":"CCII","symbol_key":"CCII|1"}
+{"date":"2026-11-25","symbol":"CCII","symbol_key":"CCII|1"}
+{"date":"2026-11-27","symbol":"CCII","symbol_key":"CCII|1"}
+{"date":"2026-11-30","symbol":"CCII","symbol_key":"CCII|1"}
 {"date":"2024-12-11","symbol":"CCM","symbol_key":"CCM|1"}
 {"date":"2024-12-19","symbol":"CCM","symbol_key":"CCM|1"}
 {"date":"2025-02-12","symbol":"CCM","symbol_key":"CCM|1"}
@@ -6759,6 +6823,7 @@
 {"date":"2026-11-11","symbol":"CEPS","symbol_key":"CEPS|1"}
 {"date":"2026-11-16","symbol":"CEPS","symbol_key":"CEPS|1"}
 {"date":"2026-11-18","symbol":"CEPS","symbol_key":"CEPS|1"}
+{"date":"2026-11-27","symbol":"CEPS","symbol_key":"CEPS|1"}
 {"date":"2025-12-26","symbol":"CEPV","symbol_key":"CEPV|1"}
 {"date":"2026-04-08","symbol":"CEPV","symbol_key":"CEPV|1"}
 {"date":"2026-05-01","symbol":"CEPV","symbol_key":"CEPV|1"}
@@ -6826,6 +6891,7 @@
 {"date":"2026-10-30","symbol":"CGCF","symbol_key":"CGCF|1"}
 {"date":"2026-11-18","symbol":"CGCF","symbol_key":"CGCF|1"}
 {"date":"2026-11-19","symbol":"CGCF","symbol_key":"CGCF|1"}
+{"date":"2026-11-30","symbol":"CGCF","symbol_key":"CGCF|1"}
 {"date":"2025-02-10","symbol":"CGTL","symbol_key":"CGTL|1"}
 {"date":"2024-12-10","symbol":"CHAR","symbol_key":"CHAR|1"}
 {"date":"2024-12-23","symbol":"CHAR","symbol_key":"CHAR|1"}
@@ -7070,6 +7136,7 @@
 {"date":"2026-11-18","symbol":"CHAR","symbol_key":"CHAR|1"}
 {"date":"2026-11-20","symbol":"CHAR","symbol_key":"CHAR|1"}
 {"date":"2026-11-23","symbol":"CHAR","symbol_key":"CHAR|1"}
+{"date":"2026-11-27","symbol":"CHAR","symbol_key":"CHAR|1"}
 {"date":"2025-11-25","symbol":"CHEC","symbol_key":"CHEC|1"}
 {"date":"2025-11-28","symbol":"CHEC","symbol_key":"CHEC|1"}
 {"date":"2025-12-01","symbol":"CHEC","symbol_key":"CHEC|1"}
@@ -7387,6 +7454,7 @@
 {"date":"2026-10-26","symbol":"CHPG","symbol_key":"CHPG|1"}
 {"date":"2026-10-28","symbol":"CHPG","symbol_key":"CHPG|1"}
 {"date":"2026-10-30","symbol":"CHPG","symbol_key":"CHPG|1"}
+{"date":"2026-11-27","symbol":"CHPG","symbol_key":"CHPG|1"}
 {"date":"2026-11-09","symbol":"CHWM","symbol_key":"CHWM|1"}
 {"date":"2026-11-13","symbol":"CHWM","symbol_key":"CHWM|1"}
 {"date":"2025-02-27","symbol":"CIG.C","symbol_key":"CIG.C|1"}
@@ -7980,6 +8048,7 @@
 {"date":"2026-10-28","symbol":"COPL","symbol_key":"COPL|1"}
 {"date":"2026-10-30","symbol":"COPL","symbol_key":"COPL|1"}
 {"date":"2026-11-09","symbol":"COPL","symbol_key":"COPL|1"}
+{"date":"2026-11-27","symbol":"COPL","symbol_key":"COPL|1"}
 {"date":"2025-07-16","symbol":"CPAC","symbol_key":"CPAC|1"}
 {"date":"2025-01-30","symbol":"CPBI","symbol_key":"CPBI|1"}
 {"date":"2025-04-01","symbol":"CPBI","symbol_key":"CPBI|1"}
@@ -8129,6 +8198,7 @@
 {"date":"2026-11-20","symbol":"CRAC","symbol_key":"CRAC|1"}
 {"date":"2026-11-23","symbol":"CRAC","symbol_key":"CRAC|1"}
 {"date":"2026-11-25","symbol":"CRAC","symbol_key":"CRAC|1"}
+{"date":"2026-11-30","symbol":"CRAC","symbol_key":"CRAC|1"}
 {"date":"2026-02-13","symbol":"CRAN","symbol_key":"CRAN|1"}
 {"date":"2026-02-18","symbol":"CRAN","symbol_key":"CRAN|1"}
 {"date":"2026-02-19","symbol":"CRAN","symbol_key":"CRAN|1"}
@@ -8196,6 +8266,8 @@
 {"date":"2026-11-12","symbol":"CRAN","symbol_key":"CRAN|1"}
 {"date":"2026-11-17","symbol":"CRAN","symbol_key":"CRAN|1"}
 {"date":"2026-11-19","symbol":"CRAN","symbol_key":"CRAN|1"}
+{"date":"2026-11-25","symbol":"CRAN","symbol_key":"CRAN|1"}
+{"date":"2026-11-27","symbol":"CRAN","symbol_key":"CRAN|1"}
 {"date":"2025-07-14","symbol":"CRAQ","symbol_key":"CRAQ|1"}
 {"date":"2025-07-15","symbol":"CRAQ","symbol_key":"CRAQ|1"}
 {"date":"2025-07-30","symbol":"CRAQ","symbol_key":"CRAQ|1"}
@@ -8366,6 +8438,7 @@
 {"date":"2026-11-20","symbol":"CRAQ","symbol_key":"CRAQ|1"}
 {"date":"2026-11-24","symbol":"CRAQ","symbol_key":"CRAQ|1"}
 {"date":"2026-11-25","symbol":"CRAQ","symbol_key":"CRAQ|1"}
+{"date":"2026-11-30","symbol":"CRAQ","symbol_key":"CRAQ|1"}
 {"date":"2025-10-28","symbol":"CRD.B","symbol_key":"CRD.B|1"}
 {"date":"2026-02-03","symbol":"CSBR","symbol_key":"CSBR|1"}
 {"date":"2026-05-04","symbol":"CTAA","symbol_key":"CTAA|1"}
@@ -8464,6 +8537,10 @@
 {"date":"2026-11-18","symbol":"CTAA","symbol_key":"CTAA|1"}
 {"date":"2026-11-19","symbol":"CTAA","symbol_key":"CTAA|1"}
 {"date":"2026-11-20","symbol":"CTAA","symbol_key":"CTAA|1"}
+{"date":"2026-11-24","symbol":"CTAA","symbol_key":"CTAA|1"}
+{"date":"2026-11-25","symbol":"CTAA","symbol_key":"CTAA|1"}
+{"date":"2026-11-27","symbol":"CTAA","symbol_key":"CTAA|1"}
+{"date":"2026-11-30","symbol":"CTAA","symbol_key":"CTAA|1"}
 {"date":"2026-07-15","symbol":"CTW","symbol_key":"CTW|1"}
 {"date":"2026-10-05","symbol":"CTW","symbol_key":"CTW|1"}
 {"date":"2026-10-19","symbol":"CTW","symbol_key":"CTW|1"}
@@ -8471,6 +8548,7 @@
 {"date":"2026-10-23","symbol":"CTW","symbol_key":"CTW|1"}
 {"date":"2026-11-13","symbol":"CTW","symbol_key":"CTW|1"}
 {"date":"2026-11-19","symbol":"CTW","symbol_key":"CTW|1"}
+{"date":"2026-11-27","symbol":"CTW","symbol_key":"CTW|1"}
 {"date":"2024-12-04","symbol":"CUB","symbol_key":"CUB|1"}
 {"date":"2024-12-26","symbol":"CUB","symbol_key":"CUB|1"}
 {"date":"2024-12-30","symbol":"CUB","symbol_key":"CUB|1"}
@@ -8638,6 +8716,8 @@
 {"date":"2026-10-30","symbol":"DAAQ","symbol_key":"DAAQ|1"}
 {"date":"2026-11-04","symbol":"DAAQ","symbol_key":"DAAQ|1"}
 {"date":"2026-11-17","symbol":"DAAQ","symbol_key":"DAAQ|1"}
+{"date":"2026-11-25","symbol":"DAAQ","symbol_key":"DAAQ|1"}
+{"date":"2026-11-27","symbol":"DAAQ","symbol_key":"DAAQ|1"}
 {"date":"2026-03-13","symbol":"DBCA","symbol_key":"DBCA|1"}
 {"date":"2026-03-19","symbol":"DBCA","symbol_key":"DBCA|1"}
 {"date":"2026-03-30","symbol":"DBCA","symbol_key":"DBCA|1"}
@@ -8847,6 +8927,14 @@
 {"date":"2025-04-15","symbol":"DDC","symbol_key":"DDC|1"}
 {"date":"2025-04-16","symbol":"DDC","symbol_key":"DDC|1"}
 {"date":"2025-04-17","symbol":"DDC","symbol_key":"DDC|1"}
+{"date":"2026-11-17","symbol":"DDC","symbol_key":"DDC|1"}
+{"date":"2026-11-18","symbol":"DDC","symbol_key":"DDC|1"}
+{"date":"2026-11-19","symbol":"DDC","symbol_key":"DDC|1"}
+{"date":"2026-11-20","symbol":"DDC","symbol_key":"DDC|1"}
+{"date":"2026-11-23","symbol":"DDC","symbol_key":"DDC|1"}
+{"date":"2026-11-24","symbol":"DDC","symbol_key":"DDC|1"}
+{"date":"2026-11-25","symbol":"DDC","symbol_key":"DDC|1"}
+{"date":"2026-11-27","symbol":"DDC","symbol_key":"DDC|1"}
 {"date":"2026-08-05","symbol":"DGAC","symbol_key":"DGAC|1"}
 {"date":"2026-08-11","symbol":"DGAC","symbol_key":"DGAC|1"}
 {"date":"2026-08-14","symbol":"DGAC","symbol_key":"DGAC|1"}
@@ -8880,6 +8968,12 @@
 {"date":"2026-11-16","symbol":"DGAC","symbol_key":"DGAC|1"}
 {"date":"2026-11-17","symbol":"DGAC","symbol_key":"DGAC|1"}
 {"date":"2026-11-18","symbol":"DGAC","symbol_key":"DGAC|1"}
+{"date":"2026-11-20","symbol":"DGAC","symbol_key":"DGAC|1"}
+{"date":"2026-11-23","symbol":"DGAC","symbol_key":"DGAC|1"}
+{"date":"2026-11-24","symbol":"DGAC","symbol_key":"DGAC|1"}
+{"date":"2026-11-25","symbol":"DGAC","symbol_key":"DGAC|1"}
+{"date":"2026-11-27","symbol":"DGAC","symbol_key":"DGAC|1"}
+{"date":"2026-11-30","symbol":"DGAC","symbol_key":"DGAC|1"}
 {"date":"2024-11-27","symbol":"DGICB","symbol_key":"DGICB|1"}
 {"date":"2024-12-02","symbol":"DGICB","symbol_key":"DGICB|1"}
 {"date":"2024-12-13","symbol":"DGICB","symbol_key":"DGICB|1"}
@@ -9232,6 +9326,7 @@
 {"date":"2026-11-09","symbol":"DMAA","symbol_key":"DMAA|1"}
 {"date":"2026-11-13","symbol":"DMAA","symbol_key":"DMAA|1"}
 {"date":"2026-11-20","symbol":"DMAA","symbol_key":"DMAA|1"}
+{"date":"2026-11-30","symbol":"DMAA","symbol_key":"DMAA|1"}
 {"date":"2026-02-04","symbol":"DMII","symbol_key":"DMII|1"}
 {"date":"2026-02-05","symbol":"DMII","symbol_key":"DMII|1"}
 {"date":"2026-02-24","symbol":"DMII","symbol_key":"DMII|1"}
@@ -9336,6 +9431,7 @@
 {"date":"2026-11-10","symbol":"DRDB","symbol_key":"DRDB|1"}
 {"date":"2026-11-18","symbol":"DRDB","symbol_key":"DRDB|1"}
 {"date":"2026-11-24","symbol":"DRDB","symbol_key":"DRDB|1"}
+{"date":"2026-11-27","symbol":"DRDB","symbol_key":"DRDB|1"}
 {"date":"2026-02-24","symbol":"DRIO","symbol_key":"DRIO|1"}
 {"date":"2026-02-09","symbol":"DSAC","symbol_key":"DSAC|1"}
 {"date":"2026-02-24","symbol":"DSAC","symbol_key":"DSAC|1"}
@@ -9390,6 +9486,7 @@
 {"date":"2026-11-12","symbol":"DSAC","symbol_key":"DSAC|1"}
 {"date":"2026-11-13","symbol":"DSAC","symbol_key":"DSAC|1"}
 {"date":"2026-11-18","symbol":"DSAC","symbol_key":"DSAC|1"}
+{"date":"2026-11-27","symbol":"DSAC","symbol_key":"DSAC|1"}
 {"date":"2026-11-13","symbol":"DSWL","symbol_key":"DSWL|1"}
 {"date":"2026-11-18","symbol":"DSY","symbol_key":"DSY|1"}
 {"date":"2024-11-29","symbol":"DTSQ","symbol_key":"DTSQ|1"}
@@ -9615,6 +9712,7 @@
 {"date":"2026-11-06","symbol":"DTSQ","symbol_key":"DTSQ|1"}
 {"date":"2026-11-12","symbol":"DTSQ","symbol_key":"DTSQ|1"}
 {"date":"2026-11-23","symbol":"DTSQ","symbol_key":"DTSQ|1"}
+{"date":"2026-11-27","symbol":"DTSQ","symbol_key":"DTSQ|1"}
 {"date":"2025-01-08","symbol":"DWSN","symbol_key":"DWSN|1"}
 {"date":"2025-03-19","symbol":"DWSN","symbol_key":"DWSN|1"}
 {"date":"2025-06-10","symbol":"DWSN","symbol_key":"DWSN|1"}
@@ -9872,6 +9970,8 @@
 {"date":"2026-11-19","symbol":"EGHA","symbol_key":"EGHA|1"}
 {"date":"2026-11-20","symbol":"EGHA","symbol_key":"EGHA|1"}
 {"date":"2026-11-23","symbol":"EGHA","symbol_key":"EGHA|1"}
+{"date":"2026-11-25","symbol":"EGHA","symbol_key":"EGHA|1"}
+{"date":"2026-11-27","symbol":"EGHA","symbol_key":"EGHA|1"}
 {"date":"2025-10-30","symbol":"EHLD","symbol_key":"EHLD|1"}
 {"date":"2025-11-11","symbol":"EHLD","symbol_key":"EHLD|1"}
 {"date":"2025-11-20","symbol":"EHLD","symbol_key":"EHLD|1"}
@@ -10133,6 +10233,7 @@
 {"date":"2026-11-19","symbol":"EMIS","symbol_key":"EMIS|1"}
 {"date":"2026-11-23","symbol":"EMIS","symbol_key":"EMIS|1"}
 {"date":"2026-11-24","symbol":"EMIS","symbol_key":"EMIS|1"}
+{"date":"2026-11-27","symbol":"EMIS","symbol_key":"EMIS|1"}
 {"date":"2025-09-03","symbol":"EPOW","symbol_key":"EPOW|1"}
 {"date":"2025-02-11","symbol":"EQS","symbol_key":"EQS|1"}
 {"date":"2025-03-07","symbol":"EQS","symbol_key":"EQS|1"}
@@ -10508,6 +10609,9 @@
 {"date":"2026-10-28","symbol":"EVOX","symbol_key":"EVOX|1"}
 {"date":"2026-11-03","symbol":"EVOX","symbol_key":"EVOX|1"}
 {"date":"2026-11-18","symbol":"EVOX","symbol_key":"EVOX|1"}
+{"date":"2026-11-24","symbol":"EVOX","symbol_key":"EVOX|1"}
+{"date":"2026-11-25","symbol":"EVOX","symbol_key":"EVOX|1"}
+{"date":"2026-11-27","symbol":"EVOX","symbol_key":"EVOX|1"}
 {"date":"2026-09-22","symbol":"EWAV","symbol_key":"EWAV|1"}
 {"date":"2026-09-23","symbol":"EWAV","symbol_key":"EWAV|1"}
 {"date":"2026-09-24","symbol":"EWAV","symbol_key":"EWAV|1"}
@@ -10532,6 +10636,10 @@
 {"date":"2026-11-12","symbol":"EWAV","symbol_key":"EWAV|1"}
 {"date":"2026-11-18","symbol":"EWAV","symbol_key":"EWAV|1"}
 {"date":"2026-11-19","symbol":"EWAV","symbol_key":"EWAV|1"}
+{"date":"2026-11-23","symbol":"EWAV","symbol_key":"EWAV|1"}
+{"date":"2026-11-24","symbol":"EWAV","symbol_key":"EWAV|1"}
+{"date":"2026-11-25","symbol":"EWAV","symbol_key":"EWAV|1"}
+{"date":"2026-11-27","symbol":"EWAV","symbol_key":"EWAV|1"}
 {"date":"2025-03-13","symbol":"EXOZ","symbol_key":"EXOZ|1"}
 {"date":"2025-04-08","symbol":"EXOZ","symbol_key":"EXOZ|1"}
 {"date":"2025-05-01","symbol":"EXOZ","symbol_key":"EXOZ|1"}
@@ -10662,6 +10770,7 @@
 {"date":"2026-11-11","symbol":"FACT","symbol_key":"FACT|1"}
 {"date":"2026-11-12","symbol":"FACT","symbol_key":"FACT|1"}
 {"date":"2026-11-25","symbol":"FACT","symbol_key":"FACT|1"}
+{"date":"2026-11-30","symbol":"FACT","symbol_key":"FACT|1"}
 {"date":"2025-12-12","symbol":"FAMI","symbol_key":"FAMI|1"}
 {"date":"2026-02-18","symbol":"FAMI","symbol_key":"FAMI|1"}
 {"date":"2026-04-09","symbol":"FAMI","symbol_key":"FAMI|1"}
@@ -10724,6 +10833,7 @@
 {"date":"2026-11-05","symbol":"FEBO","symbol_key":"FEBO|1"}
 {"date":"2026-11-10","symbol":"FEBO","symbol_key":"FEBO|1"}
 {"date":"2026-11-13","symbol":"FEBO","symbol_key":"FEBO|1"}
+{"date":"2026-11-27","symbol":"FEBO","symbol_key":"FEBO|1"}
 {"date":"2024-11-29","symbol":"FEDU","symbol_key":"FEDU|1"}
 {"date":"2024-12-06","symbol":"FEDU","symbol_key":"FEDU|1"}
 {"date":"2025-01-02","symbol":"FEDU","symbol_key":"FEDU|1"}
@@ -10885,6 +10995,8 @@
 {"date":"2026-10-22","symbol":"FEDU","symbol_key":"FEDU|1"}
 {"date":"2026-10-23","symbol":"FEDU","symbol_key":"FEDU|1"}
 {"date":"2026-11-03","symbol":"FEDU","symbol_key":"FEDU|1"}
+{"date":"2026-11-27","symbol":"FEDU","symbol_key":"FEDU|1"}
+{"date":"2026-11-30","symbol":"FEDU","symbol_key":"FEDU|1"}
 {"date":"2025-03-27","symbol":"FENG","symbol_key":"FENG|1"}
 {"date":"2025-10-31","symbol":"FENG","symbol_key":"FENG|1"}
 {"date":"2026-03-25","symbol":"FENG","symbol_key":"FENG|1"}
@@ -11252,6 +11364,7 @@
 {"date":"2026-11-19","symbol":"FJDI","symbol_key":"FJDI|1"}
 {"date":"2026-11-20","symbol":"FJDI","symbol_key":"FJDI|1"}
 {"date":"2026-11-23","symbol":"FJDI","symbol_key":"FJDI|1"}
+{"date":"2026-11-27","symbol":"FJDI","symbol_key":"FJDI|1"}
 {"date":"2026-04-06","symbol":"FKWL","symbol_key":"FKWL|1"}
 {"date":"2026-09-24","symbol":"FKWL","symbol_key":"FKWL|1"}
 {"date":"2026-10-14","symbol":"FKWL","symbol_key":"FKWL|1"}
@@ -11361,6 +11474,10 @@
 {"date":"2026-11-11","symbol":"FMAC","symbol_key":"FMAC|1"}
 {"date":"2026-11-12","symbol":"FMAC","symbol_key":"FMAC|1"}
 {"date":"2026-11-13","symbol":"FMAC","symbol_key":"FMAC|1"}
+{"date":"2026-11-23","symbol":"FMAC","symbol_key":"FMAC|1"}
+{"date":"2026-11-24","symbol":"FMAC","symbol_key":"FMAC|1"}
+{"date":"2026-11-25","symbol":"FMAC","symbol_key":"FMAC|1"}
+{"date":"2026-11-27","symbol":"FMAC","symbol_key":"FMAC|1"}
 {"date":"2025-01-30","symbol":"FMST","symbol_key":"FMST|1"}
 {"date":"2026-08-17","symbol":"FOIL","symbol_key":"FOIL|1"}
 {"date":"2026-08-18","symbol":"FOIL","symbol_key":"FOIL|1"}
@@ -11792,6 +11909,14 @@
 {"date":"2026-11-09","symbol":"FRMEP","symbol_key":"FRMEP|1"}
 {"date":"2026-11-10","symbol":"FRMEP","symbol_key":"FRMEP|1"}
 {"date":"2026-11-16","symbol":"FRMEP","symbol_key":"FRMEP|1"}
+{"date":"2026-11-18","symbol":"FRMEP","symbol_key":"FRMEP|1"}
+{"date":"2026-11-19","symbol":"FRMEP","symbol_key":"FRMEP|1"}
+{"date":"2026-11-20","symbol":"FRMEP","symbol_key":"FRMEP|1"}
+{"date":"2026-11-23","symbol":"FRMEP","symbol_key":"FRMEP|1"}
+{"date":"2026-11-24","symbol":"FRMEP","symbol_key":"FRMEP|1"}
+{"date":"2026-11-25","symbol":"FRMEP","symbol_key":"FRMEP|1"}
+{"date":"2026-11-27","symbol":"FRMEP","symbol_key":"FRMEP|1"}
+{"date":"2026-11-30","symbol":"FRMEP","symbol_key":"FRMEP|1"}
 {"date":"2024-11-27","symbol":"FSHP","symbol_key":"FSHP|1"}
 {"date":"2024-11-29","symbol":"FSHP","symbol_key":"FSHP|1"}
 {"date":"2024-12-02","symbol":"FSHP","symbol_key":"FSHP|1"}
@@ -12109,6 +12234,9 @@
 {"date":"2026-11-16","symbol":"FTHA","symbol_key":"FTHA|1"}
 {"date":"2026-11-18","symbol":"FTHA","symbol_key":"FTHA|1"}
 {"date":"2026-11-19","symbol":"FTHA","symbol_key":"FTHA|1"}
+{"date":"2026-11-25","symbol":"FTHA","symbol_key":"FTHA|1"}
+{"date":"2026-11-27","symbol":"FTHA","symbol_key":"FTHA|1"}
+{"date":"2026-11-30","symbol":"FTHA","symbol_key":"FTHA|1"}
 {"date":"2026-08-12","symbol":"FTRA","symbol_key":"FTRA|1"}
 {"date":"2026-08-13","symbol":"FTRA","symbol_key":"FTRA|1"}
 {"date":"2026-09-14","symbol":"FTRA","symbol_key":"FTRA|1"}
@@ -12210,6 +12338,8 @@
 {"date":"2026-11-16","symbol":"FVAV","symbol_key":"FVAV|1"}
 {"date":"2026-11-17","symbol":"FVAV","symbol_key":"FVAV|1"}
 {"date":"2026-11-18","symbol":"FVAV","symbol_key":"FVAV|1"}
+{"date":"2026-11-25","symbol":"FVAV","symbol_key":"FVAV|1"}
+{"date":"2026-11-27","symbol":"FVAV","symbol_key":"FVAV|1"}
 {"date":"2024-12-02","symbol":"FVN","symbol_key":"FVN|1"}
 {"date":"2024-12-04","symbol":"FVN","symbol_key":"FVN|1"}
 {"date":"2024-12-06","symbol":"FVN","symbol_key":"FVN|1"}
@@ -12466,6 +12596,14 @@
 {"date":"2026-10-28","symbol":"FWAC","symbol_key":"FWAC|1"}
 {"date":"2026-10-29","symbol":"FWAC","symbol_key":"FWAC|1"}
 {"date":"2026-10-30","symbol":"FWAC","symbol_key":"FWAC|1"}
+{"date":"2026-11-18","symbol":"FWAC","symbol_key":"FWAC|1"}
+{"date":"2026-11-19","symbol":"FWAC","symbol_key":"FWAC|1"}
+{"date":"2026-11-20","symbol":"FWAC","symbol_key":"FWAC|1"}
+{"date":"2026-11-23","symbol":"FWAC","symbol_key":"FWAC|1"}
+{"date":"2026-11-24","symbol":"FWAC","symbol_key":"FWAC|1"}
+{"date":"2026-11-25","symbol":"FWAC","symbol_key":"FWAC|1"}
+{"date":"2026-11-27","symbol":"FWAC","symbol_key":"FWAC|1"}
+{"date":"2026-11-30","symbol":"FWAC","symbol_key":"FWAC|1"}
 {"date":"2026-07-17","symbol":"FXAC","symbol_key":"FXAC|1"}
 {"date":"2026-07-20","symbol":"FXAC","symbol_key":"FXAC|1"}
 {"date":"2026-07-22","symbol":"FXAC","symbol_key":"FXAC|1"}
@@ -12620,6 +12758,7 @@
 {"date":"2026-11-17","symbol":"GCGR","symbol_key":"GCGR|1"}
 {"date":"2026-11-18","symbol":"GCGR","symbol_key":"GCGR|1"}
 {"date":"2026-11-19","symbol":"GCGR","symbol_key":"GCGR|1"}
+{"date":"2026-11-30","symbol":"GCGR","symbol_key":"GCGR|1"}
 {"date":"2025-02-19","symbol":"GDEV","symbol_key":"GDEV|1"}
 {"date":"2025-09-10","symbol":"GDEV","symbol_key":"GDEV|1"}
 {"date":"2025-12-31","symbol":"GDEV","symbol_key":"GDEV|1"}
@@ -12823,6 +12962,7 @@
 {"date":"2026-11-12","symbol":"GECCH","symbol_key":"GECCH|1"}
 {"date":"2026-11-17","symbol":"GECCH","symbol_key":"GECCH|1"}
 {"date":"2026-11-23","symbol":"GECCH","symbol_key":"GECCH|1"}
+{"date":"2026-11-27","symbol":"GECCH","symbol_key":"GECCH|1"}
 {"date":"2024-11-29","symbol":"GECCI","symbol_key":"GECCI|1"}
 {"date":"2024-12-02","symbol":"GECCI","symbol_key":"GECCI|1"}
 {"date":"2024-12-06","symbol":"GECCI","symbol_key":"GECCI|1"}
@@ -12950,6 +13090,7 @@
 {"date":"2026-10-15","symbol":"GECCI","symbol_key":"GECCI|1"}
 {"date":"2026-10-21","symbol":"GECCI","symbol_key":"GECCI|1"}
 {"date":"2026-10-22","symbol":"GECCI","symbol_key":"GECCI|1"}
+{"date":"2026-11-27","symbol":"GECCI","symbol_key":"GECCI|1"}
 {"date":"2024-11-27","symbol":"GEGGL","symbol_key":"GEGGL|1"}
 {"date":"2024-11-29","symbol":"GEGGL","symbol_key":"GEGGL|1"}
 {"date":"2024-12-06","symbol":"GEGGL","symbol_key":"GEGGL|1"}
@@ -13082,6 +13223,7 @@
 {"date":"2026-08-28","symbol":"GIBO","symbol_key":"GIBO|1"}
 {"date":"2026-08-31","symbol":"GIBO","symbol_key":"GIBO|1"}
 {"date":"2026-09-01","symbol":"GIBO","symbol_key":"GIBO|1"}
+{"date":"2026-11-27","symbol":"GIBO","symbol_key":"GIBO|1"}
 {"date":"2025-10-23","symbol":"GIGM","symbol_key":"GIGM|1"}
 {"date":"2025-10-29","symbol":"GIGM","symbol_key":"GIGM|1"}
 {"date":"2026-03-20","symbol":"GIGM","symbol_key":"GIGM|1"}
@@ -13183,6 +13325,9 @@
 {"date":"2026-11-18","symbol":"GIX","symbol_key":"GIX|1"}
 {"date":"2026-11-19","symbol":"GIX","symbol_key":"GIX|1"}
 {"date":"2026-11-20","symbol":"GIX","symbol_key":"GIX|1"}
+{"date":"2026-11-24","symbol":"GIX","symbol_key":"GIX|1"}
+{"date":"2026-11-25","symbol":"GIX","symbol_key":"GIX|1"}
+{"date":"2026-11-27","symbol":"GIX","symbol_key":"GIX|1"}
 {"date":"2026-05-08","symbol":"GLED","symbol_key":"GLED|1"}
 {"date":"2026-05-18","symbol":"GLED","symbol_key":"GLED|1"}
 {"date":"2026-05-21","symbol":"GLED","symbol_key":"GLED|1"}
@@ -13627,6 +13772,9 @@
 {"date":"2026-11-13","symbol":"GPAT","symbol_key":"GPAT|1"}
 {"date":"2026-11-16","symbol":"GPAT","symbol_key":"GPAT|1"}
 {"date":"2026-11-19","symbol":"GPAT","symbol_key":"GPAT|1"}
+{"date":"2026-11-24","symbol":"GPAT","symbol_key":"GPAT|1"}
+{"date":"2026-11-25","symbol":"GPAT","symbol_key":"GPAT|1"}
+{"date":"2026-11-27","symbol":"GPAT","symbol_key":"GPAT|1"}
 {"date":"2026-08-17","symbol":"GPUS","symbol_key":"GPUS|1"}
 {"date":"2026-08-18","symbol":"GPUS","symbol_key":"GPUS|1"}
 {"date":"2026-08-19","symbol":"GPUS","symbol_key":"GPUS|1"}
@@ -13994,6 +14142,8 @@
 {"date":"2026-11-10","symbol":"GSRV","symbol_key":"GSRV|1"}
 {"date":"2026-11-12","symbol":"GSRV","symbol_key":"GSRV|1"}
 {"date":"2026-11-13","symbol":"GSRV","symbol_key":"GSRV|1"}
+{"date":"2026-11-27","symbol":"GSRV","symbol_key":"GSRV|1"}
+{"date":"2026-11-30","symbol":"GSRV","symbol_key":"GSRV|1"}
 {"date":"2024-12-13","symbol":"GSUN","symbol_key":"GSUN|1"}
 {"date":"2025-04-22","symbol":"GSUN","symbol_key":"GSUN|1"}
 {"date":"2025-05-23","symbol":"GSUN","symbol_key":"GSUN|1"}
@@ -14063,6 +14213,8 @@
 {"date":"2026-11-13","symbol":"GTEN","symbol_key":"GTEN|1"}
 {"date":"2026-11-18","symbol":"GTEN","symbol_key":"GTEN|1"}
 {"date":"2026-11-23","symbol":"GTEN","symbol_key":"GTEN|1"}
+{"date":"2026-11-25","symbol":"GTEN","symbol_key":"GTEN|1"}
+{"date":"2026-11-27","symbol":"GTEN","symbol_key":"GTEN|1"}
 {"date":"2025-11-06","symbol":"GTERA","symbol_key":"GTERA|1"}
 {"date":"2025-11-14","symbol":"GTERA","symbol_key":"GTERA|1"}
 {"date":"2025-12-26","symbol":"GTERA","symbol_key":"GTERA|1"}
@@ -14160,6 +14312,8 @@
 {"date":"2026-10-30","symbol":"GTERA","symbol_key":"GTERA|1"}
 {"date":"2026-11-10","symbol":"GTERA","symbol_key":"GTERA|1"}
 {"date":"2026-11-20","symbol":"GTERA","symbol_key":"GTERA|1"}
+{"date":"2026-11-27","symbol":"GTERA","symbol_key":"GTERA|1"}
+{"date":"2026-11-30","symbol":"GTERA","symbol_key":"GTERA|1"}
 {"date":"2025-02-07","symbol":"GTN.A","symbol_key":"GTN.A|1"}
 {"date":"2025-03-06","symbol":"GTN.A","symbol_key":"GTN.A|1"}
 {"date":"2025-04-01","symbol":"GTN.A","symbol_key":"GTN.A|1"}
@@ -14714,6 +14868,11 @@
 {"date":"2026-11-17","symbol":"HAVA","symbol_key":"HAVA|1"}
 {"date":"2026-11-18","symbol":"HAVA","symbol_key":"HAVA|1"}
 {"date":"2026-11-19","symbol":"HAVA","symbol_key":"HAVA|1"}
+{"date":"2026-11-23","symbol":"HAVA","symbol_key":"HAVA|1"}
+{"date":"2026-11-24","symbol":"HAVA","symbol_key":"HAVA|1"}
+{"date":"2026-11-25","symbol":"HAVA","symbol_key":"HAVA|1"}
+{"date":"2026-11-27","symbol":"HAVA","symbol_key":"HAVA|1"}
+{"date":"2026-11-30","symbol":"HAVA","symbol_key":"HAVA|1"}
 {"date":"2025-08-27","symbol":"HBANM","symbol_key":"HBANM|1"}
 {"date":"2026-08-03","symbol":"HBANZ","symbol_key":"HBANZ|1"}
 {"date":"2026-03-30","symbol":"HBNB","symbol_key":"HBNB|1"}
@@ -15145,6 +15304,7 @@
 {"date":"2026-10-16","symbol":"HFBL","symbol_key":"HFBL|1"}
 {"date":"2026-10-21","symbol":"HFBL","symbol_key":"HFBL|1"}
 {"date":"2026-11-05","symbol":"HFBL","symbol_key":"HFBL|1"}
+{"date":"2026-11-27","symbol":"HFBL","symbol_key":"HFBL|1"}
 {"date":"2025-07-30","symbol":"HHS","symbol_key":"HHS|1"}
 {"date":"2026-01-15","symbol":"HHS","symbol_key":"HHS|1"}
 {"date":"2026-03-04","symbol":"HHS","symbol_key":"HHS|1"}
@@ -15388,6 +15548,8 @@
 {"date":"2026-11-16","symbol":"HVMC","symbol_key":"HVMC|1"}
 {"date":"2026-11-19","symbol":"HVMC","symbol_key":"HVMC|1"}
 {"date":"2026-11-24","symbol":"HVMC","symbol_key":"HVMC|1"}
+{"date":"2026-11-27","symbol":"HVMC","symbol_key":"HVMC|1"}
+{"date":"2026-11-30","symbol":"HVMC","symbol_key":"HVMC|1"}
 {"date":"2024-12-04","symbol":"HVT.A","symbol_key":"HVT.A|1"}
 {"date":"2024-12-05","symbol":"HVT.A","symbol_key":"HVT.A|1"}
 {"date":"2024-12-06","symbol":"HVT.A","symbol_key":"HVT.A|1"}
@@ -15738,6 +15900,10 @@
 {"date":"2026-11-17","symbol":"HVT.A","symbol_key":"HVT.A|1"}
 {"date":"2026-11-18","symbol":"HVT.A","symbol_key":"HVT.A|1"}
 {"date":"2026-11-19","symbol":"HVT.A","symbol_key":"HVT.A|1"}
+{"date":"2026-11-23","symbol":"HVT.A","symbol_key":"HVT.A|1"}
+{"date":"2026-11-24","symbol":"HVT.A","symbol_key":"HVT.A|1"}
+{"date":"2026-11-25","symbol":"HVT.A","symbol_key":"HVT.A|1"}
+{"date":"2026-11-27","symbol":"HVT.A","symbol_key":"HVT.A|1"}
 {"date":"2024-11-29","symbol":"HYAC","symbol_key":"HYAC|1"}
 {"date":"2024-12-24","symbol":"HYAC","symbol_key":"HYAC|1"}
 {"date":"2025-01-17","symbol":"HYAC","symbol_key":"HYAC|1"}
@@ -15995,6 +16161,7 @@
 {"date":"2026-11-02","symbol":"IACQ","symbol_key":"IACQ|1"}
 {"date":"2026-11-10","symbol":"IACQ","symbol_key":"IACQ|1"}
 {"date":"2026-11-16","symbol":"IACQ","symbol_key":"IACQ|1"}
+{"date":"2026-11-27","symbol":"IACQ","symbol_key":"IACQ|1"}
 {"date":"2024-12-24","symbol":"IBAC","symbol_key":"IBAC|1"}
 {"date":"2025-01-13","symbol":"IBAC","symbol_key":"IBAC|1"}
 {"date":"2025-01-17","symbol":"IBAC","symbol_key":"IBAC|1"}
@@ -16264,6 +16431,10 @@
 {"date":"2026-11-13","symbol":"IEAG","symbol_key":"IEAG|1"}
 {"date":"2026-11-17","symbol":"IEAG","symbol_key":"IEAG|1"}
 {"date":"2026-11-19","symbol":"IEAG","symbol_key":"IEAG|1"}
+{"date":"2026-11-24","symbol":"IEAG","symbol_key":"IEAG|1"}
+{"date":"2026-11-25","symbol":"IEAG","symbol_key":"IEAG|1"}
+{"date":"2026-11-27","symbol":"IEAG","symbol_key":"IEAG|1"}
+{"date":"2026-11-30","symbol":"IEAG","symbol_key":"IEAG|1"}
 {"date":"2026-02-24","symbol":"IFBD","symbol_key":"IFBD|1"}
 {"date":"2026-03-06","symbol":"IFBD","symbol_key":"IFBD|1"}
 {"date":"2026-03-13","symbol":"IFBD","symbol_key":"IFBD|1"}
@@ -16755,6 +16926,7 @@
 {"date":"2026-11-06","symbol":"INBKZ","symbol_key":"INBKZ|1"}
 {"date":"2026-11-10","symbol":"INBKZ","symbol_key":"INBKZ|1"}
 {"date":"2026-11-16","symbol":"INBKZ","symbol_key":"INBKZ|1"}
+{"date":"2026-11-27","symbol":"INBKZ","symbol_key":"INBKZ|1"}
 {"date":"2026-10-28","symbol":"INCR","symbol_key":"INCR|1"}
 {"date":"2026-11-19","symbol":"INCR","symbol_key":"INCR|1"}
 {"date":"2026-06-09","symbol":"INHD","symbol_key":"INHD|1"}
@@ -17191,16 +17363,20 @@
 {"date":"2026-11-18","symbol":"IOR","symbol_key":"IOR|1"}
 {"date":"2026-11-19","symbol":"IOR","symbol_key":"IOR|1"}
 {"date":"2026-11-20","symbol":"IOR","symbol_key":"IOR|1"}
+{"date":"2026-11-25","symbol":"IOR","symbol_key":"IOR|1"}
+{"date":"2026-11-27","symbol":"IOR","symbol_key":"IOR|1"}
 {"date":"2026-10-01","symbol":"IOTR","symbol_key":"IOTR|1"}
 {"date":"2026-10-30","symbol":"IOTR","symbol_key":"IOTR|1"}
 {"date":"2026-11-06","symbol":"IOTR","symbol_key":"IOTR|1"}
 {"date":"2026-11-09","symbol":"IOTR","symbol_key":"IOTR|1"}
+{"date":"2026-11-27","symbol":"IOTR","symbol_key":"IOTR|1"}
 {"date":"2025-07-03","symbol":"IPHA","symbol_key":"IPHA|1"}
 {"date":"2026-03-09","symbol":"IPHA","symbol_key":"IPHA|1"}
 {"date":"2026-10-22","symbol":"IPHX","symbol_key":"IPHX|1"}
 {"date":"2026-11-13","symbol":"IPHX","symbol_key":"IPHX|1"}
 {"date":"2026-11-17","symbol":"IPHX","symbol_key":"IPHX|1"}
 {"date":"2026-11-20","symbol":"IPHX","symbol_key":"IPHX|1"}
+{"date":"2026-11-30","symbol":"IPHX","symbol_key":"IPHX|1"}
 {"date":"2026-08-28","symbol":"IPM","symbol_key":"IPM|1"}
 {"date":"2026-08-31","symbol":"IPM","symbol_key":"IPM|1"}
 {"date":"2026-11-05","symbol":"IPM","symbol_key":"IPM|1"}
@@ -17382,6 +17558,7 @@
 {"date":"2026-11-18","symbol":"IRHO","symbol_key":"IRHO|1"}
 {"date":"2026-11-19","symbol":"IRHO","symbol_key":"IRHO|1"}
 {"date":"2026-11-20","symbol":"IRHO","symbol_key":"IRHO|1"}
+{"date":"2026-11-30","symbol":"IRHO","symbol_key":"IRHO|1"}
 {"date":"2025-08-21","symbol":"ISBA","symbol_key":"ISBA|1"}
 {"date":"2026-08-03","symbol":"ISNR","symbol_key":"ISNR|1"}
 {"date":"2026-08-04","symbol":"ISNR","symbol_key":"ISNR|1"}
@@ -17513,6 +17690,7 @@
 {"date":"2026-11-18","symbol":"ITHA","symbol_key":"ITHA|1"}
 {"date":"2026-11-19","symbol":"ITHA","symbol_key":"ITHA|1"}
 {"date":"2026-11-20","symbol":"ITHA","symbol_key":"ITHA|1"}
+{"date":"2026-11-27","symbol":"ITHA","symbol_key":"ITHA|1"}
 {"date":"2026-11-11","symbol":"ITP","symbol_key":"ITP|1"}
 {"date":"2026-11-12","symbol":"ITP","symbol_key":"ITP|1"}
 {"date":"2026-11-13","symbol":"ITP","symbol_key":"ITP|1"}
@@ -17621,6 +17799,10 @@
 {"date":"2026-09-09","symbol":"JACS","symbol_key":"JACS|1"}
 {"date":"2026-11-05","symbol":"JACS","symbol_key":"JACS|1"}
 {"date":"2026-11-11","symbol":"JACS","symbol_key":"JACS|1"}
+{"date":"2026-11-24","symbol":"JACS","symbol_key":"JACS|1"}
+{"date":"2026-11-25","symbol":"JACS","symbol_key":"JACS|1"}
+{"date":"2026-11-27","symbol":"JACS","symbol_key":"JACS|1"}
+{"date":"2026-11-30","symbol":"JACS","symbol_key":"JACS|1"}
 {"date":"2026-05-05","symbol":"JATT","symbol_key":"JATT|1"}
 {"date":"2026-05-11","symbol":"JATT","symbol_key":"JATT|1"}
 {"date":"2026-05-12","symbol":"JATT","symbol_key":"JATT|1"}
@@ -17910,6 +18092,7 @@
 {"date":"2026-11-17","symbol":"JTTT","symbol_key":"JTTT|1"}
 {"date":"2026-11-20","symbol":"JTTT","symbol_key":"JTTT|1"}
 {"date":"2026-11-24","symbol":"JTTT","symbol_key":"JTTT|1"}
+{"date":"2026-11-30","symbol":"JTTT","symbol_key":"JTTT|1"}
 {"date":"2025-02-24","symbol":"JWEL","symbol_key":"JWEL|1"}
 {"date":"2025-03-18","symbol":"JWEL","symbol_key":"JWEL|1"}
 {"date":"2025-03-19","symbol":"JWEL","symbol_key":"JWEL|1"}
@@ -18015,6 +18198,8 @@
 {"date":"2026-11-09","symbol":"KBON","symbol_key":"KBON|1"}
 {"date":"2026-11-16","symbol":"KBON","symbol_key":"KBON|1"}
 {"date":"2026-11-17","symbol":"KBON","symbol_key":"KBON|1"}
+{"date":"2026-11-25","symbol":"KBON","symbol_key":"KBON|1"}
+{"date":"2026-11-27","symbol":"KBON","symbol_key":"KBON|1"}
 {"date":"2025-02-12","symbol":"KBSX","symbol_key":"KBSX|1"}
 {"date":"2025-02-14","symbol":"KBSX","symbol_key":"KBSX|1"}
 {"date":"2025-02-21","symbol":"KBSX","symbol_key":"KBSX|1"}
@@ -18330,6 +18515,11 @@
 {"date":"2026-11-16","symbol":"KELYB","symbol_key":"KELYB|1"}
 {"date":"2026-11-18","symbol":"KELYB","symbol_key":"KELYB|1"}
 {"date":"2026-11-19","symbol":"KELYB","symbol_key":"KELYB|1"}
+{"date":"2026-11-23","symbol":"KELYB","symbol_key":"KELYB|1"}
+{"date":"2026-11-24","symbol":"KELYB","symbol_key":"KELYB|1"}
+{"date":"2026-11-25","symbol":"KELYB","symbol_key":"KELYB|1"}
+{"date":"2026-11-27","symbol":"KELYB","symbol_key":"KELYB|1"}
+{"date":"2026-11-30","symbol":"KELYB","symbol_key":"KELYB|1"}
 {"date":"2026-04-07","symbol":"KEQU","symbol_key":"KEQU|1"}
 {"date":"2026-04-24","symbol":"KEQU","symbol_key":"KEQU|1"}
 {"date":"2026-05-04","symbol":"KEQU","symbol_key":"KEQU|1"}
@@ -18362,6 +18552,7 @@
 {"date":"2026-11-06","symbol":"KEYY","symbol_key":"KEYY|1"}
 {"date":"2026-11-11","symbol":"KEYY","symbol_key":"KEYY|1"}
 {"date":"2026-11-13","symbol":"KEYY","symbol_key":"KEYY|1"}
+{"date":"2026-11-30","symbol":"KEYY","symbol_key":"KEYY|1"}
 {"date":"2024-11-29","symbol":"KFFB","symbol_key":"KFFB|1"}
 {"date":"2024-12-26","symbol":"KFFB","symbol_key":"KFFB|1"}
 {"date":"2025-01-06","symbol":"KFFB","symbol_key":"KFFB|1"}
@@ -18537,6 +18728,9 @@
 {"date":"2026-11-12","symbol":"KFII","symbol_key":"KFII|1"}
 {"date":"2026-11-16","symbol":"KFII","symbol_key":"KFII|1"}
 {"date":"2026-11-20","symbol":"KFII","symbol_key":"KFII|1"}
+{"date":"2026-11-25","symbol":"KFII","symbol_key":"KFII|1"}
+{"date":"2026-11-27","symbol":"KFII","symbol_key":"KFII|1"}
+{"date":"2026-11-30","symbol":"KFII","symbol_key":"KFII|1"}
 {"date":"2026-05-22","symbol":"KPET","symbol_key":"KPET|1"}
 {"date":"2026-05-27","symbol":"KPET","symbol_key":"KPET|1"}
 {"date":"2026-05-29","symbol":"KPET","symbol_key":"KPET|1"}
@@ -18621,6 +18815,9 @@
 {"date":"2026-11-18","symbol":"KPET","symbol_key":"KPET|1"}
 {"date":"2026-11-19","symbol":"KPET","symbol_key":"KPET|1"}
 {"date":"2026-11-20","symbol":"KPET","symbol_key":"KPET|1"}
+{"date":"2026-11-24","symbol":"KPET","symbol_key":"KPET|1"}
+{"date":"2026-11-25","symbol":"KPET","symbol_key":"KPET|1"}
+{"date":"2026-11-27","symbol":"KPET","symbol_key":"KPET|1"}
 {"date":"2026-04-09","symbol":"KRAQ","symbol_key":"KRAQ|1"}
 {"date":"2026-04-13","symbol":"KRAQ","symbol_key":"KRAQ|1"}
 {"date":"2026-04-14","symbol":"KRAQ","symbol_key":"KRAQ|1"}
@@ -18659,6 +18856,7 @@
 {"date":"2026-11-19","symbol":"KRAQ","symbol_key":"KRAQ|1"}
 {"date":"2026-11-20","symbol":"KRAQ","symbol_key":"KRAQ|1"}
 {"date":"2026-11-24","symbol":"KRAQ","symbol_key":"KRAQ|1"}
+{"date":"2026-11-27","symbol":"KRAQ","symbol_key":"KRAQ|1"}
 {"date":"2025-04-11","symbol":"KRKR","symbol_key":"KRKR|1"}
 {"date":"2025-05-23","symbol":"KRKR","symbol_key":"KRKR|1"}
 {"date":"2025-06-24","symbol":"KRKR","symbol_key":"KRKR|1"}
@@ -18706,6 +18904,7 @@
 {"date":"2026-10-13","symbol":"KRSP","symbol_key":"KRSP|1"}
 {"date":"2026-11-09","symbol":"KRSP","symbol_key":"KRSP|1"}
 {"date":"2026-11-16","symbol":"KRSP","symbol_key":"KRSP|1"}
+{"date":"2026-11-27","symbol":"KRSP","symbol_key":"KRSP|1"}
 {"date":"2026-03-12","symbol":"KTWO","symbol_key":"KTWO|1"}
 {"date":"2026-04-08","symbol":"KTWO","symbol_key":"KTWO|1"}
 {"date":"2026-04-14","symbol":"KTWO","symbol_key":"KTWO|1"}
@@ -18770,6 +18969,7 @@
 {"date":"2026-11-18","symbol":"KTWO","symbol_key":"KTWO|1"}
 {"date":"2026-11-20","symbol":"KTWO","symbol_key":"KTWO|1"}
 {"date":"2026-11-25","symbol":"KTWO","symbol_key":"KTWO|1"}
+{"date":"2026-11-27","symbol":"KUST","symbol_key":"KUST|1"}
 {"date":"2026-08-05","symbol":"KXIN","symbol_key":"KXIN|1"}
 {"date":"2025-12-05","symbol":"LAFA","symbol_key":"LAFA|1"}
 {"date":"2025-12-12","symbol":"LAFA","symbol_key":"LAFA|1"}
@@ -19422,6 +19622,7 @@
 {"date":"2026-09-18","symbol":"LCFY","symbol_key":"LCFY|1"}
 {"date":"2026-09-25","symbol":"LCFY","symbol_key":"LCFY|1"}
 {"date":"2026-11-13","symbol":"LEDR","symbol_key":"LEDR|1"}
+{"date":"2026-11-27","symbol":"LEDR","symbol_key":"LEDR|1"}
 {"date":"2026-03-18","symbol":"LEGO","symbol_key":"LEGO|1"}
 {"date":"2026-03-27","symbol":"LEGO","symbol_key":"LEGO|1"}
 {"date":"2026-04-10","symbol":"LEGO","symbol_key":"LEGO|1"}
@@ -19684,7 +19885,9 @@
 {"date":"2026-11-13","symbol":"LKSP","symbol_key":"LKSP|1"}
 {"date":"2026-11-19","symbol":"LKSP","symbol_key":"LKSP|1"}
 {"date":"2026-11-24","symbol":"LKSP","symbol_key":"LKSP|1"}
+{"date":"2026-11-27","symbol":"LKSP","symbol_key":"LKSP|1"}
 {"date":"2026-11-18","symbol":"LOVI","symbol_key":"LOVI|1"}
+{"date":"2026-11-27","symbol":"LOVI","symbol_key":"LOVI|1"}
 {"date":"2024-11-29","symbol":"LPAA","symbol_key":"LPAA|1"}
 {"date":"2024-12-26","symbol":"LPAA","symbol_key":"LPAA|1"}
 {"date":"2024-12-27","symbol":"LPAA","symbol_key":"LPAA|1"}
@@ -19815,6 +20018,12 @@
 {"date":"2026-11-13","symbol":"LPAA","symbol_key":"LPAA|1"}
 {"date":"2026-11-17","symbol":"LPAA","symbol_key":"LPAA|1"}
 {"date":"2026-11-18","symbol":"LPAA","symbol_key":"LPAA|1"}
+{"date":"2026-11-20","symbol":"LPAA","symbol_key":"LPAA|1"}
+{"date":"2026-11-23","symbol":"LPAA","symbol_key":"LPAA|1"}
+{"date":"2026-11-24","symbol":"LPAA","symbol_key":"LPAA|1"}
+{"date":"2026-11-25","symbol":"LPAA","symbol_key":"LPAA|1"}
+{"date":"2026-11-27","symbol":"LPAA","symbol_key":"LPAA|1"}
+{"date":"2026-11-30","symbol":"LPAA","symbol_key":"LPAA|1"}
 {"date":"2024-12-02","symbol":"LPBB","symbol_key":"LPBB|1"}
 {"date":"2024-12-19","symbol":"LPBB","symbol_key":"LPBB|1"}
 {"date":"2024-12-27","symbol":"LPBB","symbol_key":"LPBB|1"}
@@ -19949,6 +20158,10 @@
 {"date":"2026-11-10","symbol":"LPBB","symbol_key":"LPBB|1"}
 {"date":"2026-11-11","symbol":"LPBB","symbol_key":"LPBB|1"}
 {"date":"2026-11-17","symbol":"LPBB","symbol_key":"LPBB|1"}
+{"date":"2026-11-23","symbol":"LPBB","symbol_key":"LPBB|1"}
+{"date":"2026-11-24","symbol":"LPBB","symbol_key":"LPBB|1"}
+{"date":"2026-11-25","symbol":"LPBB","symbol_key":"LPBB|1"}
+{"date":"2026-11-27","symbol":"LPBB","symbol_key":"LPBB|1"}
 {"date":"2026-02-18","symbol":"LPCV","symbol_key":"LPCV|1"}
 {"date":"2026-02-19","symbol":"LPCV","symbol_key":"LPCV|1"}
 {"date":"2026-03-04","symbol":"LPCV","symbol_key":"LPCV|1"}
@@ -20074,6 +20287,8 @@
 {"date":"2026-11-13","symbol":"LRE","symbol_key":"LRE|1"}
 {"date":"2026-11-16","symbol":"LRE","symbol_key":"LRE|1"}
 {"date":"2026-11-17","symbol":"LRE","symbol_key":"LRE|1"}
+{"date":"2026-11-25","symbol":"LRE","symbol_key":"LRE|1"}
+{"date":"2026-11-27","symbol":"LRE","symbol_key":"LRE|1"}
 {"date":"2024-11-27","symbol":"LSBK","symbol_key":"LSBK|1"}
 {"date":"2024-12-02","symbol":"LSBK","symbol_key":"LSBK|1"}
 {"date":"2024-12-04","symbol":"LSBK","symbol_key":"LSBK|1"}
@@ -20177,6 +20392,7 @@
 {"date":"2026-11-13","symbol":"LUD","symbol_key":"LUD|1"}
 {"date":"2026-11-19","symbol":"LUD","symbol_key":"LUD|1"}
 {"date":"2026-11-24","symbol":"LUD","symbol_key":"LUD|1"}
+{"date":"2026-11-27","symbol":"LUD","symbol_key":"LUD|1"}
 {"date":"2026-07-02","symbol":"LVLU","symbol_key":"LVLU|1"}
 {"date":"2026-07-09","symbol":"LVLU","symbol_key":"LVLU|1"}
 {"date":"2025-08-25","symbol":"LWAC","symbol_key":"LWAC|1"}
@@ -20641,6 +20857,13 @@
 {"date":"2026-10-21","symbol":"MAYS","symbol_key":"MAYS|1"}
 {"date":"2026-10-22","symbol":"MAYS","symbol_key":"MAYS|1"}
 {"date":"2026-11-13","symbol":"MAYS","symbol_key":"MAYS|1"}
+{"date":"2026-11-18","symbol":"MAYS","symbol_key":"MAYS|1"}
+{"date":"2026-11-19","symbol":"MAYS","symbol_key":"MAYS|1"}
+{"date":"2026-11-20","symbol":"MAYS","symbol_key":"MAYS|1"}
+{"date":"2026-11-23","symbol":"MAYS","symbol_key":"MAYS|1"}
+{"date":"2026-11-24","symbol":"MAYS","symbol_key":"MAYS|1"}
+{"date":"2026-11-25","symbol":"MAYS","symbol_key":"MAYS|1"}
+{"date":"2026-11-27","symbol":"MAYS","symbol_key":"MAYS|1"}
 {"date":"2025-05-30","symbol":"MBBC","symbol_key":"MBBC|1"}
 {"date":"2025-07-25","symbol":"MBBC","symbol_key":"MBBC|1"}
 {"date":"2025-07-30","symbol":"MBBC","symbol_key":"MBBC|1"}
@@ -20742,6 +20965,7 @@
 {"date":"2026-10-26","symbol":"MBVI","symbol_key":"MBVI|1"}
 {"date":"2026-11-04","symbol":"MBVI","symbol_key":"MBVI|1"}
 {"date":"2026-11-12","symbol":"MBVI","symbol_key":"MBVI|1"}
+{"date":"2026-11-27","symbol":"MBVI","symbol_key":"MBVI|1"}
 {"date":"2025-11-06","symbol":"MB","symbol_key":"MB|1"}
 {"date":"2025-11-12","symbol":"MB","symbol_key":"MB|1"}
 {"date":"2025-11-13","symbol":"MB","symbol_key":"MB|1"}
@@ -20807,7 +21031,10 @@
 {"date":"2026-11-03","symbol":"MCAH","symbol_key":"MCAH|1"}
 {"date":"2026-11-17","symbol":"MCAH","symbol_key":"MCAH|1"}
 {"date":"2026-11-19","symbol":"MCAH","symbol_key":"MCAH|1"}
+{"date":"2026-11-25","symbol":"MCAH","symbol_key":"MCAH|1"}
+{"date":"2026-11-27","symbol":"MCAH","symbol_key":"MCAH|1"}
 {"date":"2026-10-02","symbol":"MCGA","symbol_key":"MCGA|1"}
+{"date":"2026-11-27","symbol":"MCGA","symbol_key":"MCGA|1"}
 {"date":"2025-03-13","symbol":"MDBH","symbol_key":"MDBH|1"}
 {"date":"2025-04-30","symbol":"MDBH","symbol_key":"MDBH|1"}
 {"date":"2025-05-20","symbol":"MDBH","symbol_key":"MDBH|1"}
@@ -21013,6 +21240,8 @@
 {"date":"2026-10-26","symbol":"MESH","symbol_key":"MESH|1"}
 {"date":"2026-10-30","symbol":"MESH","symbol_key":"MESH|1"}
 {"date":"2026-11-09","symbol":"MESH","symbol_key":"MESH|1"}
+{"date":"2026-11-25","symbol":"MESH","symbol_key":"MESH|1"}
+{"date":"2026-11-27","symbol":"MESH","symbol_key":"MESH|1"}
 {"date":"2025-01-10","symbol":"MESO","symbol_key":"MESO|1"}
 {"date":"2025-01-13","symbol":"MESO","symbol_key":"MESO|1"}
 {"date":"2025-09-22","symbol":"METCI","symbol_key":"METCI|1"}
@@ -21023,6 +21252,7 @@
 {"date":"2026-09-17","symbol":"METCI","symbol_key":"METCI|1"}
 {"date":"2026-09-18","symbol":"METCI","symbol_key":"METCI|1"}
 {"date":"2026-10-21","symbol":"METCI","symbol_key":"METCI|1"}
+{"date":"2026-11-27","symbol":"METCI","symbol_key":"METCI|1"}
 {"date":"2025-09-25","symbol":"METCZ","symbol_key":"METCZ|1"}
 {"date":"2025-11-13","symbol":"METCZ","symbol_key":"METCZ|1"}
 {"date":"2026-08-11","symbol":"METCZ","symbol_key":"METCZ|1"}
@@ -21136,6 +21366,7 @@
 {"date":"2026-10-09","symbol":"MGRT","symbol_key":"MGRT|1"}
 {"date":"2026-10-12","symbol":"MGRT","symbol_key":"MGRT|1"}
 {"date":"2026-11-24","symbol":"MGRT","symbol_key":"MGRT|1"}
+{"date":"2026-11-30","symbol":"MGRT","symbol_key":"MGRT|1"}
 {"date":"2024-12-24","symbol":"MGYR","symbol_key":"MGYR|1"}
 {"date":"2025-01-10","symbol":"MGYR","symbol_key":"MGYR|1"}
 {"date":"2025-01-13","symbol":"MGYR","symbol_key":"MGYR|1"}
@@ -21248,6 +21479,7 @@
 {"date":"2026-09-17","symbol":"MKLY","symbol_key":"MKLY|1"}
 {"date":"2026-10-28","symbol":"MKLY","symbol_key":"MKLY|1"}
 {"date":"2026-11-24","symbol":"MKLY","symbol_key":"MKLY|1"}
+{"date":"2026-11-30","symbol":"MKLY","symbol_key":"MKLY|1"}
 {"date":"2024-11-29","symbol":"MKZR","symbol_key":"MKZR|1"}
 {"date":"2026-03-27","symbol":"MLAA","symbol_key":"MLAA|1"}
 {"date":"2026-03-30","symbol":"MLAA","symbol_key":"MLAA|1"}
@@ -21275,6 +21507,7 @@
 {"date":"2026-11-03","symbol":"MLAA","symbol_key":"MLAA|1"}
 {"date":"2026-11-12","symbol":"MLAA","symbol_key":"MLAA|1"}
 {"date":"2026-11-24","symbol":"MLAA","symbol_key":"MLAA|1"}
+{"date":"2026-11-27","symbol":"MLAA","symbol_key":"MLAA|1"}
 {"date":"2026-03-16","symbol":"MLCIL","symbol_key":"MLCIL|1"}
 {"date":"2026-03-30","symbol":"MLCIL","symbol_key":"MLCIL|1"}
 {"date":"2026-04-01","symbol":"MLCIL","symbol_key":"MLCIL|1"}
@@ -21327,6 +21560,10 @@
 {"date":"2026-11-11","symbol":"MLCIL","symbol_key":"MLCIL|1"}
 {"date":"2026-11-16","symbol":"MLCIL","symbol_key":"MLCIL|1"}
 {"date":"2026-11-19","symbol":"MLCIL","symbol_key":"MLCIL|1"}
+{"date":"2026-11-24","symbol":"MLCIL","symbol_key":"MLCIL|1"}
+{"date":"2026-11-25","symbol":"MLCIL","symbol_key":"MLCIL|1"}
+{"date":"2026-11-27","symbol":"MLCIL","symbol_key":"MLCIL|1"}
+{"date":"2026-11-30","symbol":"MLCIL","symbol_key":"MLCIL|1"}
 {"date":"2025-12-17","symbol":"MMTX","symbol_key":"MMTX|1"}
 {"date":"2025-12-18","symbol":"MMTX","symbol_key":"MMTX|1"}
 {"date":"2025-12-23","symbol":"MMTX","symbol_key":"MMTX|1"}
@@ -21432,6 +21669,8 @@
 {"date":"2026-11-18","symbol":"MMTX","symbol_key":"MMTX|1"}
 {"date":"2026-11-20","symbol":"MMTX","symbol_key":"MMTX|1"}
 {"date":"2026-11-23","symbol":"MMTX","symbol_key":"MMTX|1"}
+{"date":"2026-11-25","symbol":"MMTX","symbol_key":"MMTX|1"}
+{"date":"2026-11-27","symbol":"MMTX","symbol_key":"MMTX|1"}
 {"date":"2024-12-10","symbol":"MNSBP","symbol_key":"MNSBP|1"}
 {"date":"2024-12-16","symbol":"MNSBP","symbol_key":"MNSBP|1"}
 {"date":"2024-12-24","symbol":"MNSBP","symbol_key":"MNSBP|1"}
@@ -21545,6 +21784,7 @@
 {"date":"2026-10-14","symbol":"MNSBP","symbol_key":"MNSBP|1"}
 {"date":"2026-10-27","symbol":"MNSBP","symbol_key":"MNSBP|1"}
 {"date":"2026-10-29","symbol":"MNSBP","symbol_key":"MNSBP|1"}
+{"date":"2026-11-27","symbol":"MNSBP","symbol_key":"MNSBP|1"}
 {"date":"2024-11-29","symbol":"MNTN","symbol_key":"MNTN|1"}
 {"date":"2024-12-02","symbol":"MNTN","symbol_key":"MNTN|1"}
 {"date":"2024-12-03","symbol":"MNTN","symbol_key":"MNTN|1"}
@@ -21972,6 +22212,8 @@
 {"date":"2026-11-18","symbol":"MOG.B","symbol_key":"MOG.B|1"}
 {"date":"2026-11-19","symbol":"MOG.B","symbol_key":"MOG.B|1"}
 {"date":"2026-11-23","symbol":"MOG.B","symbol_key":"MOG.B|1"}
+{"date":"2026-11-25","symbol":"MOG.B","symbol_key":"MOG.B|1"}
+{"date":"2026-11-27","symbol":"MOG.B","symbol_key":"MOG.B|1"}
 {"date":"2025-08-26","symbol":"MOGU","symbol_key":"MOGU|1"}
 {"date":"2026-01-14","symbol":"MOGU","symbol_key":"MOGU|1"}
 {"date":"2026-02-19","symbol":"MOGU","symbol_key":"MOGU|1"}
@@ -22036,6 +22278,7 @@
 {"date":"2026-11-06","symbol":"MOLN","symbol_key":"MOLN|1"}
 {"date":"2026-11-10","symbol":"MOLN","symbol_key":"MOLN|1"}
 {"date":"2026-11-19","symbol":"MOLN","symbol_key":"MOLN|1"}
+{"date":"2026-11-27","symbol":"MOLN","symbol_key":"MOLN|1"}
 {"date":"2026-09-02","symbol":"MRCO","symbol_key":"MRCO|1"}
 {"date":"2026-09-16","symbol":"MRCO","symbol_key":"MRCO|1"}
 {"date":"2026-09-18","symbol":"MRCO","symbol_key":"MRCO|1"}
@@ -22127,6 +22370,8 @@
 {"date":"2026-11-18","symbol":"MTAK","symbol_key":"MTAK|1"}
 {"date":"2026-11-19","symbol":"MTAK","symbol_key":"MTAK|1"}
 {"date":"2026-11-20","symbol":"MTAK","symbol_key":"MTAK|1"}
+{"date":"2026-11-27","symbol":"MTAK","symbol_key":"MTAK|1"}
+{"date":"2026-11-30","symbol":"MTAK","symbol_key":"MTAK|1"}
 {"date":"2025-10-13","symbol":"MTAL","symbol_key":"MTAL|1"}
 {"date":"2025-10-14","symbol":"MTAL","symbol_key":"MTAL|1"}
 {"date":"2025-10-15","symbol":"MTAL","symbol_key":"MTAL|1"}
@@ -22552,6 +22797,12 @@
 {"date":"2026-11-13","symbol":"MYX","symbol_key":"MYX|1"}
 {"date":"2026-11-16","symbol":"MYX","symbol_key":"MYX|1"}
 {"date":"2026-11-18","symbol":"MYX","symbol_key":"MYX|1"}
+{"date":"2026-11-20","symbol":"MYX","symbol_key":"MYX|1"}
+{"date":"2026-11-23","symbol":"MYX","symbol_key":"MYX|1"}
+{"date":"2026-11-24","symbol":"MYX","symbol_key":"MYX|1"}
+{"date":"2026-11-25","symbol":"MYX","symbol_key":"MYX|1"}
+{"date":"2026-11-27","symbol":"MYX","symbol_key":"MYX|1"}
+{"date":"2026-11-30","symbol":"MYX","symbol_key":"MYX|1"}
 {"date":"2026-04-23","symbol":"MZYX","symbol_key":"MZYX|1"}
 {"date":"2026-04-24","symbol":"MZYX","symbol_key":"MZYX|1"}
 {"date":"2026-05-01","symbol":"MZYX","symbol_key":"MZYX|1"}
@@ -23057,6 +23308,7 @@
 {"date":"2026-10-27","symbol":"NEWTI","symbol_key":"NEWTI|1"}
 {"date":"2026-11-24","symbol":"NEWTI","symbol_key":"NEWTI|1"}
 {"date":"2026-11-25","symbol":"NEWTI","symbol_key":"NEWTI|1"}
+{"date":"2026-11-30","symbol":"NEWTI","symbol_key":"NEWTI|1"}
 {"date":"2026-02-09","symbol":"NEWTO","symbol_key":"NEWTO|1"}
 {"date":"2026-02-24","symbol":"NEWTO","symbol_key":"NEWTO|1"}
 {"date":"2026-02-25","symbol":"NEWTO","symbol_key":"NEWTO|1"}
@@ -23249,6 +23501,10 @@
 {"date":"2026-11-16","symbol":"NHIV","symbol_key":"NHIV|1"}
 {"date":"2026-11-17","symbol":"NHIV","symbol_key":"NHIV|1"}
 {"date":"2026-11-20","symbol":"NHIV","symbol_key":"NHIV|1"}
+{"date":"2026-11-24","symbol":"NHIV","symbol_key":"NHIV|1"}
+{"date":"2026-11-25","symbol":"NHIV","symbol_key":"NHIV|1"}
+{"date":"2026-11-27","symbol":"NHIV","symbol_key":"NHIV|1"}
+{"date":"2026-11-30","symbol":"NHIV","symbol_key":"NHIV|1"}
 {"date":"2026-09-29","symbol":"NICM","symbol_key":"NICM|1"}
 {"date":"2026-10-19","symbol":"NICM","symbol_key":"NICM|1"}
 {"date":"2026-10-27","symbol":"NICM","symbol_key":"NICM|1"}
@@ -23439,6 +23695,8 @@
 {"date":"2026-11-02","symbol":"NMP","symbol_key":"NMP|1"}
 {"date":"2026-11-10","symbol":"NMP","symbol_key":"NMP|1"}
 {"date":"2026-11-20","symbol":"NMP","symbol_key":"NMP|1"}
+{"date":"2026-11-25","symbol":"NMP","symbol_key":"NMP|1"}
+{"date":"2026-11-27","symbol":"NMP","symbol_key":"NMP|1"}
 {"date":"2025-01-21","symbol":"NOEM","symbol_key":"NOEM|1"}
 {"date":"2025-02-28","symbol":"NOEM","symbol_key":"NOEM|1"}
 {"date":"2025-03-21","symbol":"NOEM","symbol_key":"NOEM|1"}
@@ -23638,6 +23896,7 @@
 {"date":"2026-11-20","symbol":"NSAI","symbol_key":"NSAI|1"}
 {"date":"2026-11-23","symbol":"NSAI","symbol_key":"NSAI|1"}
 {"date":"2026-11-24","symbol":"NSAI","symbol_key":"NSAI|1"}
+{"date":"2026-11-27","symbol":"NSAI","symbol_key":"NSAI|1"}
 {"date":"2026-07-02","symbol":"NSLRL","symbol_key":"NSLRL|1"}
 {"date":"2026-07-09","symbol":"NSLRL","symbol_key":"NSLRL|1"}
 {"date":"2026-07-10","symbol":"NSLRL","symbol_key":"NSLRL|1"}
@@ -24220,6 +24479,7 @@
 {"date":"2026-11-17","symbol":"OBA","symbol_key":"OBA|1"}
 {"date":"2026-11-18","symbol":"OBA","symbol_key":"OBA|1"}
 {"date":"2026-11-25","symbol":"OBA","symbol_key":"OBA|1"}
+{"date":"2026-11-30","symbol":"OBA","symbol_key":"OBA|1"}
 {"date":"2026-08-17","symbol":"OCAC","symbol_key":"OCAC|1"}
 {"date":"2026-08-24","symbol":"OCAC","symbol_key":"OCAC|1"}
 {"date":"2026-08-26","symbol":"OCAC","symbol_key":"OCAC|1"}
@@ -24315,6 +24575,8 @@
 {"date":"2026-11-13","symbol":"OCCIN","symbol_key":"OCCIN|1"}
 {"date":"2026-11-17","symbol":"OCCIN","symbol_key":"OCCIN|1"}
 {"date":"2026-11-18","symbol":"OCCIN","symbol_key":"OCCIN|1"}
+{"date":"2026-11-27","symbol":"OCCIN","symbol_key":"OCCIN|1"}
+{"date":"2026-11-30","symbol":"OCCIN","symbol_key":"OCCIN|1"}
 {"date":"2025-01-29","symbol":"OCG","symbol_key":"OCG|1"}
 {"date":"2025-02-27","symbol":"OCG","symbol_key":"OCG|1"}
 {"date":"2025-03-11","symbol":"OCG","symbol_key":"OCG|1"}
@@ -25021,6 +25283,7 @@
 {"date":"2026-11-20","symbol":"OIM","symbol_key":"OIM|1"}
 {"date":"2026-11-23","symbol":"OIM","symbol_key":"OIM|1"}
 {"date":"2026-11-25","symbol":"OIM","symbol_key":"OIM|1"}
+{"date":"2026-11-30","symbol":"OIM","symbol_key":"OIM|1"}
 {"date":"2025-12-26","symbol":"ONCH","symbol_key":"ONCH|1"}
 {"date":"2026-03-31","symbol":"ONCH","symbol_key":"ONCH|1"}
 {"date":"2026-04-09","symbol":"ONCH","symbol_key":"ONCH|1"}
@@ -25406,6 +25669,7 @@
 {"date":"2026-11-04","symbol":"OSPR","symbol_key":"OSPR|1"}
 {"date":"2026-11-06","symbol":"OSPR","symbol_key":"OSPR|1"}
 {"date":"2026-11-24","symbol":"OSPR","symbol_key":"OSPR|1"}
+{"date":"2026-11-27","symbol":"OSPR","symbol_key":"OSPR|1"}
 {"date":"2025-12-24","symbol":"OTGA","symbol_key":"OTGA|1"}
 {"date":"2026-02-04","symbol":"OTGA","symbol_key":"OTGA|1"}
 {"date":"2026-03-25","symbol":"OTGA","symbol_key":"OTGA|1"}
@@ -25454,6 +25718,7 @@
 {"date":"2026-11-09","symbol":"OTGA","symbol_key":"OTGA|1"}
 {"date":"2026-11-10","symbol":"OTGA","symbol_key":"OTGA|1"}
 {"date":"2026-11-24","symbol":"OTGA","symbol_key":"OTGA|1"}
+{"date":"2026-11-30","symbol":"OTGA","symbol_key":"OTGA|1"}
 {"date":"2026-04-28","symbol":"OXLCG","symbol_key":"OXLCG|1"}
 {"date":"2026-11-12","symbol":"OXLCG","symbol_key":"OXLCG|1"}
 {"date":"2025-07-29","symbol":"OXLCI","symbol_key":"OXLCI|1"}
@@ -25525,6 +25790,7 @@
 {"date":"2026-11-06","symbol":"OXLCO","symbol_key":"OXLCO|1"}
 {"date":"2026-11-12","symbol":"OXLCO","symbol_key":"OXLCO|1"}
 {"date":"2026-11-23","symbol":"OXLCO","symbol_key":"OXLCO|1"}
+{"date":"2026-11-27","symbol":"OXLCO","symbol_key":"OXLCO|1"}
 {"date":"2024-12-27","symbol":"OXLCZ","symbol_key":"OXLCZ|1"}
 {"date":"2025-01-08","symbol":"OXLCZ","symbol_key":"OXLCZ|1"}
 {"date":"2025-03-06","symbol":"OXLCZ","symbol_key":"OXLCZ|1"}
@@ -25674,6 +25940,7 @@
 {"date":"2026-10-28","symbol":"OXSQG","symbol_key":"OXSQG|1"}
 {"date":"2026-11-05","symbol":"OXSQG","symbol_key":"OXSQG|1"}
 {"date":"2026-11-10","symbol":"OXSQG","symbol_key":"OXSQG|1"}
+{"date":"2026-11-27","symbol":"OXSQG","symbol_key":"OXSQG|1"}
 {"date":"2025-09-25","symbol":"OXSQH","symbol_key":"OXSQH|1"}
 {"date":"2025-11-28","symbol":"OXSQH","symbol_key":"OXSQH|1"}
 {"date":"2025-12-30","symbol":"OXSQH","symbol_key":"OXSQH|1"}
@@ -25912,6 +26179,8 @@
 {"date":"2026-11-10","symbol":"PAAC","symbol_key":"PAAC|1"}
 {"date":"2026-11-12","symbol":"PAAC","symbol_key":"PAAC|1"}
 {"date":"2026-11-19","symbol":"PAAC","symbol_key":"PAAC|1"}
+{"date":"2026-11-27","symbol":"PAAC","symbol_key":"PAAC|1"}
+{"date":"2026-11-30","symbol":"PAAC","symbol_key":"PAAC|1"}
 {"date":"2025-09-30","symbol":"PACH","symbol_key":"PACH|1"}
 {"date":"2025-11-12","symbol":"PACH","symbol_key":"PACH|1"}
 {"date":"2025-11-18","symbol":"PACH","symbol_key":"PACH|1"}
@@ -26067,6 +26336,8 @@
 {"date":"2026-09-29","symbol":"PAII","symbol_key":"PAII|1"}
 {"date":"2026-09-30","symbol":"PAII","symbol_key":"PAII|1"}
 {"date":"2026-11-06","symbol":"PAII","symbol_key":"PAII|1"}
+{"date":"2026-11-25","symbol":"PAII","symbol_key":"PAII|1"}
+{"date":"2026-11-27","symbol":"PAII","symbol_key":"PAII|1"}
 {"date":"2026-04-20","symbol":"PALO","symbol_key":"PALO|1"}
 {"date":"2026-04-21","symbol":"PALO","symbol_key":"PALO|1"}
 {"date":"2026-04-22","symbol":"PALO","symbol_key":"PALO|1"}
@@ -26520,6 +26791,8 @@
 {"date":"2026-10-22","symbol":"PCAP","symbol_key":"PCAP|1"}
 {"date":"2026-11-12","symbol":"PCAP","symbol_key":"PCAP|1"}
 {"date":"2026-11-18","symbol":"PCAP","symbol_key":"PCAP|1"}
+{"date":"2026-11-25","symbol":"PCAP","symbol_key":"PCAP|1"}
+{"date":"2026-11-27","symbol":"PCAP","symbol_key":"PCAP|1"}
 {"date":"2025-08-15","symbol":"PC","symbol_key":"PC|1"}
 {"date":"2024-12-05","symbol":"PDCC","symbol_key":"PDCC|1"}
 {"date":"2024-12-10","symbol":"PDCC","symbol_key":"PDCC|1"}
@@ -26570,6 +26843,7 @@
 {"date":"2026-11-17","symbol":"PECE","symbol_key":"PECE|1"}
 {"date":"2026-11-20","symbol":"PECE","symbol_key":"PECE|1"}
 {"date":"2026-11-23","symbol":"PECE","symbol_key":"PECE|1"}
+{"date":"2026-11-30","symbol":"PECE","symbol_key":"PECE|1"}
 {"date":"2025-05-16","symbol":"PETZ","symbol_key":"PETZ|1"}
 {"date":"2025-08-29","symbol":"PETZ","symbol_key":"PETZ|1"}
 {"date":"2026-02-20","symbol":"PETZ","symbol_key":"PETZ|1"}
@@ -26717,6 +26991,7 @@
 {"date":"2026-11-16","symbol":"PFXNZ","symbol_key":"PFXNZ|1"}
 {"date":"2026-11-20","symbol":"PFXNZ","symbol_key":"PFXNZ|1"}
 {"date":"2026-11-23","symbol":"PFXNZ","symbol_key":"PFXNZ|1"}
+{"date":"2026-11-27","symbol":"PFXNZ","symbol_key":"PFXNZ|1"}
 {"date":"2024-11-29","symbol":"PFX","symbol_key":"PFX|1"}
 {"date":"2024-12-02","symbol":"PFX","symbol_key":"PFX|1"}
 {"date":"2024-12-26","symbol":"PFX","symbol_key":"PFX|1"}
@@ -27224,6 +27499,8 @@
 {"date":"2026-11-16","symbol":"PLMK","symbol_key":"PLMK|1"}
 {"date":"2026-11-20","symbol":"PLMK","symbol_key":"PLMK|1"}
 {"date":"2026-11-24","symbol":"PLMK","symbol_key":"PLMK|1"}
+{"date":"2026-11-27","symbol":"PLMK","symbol_key":"PLMK|1"}
+{"date":"2026-11-30","symbol":"PLMK","symbol_key":"PLMK|1"}
 {"date":"2026-02-10","symbol":"PLSM","symbol_key":"PLSM|1"}
 {"date":"2026-03-20","symbol":"PLSM","symbol_key":"PLSM|1"}
 {"date":"2026-04-22","symbol":"PLSM","symbol_key":"PLSM|1"}
@@ -27352,6 +27629,7 @@
 {"date":"2026-11-11","symbol":"PNAQ","symbol_key":"PNAQ|1"}
 {"date":"2026-11-16","symbol":"PNAQ","symbol_key":"PNAQ|1"}
 {"date":"2026-11-17","symbol":"PNAQ","symbol_key":"PNAQ|1"}
+{"date":"2026-11-27","symbol":"PNAQ","symbol_key":"PNAQ|1"}
 {"date":"2025-05-28","symbol":"POCI","symbol_key":"POCI|1"}
 {"date":"2025-08-27","symbol":"POCI","symbol_key":"POCI|1"}
 {"date":"2024-12-13","symbol":"POLE","symbol_key":"POLE|1"}
@@ -27442,6 +27720,7 @@
 {"date":"2026-11-11","symbol":"POLE","symbol_key":"POLE|1"}
 {"date":"2026-11-13","symbol":"POLE","symbol_key":"POLE|1"}
 {"date":"2026-11-24","symbol":"POLE","symbol_key":"POLE|1"}
+{"date":"2026-11-27","symbol":"POLE","symbol_key":"POLE|1"}
 {"date":"2026-05-19","symbol":"PONO","symbol_key":"PONO|1"}
 {"date":"2026-05-20","symbol":"PONO","symbol_key":"PONO|1"}
 {"date":"2026-05-21","symbol":"PONO","symbol_key":"PONO|1"}
@@ -28044,6 +28323,7 @@
 {"date":"2026-10-26","symbol":"QLEP","symbol_key":"QLEP|1"}
 {"date":"2026-10-27","symbol":"QLEP","symbol_key":"QLEP|1"}
 {"date":"2026-11-17","symbol":"QLEP","symbol_key":"QLEP|1"}
+{"date":"2026-11-27","symbol":"QLEP","symbol_key":"QLEP|1"}
 {"date":"2025-09-08","symbol":"QNRX","symbol_key":"QNRX|1"}
 {"date":"2026-05-19","symbol":"QRED","symbol_key":"QRED|1"}
 {"date":"2026-05-21","symbol":"QRED","symbol_key":"QRED|1"}
@@ -28534,6 +28814,9 @@
 {"date":"2026-11-16","symbol":"RACD","symbol_key":"RACD|1"}
 {"date":"2026-11-18","symbol":"RACD","symbol_key":"RACD|1"}
 {"date":"2026-11-19","symbol":"RACD","symbol_key":"RACD|1"}
+{"date":"2026-11-25","symbol":"RACD","symbol_key":"RACD|1"}
+{"date":"2026-11-27","symbol":"RACD","symbol_key":"RACD|1"}
+{"date":"2026-11-30","symbol":"RACD","symbol_key":"RACD|1"}
 {"date":"2025-08-28","symbol":"RAC","symbol_key":"RAC|1"}
 {"date":"2025-08-29","symbol":"RAC","symbol_key":"RAC|1"}
 {"date":"2025-09-03","symbol":"RAC","symbol_key":"RAC|1"}
@@ -28598,6 +28881,8 @@
 {"date":"2026-10-20","symbol":"RAC","symbol_key":"RAC|1"}
 {"date":"2026-11-19","symbol":"RAC","symbol_key":"RAC|1"}
 {"date":"2026-11-24","symbol":"RAC","symbol_key":"RAC|1"}
+{"date":"2026-11-27","symbol":"RAC","symbol_key":"RAC|1"}
+{"date":"2026-11-30","symbol":"RAC","symbol_key":"RAC|1"}
 {"date":"2025-05-20","symbol":"RADX","symbol_key":"RADX|1"}
 {"date":"2025-10-15","symbol":"RADX","symbol_key":"RADX|1"}
 {"date":"2025-10-16","symbol":"RADX","symbol_key":"RADX|1"}
@@ -28632,6 +28917,7 @@
 {"date":"2026-11-10","symbol":"RAND","symbol_key":"RAND|1"}
 {"date":"2026-11-11","symbol":"RAND","symbol_key":"RAND|1"}
 {"date":"2026-11-24","symbol":"RAND","symbol_key":"RAND|1"}
+{"date":"2026-11-27","symbol":"RAND","symbol_key":"RAND|1"}
 {"date":"2025-02-03","symbol":"RANG","symbol_key":"RANG|1"}
 {"date":"2025-02-19","symbol":"RANG","symbol_key":"RANG|1"}
 {"date":"2025-02-24","symbol":"RANG","symbol_key":"RANG|1"}
@@ -28828,6 +29114,10 @@
 {"date":"2026-11-17","symbol":"RANG","symbol_key":"RANG|1"}
 {"date":"2026-11-18","symbol":"RANG","symbol_key":"RANG|1"}
 {"date":"2026-11-19","symbol":"RANG","symbol_key":"RANG|1"}
+{"date":"2026-11-23","symbol":"RANG","symbol_key":"RANG|1"}
+{"date":"2026-11-24","symbol":"RANG","symbol_key":"RANG|1"}
+{"date":"2026-11-25","symbol":"RANG","symbol_key":"RANG|1"}
+{"date":"2026-11-27","symbol":"RANG","symbol_key":"RANG|1"}
 {"date":"2025-01-23","symbol":"RAYA","symbol_key":"RAYA|1"}
 {"date":"2025-02-10","symbol":"RAYA","symbol_key":"RAYA|1"}
 {"date":"2025-02-13","symbol":"RAYA","symbol_key":"RAYA|1"}
@@ -28954,6 +29244,7 @@
 {"date":"2026-06-29","symbol":"RDAC","symbol_key":"RDAC|1"}
 {"date":"2026-07-27","symbol":"RDAC","symbol_key":"RDAC|1"}
 {"date":"2026-08-05","symbol":"RDAC","symbol_key":"RDAC|1"}
+{"date":"2026-11-27","symbol":"RDAC","symbol_key":"RDAC|1"}
 {"date":"2025-07-24","symbol":"RDAG","symbol_key":"RDAG|1"}
 {"date":"2025-11-03","symbol":"RDAG","symbol_key":"RDAG|1"}
 {"date":"2025-11-18","symbol":"RDAG","symbol_key":"RDAG|1"}
@@ -29008,6 +29299,8 @@
 {"date":"2026-11-03","symbol":"RDAG","symbol_key":"RDAG|1"}
 {"date":"2026-11-06","symbol":"RDAG","symbol_key":"RDAG|1"}
 {"date":"2026-11-12","symbol":"RDAG","symbol_key":"RDAG|1"}
+{"date":"2026-11-27","symbol":"RDAG","symbol_key":"RDAG|1"}
+{"date":"2026-11-30","symbol":"RDAG","symbol_key":"RDAG|1"}
 {"date":"2025-06-02","symbol":"RDGT","symbol_key":"RDGT|1"}
 {"date":"2025-07-08","symbol":"RDGT","symbol_key":"RDGT|1"}
 {"date":"2025-07-14","symbol":"RDGT","symbol_key":"RDGT|1"}
@@ -29117,6 +29410,8 @@
 {"date":"2026-11-19","symbol":"RDIB","symbol_key":"RDIB|1"}
 {"date":"2026-11-20","symbol":"RDIB","symbol_key":"RDIB|1"}
 {"date":"2026-11-23","symbol":"RDIB","symbol_key":"RDIB|1"}
+{"date":"2026-11-25","symbol":"RDIB","symbol_key":"RDIB|1"}
+{"date":"2026-11-27","symbol":"RDIB","symbol_key":"RDIB|1"}
 {"date":"2025-07-03","symbol":"RECT","symbol_key":"RECT|1"}
 {"date":"2025-07-08","symbol":"RECT","symbol_key":"RECT|1"}
 {"date":"2025-08-05","symbol":"RECT","symbol_key":"RECT|1"}
@@ -29828,6 +30123,8 @@
 {"date":"2026-11-09","symbol":"SAC","symbol_key":"SAC|1"}
 {"date":"2026-11-13","symbol":"SAC","symbol_key":"SAC|1"}
 {"date":"2026-11-19","symbol":"SAC","symbol_key":"SAC|1"}
+{"date":"2026-11-27","symbol":"SAC","symbol_key":"SAC|1"}
+{"date":"2026-11-30","symbol":"SAC","symbol_key":"SAC|1"}
 {"date":"2026-06-02","symbol":"SAGU","symbol_key":"SAGU|1"}
 {"date":"2026-06-08","symbol":"SAGU","symbol_key":"SAGU|1"}
 {"date":"2026-06-12","symbol":"SAGU","symbol_key":"SAGU|1"}
@@ -29913,6 +30210,9 @@
 {"date":"2026-11-16","symbol":"SAMO","symbol_key":"SAMO|1"}
 {"date":"2026-11-17","symbol":"SAMO","symbol_key":"SAMO|1"}
 {"date":"2026-11-18","symbol":"SAMO","symbol_key":"SAMO|1"}
+{"date":"2026-11-24","symbol":"SAMO","symbol_key":"SAMO|1"}
+{"date":"2026-11-25","symbol":"SAMO","symbol_key":"SAMO|1"}
+{"date":"2026-11-27","symbol":"SAMO","symbol_key":"SAMO|1"}
 {"date":"2025-03-18","symbol":"SANG","symbol_key":"SANG|1"}
 {"date":"2025-04-14","symbol":"SANG","symbol_key":"SANG|1"}
 {"date":"2025-06-13","symbol":"SANG","symbol_key":"SANG|1"}
@@ -30070,6 +30370,8 @@
 {"date":"2026-11-18","symbol":"SCAT","symbol_key":"SCAT|1"}
 {"date":"2026-11-19","symbol":"SCAT","symbol_key":"SCAT|1"}
 {"date":"2026-11-23","symbol":"SCAT","symbol_key":"SCAT|1"}
+{"date":"2026-11-25","symbol":"SCAT","symbol_key":"SCAT|1"}
+{"date":"2026-11-27","symbol":"SCAT","symbol_key":"SCAT|1"}
 {"date":"2026-01-30","symbol":"SCII","symbol_key":"SCII|1"}
 {"date":"2026-02-18","symbol":"SCII","symbol_key":"SCII|1"}
 {"date":"2026-02-20","symbol":"SCII","symbol_key":"SCII|1"}
@@ -30310,6 +30612,7 @@
 {"date":"2026-11-17","symbol":"SCPQ","symbol_key":"SCPQ|1"}
 {"date":"2026-11-18","symbol":"SCPQ","symbol_key":"SCPQ|1"}
 {"date":"2026-11-19","symbol":"SCPQ","symbol_key":"SCPQ|1"}
+{"date":"2026-11-30","symbol":"SCQC","symbol_key":"SCQC|1"}
 {"date":"2025-06-11","symbol":"SDHI","symbol_key":"SDHI|1"}
 {"date":"2025-07-03","symbol":"SDHI","symbol_key":"SDHI|1"}
 {"date":"2025-07-07","symbol":"SDHI","symbol_key":"SDHI|1"}
@@ -30466,6 +30769,7 @@
 {"date":"2026-11-17","symbol":"SDHI","symbol_key":"SDHI|1"}
 {"date":"2026-11-24","symbol":"SDHI","symbol_key":"SDHI|1"}
 {"date":"2026-11-25","symbol":"SDHI","symbol_key":"SDHI|1"}
+{"date":"2026-11-30","symbol":"SDHI","symbol_key":"SDHI|1"}
 {"date":"2024-12-24","symbol":"SENEB","symbol_key":"SENEB|1"}
 {"date":"2024-12-26","symbol":"SENEB","symbol_key":"SENEB|1"}
 {"date":"2024-12-27","symbol":"SENEB","symbol_key":"SENEB|1"}
@@ -30815,6 +31119,7 @@
 {"date":"2026-11-24","symbol":"SFBC","symbol_key":"SFBC|1"}
 {"date":"2026-07-27","symbol":"SFHG","symbol_key":"SFHG|1"}
 {"date":"2026-10-26","symbol":"SFHG","symbol_key":"SFHG|1"}
+{"date":"2026-11-27","symbol":"SFHG","symbol_key":"SFHG|1"}
 {"date":"2025-07-25","symbol":"SFWL","symbol_key":"SFWL|1"}
 {"date":"2025-07-29","symbol":"SFWL","symbol_key":"SFWL|1"}
 {"date":"2025-11-13","symbol":"SFWL","symbol_key":"SFWL|1"}
@@ -31064,6 +31369,10 @@
 {"date":"2026-11-09","symbol":"SHOT","symbol_key":"SHOT|1"}
 {"date":"2026-11-18","symbol":"SHOT","symbol_key":"SHOT|1"}
 {"date":"2026-11-19","symbol":"SHOT","symbol_key":"SHOT|1"}
+{"date":"2026-11-24","symbol":"SHOT","symbol_key":"SHOT|1"}
+{"date":"2026-11-25","symbol":"SHOT","symbol_key":"SHOT|1"}
+{"date":"2026-11-27","symbol":"SHOT","symbol_key":"SHOT|1"}
+{"date":"2026-11-30","symbol":"SHOT","symbol_key":"SHOT|1"}
 {"date":"2024-11-29","symbol":"SIF","symbol_key":"SIF|1"}
 {"date":"2025-02-27","symbol":"SIF","symbol_key":"SIF|1"}
 {"date":"2025-04-10","symbol":"SIF","symbol_key":"SIF|1"}
@@ -31652,6 +31961,8 @@
 {"date":"2026-11-18","symbol":"SOCA","symbol_key":"SOCA|1"}
 {"date":"2026-11-19","symbol":"SOCA","symbol_key":"SOCA|1"}
 {"date":"2026-11-20","symbol":"SOCA","symbol_key":"SOCA|1"}
+{"date":"2026-11-25","symbol":"SOCA","symbol_key":"SOCA|1"}
+{"date":"2026-11-27","symbol":"SOCA","symbol_key":"SOCA|1"}
 {"date":"2026-01-15","symbol":"SORA","symbol_key":"SORA|1"}
 {"date":"2026-11-23","symbol":"SORA","symbol_key":"SORA|1"}
 {"date":"2026-03-11","symbol":"SORN","symbol_key":"SORN|1"}
@@ -32141,6 +32452,7 @@
 {"date":"2026-10-21","symbol":"SSAC","symbol_key":"SSAC|1"}
 {"date":"2026-10-22","symbol":"SSAC","symbol_key":"SSAC|1"}
 {"date":"2026-11-17","symbol":"SSAC","symbol_key":"SSAC|1"}
+{"date":"2026-11-27","symbol":"SSAC","symbol_key":"SSAC|1"}
 {"date":"2025-02-03","symbol":"SSBI","symbol_key":"SSBI|1"}
 {"date":"2025-02-04","symbol":"SSBI","symbol_key":"SSBI|1"}
 {"date":"2025-04-10","symbol":"SSBI","symbol_key":"SSBI|1"}
@@ -32664,6 +32976,8 @@
 {"date":"2026-11-12","symbol":"SVCC","symbol_key":"SVCC|1"}
 {"date":"2026-11-20","symbol":"SVCC","symbol_key":"SVCC|1"}
 {"date":"2026-11-23","symbol":"SVCC","symbol_key":"SVCC|1"}
+{"date":"2026-11-27","symbol":"SVCC","symbol_key":"SVCC|1"}
+{"date":"2026-11-30","symbol":"SVCC","symbol_key":"SVCC|1"}
 {"date":"2026-03-19","symbol":"SVIV","symbol_key":"SVIV|1"}
 {"date":"2026-03-25","symbol":"SVIV","symbol_key":"SVIV|1"}
 {"date":"2026-03-26","symbol":"SVIV","symbol_key":"SVIV|1"}
@@ -32730,6 +33044,8 @@
 {"date":"2026-11-03","symbol":"SVIV","symbol_key":"SVIV|1"}
 {"date":"2026-11-11","symbol":"SVIV","symbol_key":"SVIV|1"}
 {"date":"2026-11-18","symbol":"SVIV","symbol_key":"SVIV|1"}
+{"date":"2026-11-27","symbol":"SVIV","symbol_key":"SVIV|1"}
+{"date":"2026-11-30","symbol":"SVIV","symbol_key":"SVIV|1"}
 {"date":"2025-07-18","symbol":"SZZL","symbol_key":"SZZL|1"}
 {"date":"2025-07-29","symbol":"SZZL","symbol_key":"SZZL|1"}
 {"date":"2025-08-01","symbol":"SZZL","symbol_key":"SZZL|1"}
@@ -32879,6 +33195,8 @@
 {"date":"2026-08-18","symbol":"TACH","symbol_key":"TACH|1"}
 {"date":"2026-08-21","symbol":"TACH","symbol_key":"TACH|1"}
 {"date":"2026-11-20","symbol":"TACH","symbol_key":"TACH|1"}
+{"date":"2026-11-25","symbol":"TACH","symbol_key":"TACH|1"}
+{"date":"2026-11-27","symbol":"TACH","symbol_key":"TACH|1"}
 {"date":"2025-04-25","symbol":"TACT","symbol_key":"TACT|1"}
 {"date":"2025-05-08","symbol":"TACT","symbol_key":"TACT|1"}
 {"date":"2026-07-01","symbol":"TAOP","symbol_key":"TAOP|1"}
@@ -33454,6 +33772,8 @@
 {"date":"2026-11-19","symbol":"TAVI","symbol_key":"TAVI|1"}
 {"date":"2026-11-20","symbol":"TAVI","symbol_key":"TAVI|1"}
 {"date":"2026-11-23","symbol":"TAVI","symbol_key":"TAVI|1"}
+{"date":"2026-11-27","symbol":"TAVI","symbol_key":"TAVI|1"}
+{"date":"2026-11-30","symbol":"TAVI","symbol_key":"TAVI|1"}
 {"date":"2025-12-02","symbol":"TAYD","symbol_key":"TAYD|1"}
 {"date":"2026-10-08","symbol":"TBCV","symbol_key":"TBCV|1"}
 {"date":"2026-10-09","symbol":"TBCV","symbol_key":"TBCV|1"}
@@ -33461,6 +33781,8 @@
 {"date":"2026-10-22","symbol":"TBCV","symbol_key":"TBCV|1"}
 {"date":"2026-11-16","symbol":"TBCV","symbol_key":"TBCV|1"}
 {"date":"2026-11-17","symbol":"TBCV","symbol_key":"TBCV|1"}
+{"date":"2026-11-27","symbol":"TBCV","symbol_key":"TBCV|1"}
+{"date":"2026-11-30","symbol":"TBCV","symbol_key":"TBCV|1"}
 {"date":"2024-11-27","symbol":"TCBS","symbol_key":"TCBS|1"}
 {"date":"2024-12-04","symbol":"TCBS","symbol_key":"TCBS|1"}
 {"date":"2025-03-27","symbol":"TCBS","symbol_key":"TCBS|1"}
@@ -33824,6 +34146,9 @@
 {"date":"2026-11-17","symbol":"TDWD","symbol_key":"TDWD|1"}
 {"date":"2026-11-18","symbol":"TDWD","symbol_key":"TDWD|1"}
 {"date":"2026-11-20","symbol":"TDWD","symbol_key":"TDWD|1"}
+{"date":"2026-11-25","symbol":"TDWD","symbol_key":"TDWD|1"}
+{"date":"2026-11-27","symbol":"TDWD","symbol_key":"TDWD|1"}
+{"date":"2026-11-30","symbol":"TDWD","symbol_key":"TDWD|1"}
 {"date":"2025-04-30","symbol":"THCH","symbol_key":"THCH|1"}
 {"date":"2025-05-05","symbol":"THCH","symbol_key":"THCH|1"}
 {"date":"2025-05-22","symbol":"THCH","symbol_key":"THCH|1"}
@@ -33970,6 +34295,7 @@
 {"date":"2026-10-27","symbol":"TLNC","symbol_key":"TLNC|1"}
 {"date":"2026-11-05","symbol":"TLNC","symbol_key":"TLNC|1"}
 {"date":"2026-11-24","symbol":"TLNC","symbol_key":"TLNC|1"}
+{"date":"2026-11-27","symbol":"TLNC","symbol_key":"TLNC|1"}
 {"date":"2026-04-20","symbol":"TMTS","symbol_key":"TMTS|1"}
 {"date":"2026-04-21","symbol":"TMTS","symbol_key":"TMTS|1"}
 {"date":"2026-04-22","symbol":"TMTS","symbol_key":"TMTS|1"}
@@ -34068,6 +34394,8 @@
 {"date":"2026-11-16","symbol":"TONT","symbol_key":"TONT|1"}
 {"date":"2026-11-19","symbol":"TONT","symbol_key":"TONT|1"}
 {"date":"2026-11-23","symbol":"TONT","symbol_key":"TONT|1"}
+{"date":"2026-11-25","symbol":"TONT","symbol_key":"TONT|1"}
+{"date":"2026-11-27","symbol":"TONT","symbol_key":"TONT|1"}
 {"date":"2026-04-29","symbol":"TOPP","symbol_key":"TOPP|1"}
 {"date":"2026-11-11","symbol":"TOPP","symbol_key":"TOPP|1"}
 {"date":"2026-11-12","symbol":"TOPP","symbol_key":"TOPP|1"}
@@ -34105,6 +34433,7 @@
 {"date":"2026-10-19","symbol":"TRAD","symbol_key":"TRAD|1"}
 {"date":"2026-10-20","symbol":"TRAD","symbol_key":"TRAD|1"}
 {"date":"2026-11-04","symbol":"TRAD","symbol_key":"TRAD|1"}
+{"date":"2026-11-27","symbol":"TRAD","symbol_key":"TRAD|1"}
 {"date":"2026-04-28","symbol":"TRGS","symbol_key":"TRGS|1"}
 {"date":"2026-04-30","symbol":"TRGS","symbol_key":"TRGS|1"}
 {"date":"2026-05-01","symbol":"TRGS","symbol_key":"TRGS|1"}
@@ -34245,6 +34574,7 @@
 {"date":"2026-11-23","symbol":"TRSG","symbol_key":"TRSG|1"}
 {"date":"2026-11-24","symbol":"TRSG","symbol_key":"TRSG|1"}
 {"date":"2026-11-25","symbol":"TRSG","symbol_key":"TRSG|1"}
+{"date":"2026-11-30","symbol":"TRSG","symbol_key":"TRSG|1"}
 {"date":"2025-02-06","symbol":"TRT","symbol_key":"TRT|1"}
 {"date":"2025-06-17","symbol":"TRT","symbol_key":"TRT|1"}
 {"date":"2025-07-23","symbol":"TRT","symbol_key":"TRT|1"}
@@ -34959,6 +35289,18 @@
 {"date":"2026-11-04","symbol":"UYSC","symbol_key":"UYSC|1"}
 {"date":"2026-11-06","symbol":"UYSC","symbol_key":"UYSC|1"}
 {"date":"2026-11-09","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-11","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-12","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-13","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-16","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-17","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-18","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-19","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-20","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-23","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-24","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-25","symbol":"UYSC","symbol_key":"UYSC|1"}
+{"date":"2026-11-27","symbol":"UYSC","symbol_key":"UYSC|1"}
 {"date":"2025-05-30","symbol":"VALN","symbol_key":"VALN|1"}
 {"date":"2026-08-06","symbol":"VCRE","symbol_key":"VCRE|1"}
 {"date":"2026-08-07","symbol":"VCRE","symbol_key":"VCRE|1"}
@@ -35129,6 +35471,7 @@
 {"date":"2026-11-11","symbol":"VHCP","symbol_key":"VHCP|1"}
 {"date":"2026-11-13","symbol":"VHCP","symbol_key":"VHCP|1"}
 {"date":"2026-11-23","symbol":"VHCP","symbol_key":"VHCP|1"}
+{"date":"2026-11-30","symbol":"VHCP","symbol_key":"VHCP|1"}
 {"date":"2025-04-21","symbol":"VHC","symbol_key":"VHC|1"}
 {"date":"2025-09-24","symbol":"VHC","symbol_key":"VHC|1"}
 {"date":"2026-08-11","symbol":"VII","symbol_key":"VII|1"}
@@ -35137,6 +35480,7 @@
 {"date":"2026-10-05","symbol":"VII","symbol_key":"VII|1"}
 {"date":"2026-10-12","symbol":"VII","symbol_key":"VII|1"}
 {"date":"2026-10-13","symbol":"VII","symbol_key":"VII|1"}
+{"date":"2026-11-27","symbol":"VII","symbol_key":"VII|1"}
 {"date":"2025-12-26","symbol":"VIVK","symbol_key":"VIVK|1"}
 {"date":"2025-12-29","symbol":"VIVK","symbol_key":"VIVK|1"}
 {"date":"2025-12-30","symbol":"VIVK","symbol_key":"VIVK|1"}
@@ -35246,6 +35590,8 @@
 {"date":"2026-11-17","symbol":"VLOS","symbol_key":"VLOS|1"}
 {"date":"2026-11-19","symbol":"VLOS","symbol_key":"VLOS|1"}
 {"date":"2026-11-24","symbol":"VLOS","symbol_key":"VLOS|1"}
+{"date":"2026-11-27","symbol":"VLOS","symbol_key":"VLOS|1"}
+{"date":"2026-11-30","symbol":"VLOS","symbol_key":"VLOS|1"}
 {"date":"2025-08-27","symbol":"VNME","symbol_key":"VNME|1"}
 {"date":"2025-09-12","symbol":"VNME","symbol_key":"VNME|1"}
 {"date":"2025-09-23","symbol":"VNME","symbol_key":"VNME|1"}
@@ -36103,6 +36449,12 @@
 {"date":"2026-11-16","symbol":"WHLRL","symbol_key":"WHLRL|1"}
 {"date":"2026-11-17","symbol":"WHLRL","symbol_key":"WHLRL|1"}
 {"date":"2026-11-18","symbol":"WHLRL","symbol_key":"WHLRL|1"}
+{"date":"2026-11-20","symbol":"WHLRL","symbol_key":"WHLRL|1"}
+{"date":"2026-11-23","symbol":"WHLRL","symbol_key":"WHLRL|1"}
+{"date":"2026-11-24","symbol":"WHLRL","symbol_key":"WHLRL|1"}
+{"date":"2026-11-25","symbol":"WHLRL","symbol_key":"WHLRL|1"}
+{"date":"2026-11-27","symbol":"WHLRL","symbol_key":"WHLRL|1"}
+{"date":"2026-11-30","symbol":"WHLRL","symbol_key":"WHLRL|1"}
 {"date":"2026-08-17","symbol":"WLCO","symbol_key":"WLCO|1"}
 {"date":"2026-08-19","symbol":"WLCO","symbol_key":"WLCO|1"}
 {"date":"2026-08-28","symbol":"WLCO","symbol_key":"WLCO|1"}
@@ -36196,6 +36548,10 @@
 {"date":"2026-11-09","symbol":"WLII","symbol_key":"WLII|1"}
 {"date":"2026-11-11","symbol":"WLII","symbol_key":"WLII|1"}
 {"date":"2026-11-12","symbol":"WLII","symbol_key":"WLII|1"}
+{"date":"2026-11-24","symbol":"WLII","symbol_key":"WLII|1"}
+{"date":"2026-11-25","symbol":"WLII","symbol_key":"WLII|1"}
+{"date":"2026-11-27","symbol":"WLII","symbol_key":"WLII|1"}
+{"date":"2026-11-30","symbol":"WLII","symbol_key":"WLII|1"}
 {"date":"2024-12-09","symbol":"WLYB","symbol_key":"WLYB|1"}
 {"date":"2024-12-10","symbol":"WLYB","symbol_key":"WLYB|1"}
 {"date":"2024-12-12","symbol":"WLYB","symbol_key":"WLYB|1"}
@@ -36412,6 +36768,11 @@
 {"date":"2026-11-06","symbol":"WLYB","symbol_key":"WLYB|1"}
 {"date":"2026-11-09","symbol":"WLYB","symbol_key":"WLYB|1"}
 {"date":"2026-11-16","symbol":"WLYB","symbol_key":"WLYB|1"}
+{"date":"2026-11-20","symbol":"WLYB","symbol_key":"WLYB|1"}
+{"date":"2026-11-23","symbol":"WLYB","symbol_key":"WLYB|1"}
+{"date":"2026-11-24","symbol":"WLYB","symbol_key":"WLYB|1"}
+{"date":"2026-11-25","symbol":"WLYB","symbol_key":"WLYB|1"}
+{"date":"2026-11-27","symbol":"WLYB","symbol_key":"WLYB|1"}
 {"date":"2026-04-14","symbol":"WORX","symbol_key":"WORX|1"}
 {"date":"2026-04-15","symbol":"WORX","symbol_key":"WORX|1"}
 {"date":"2026-04-16","symbol":"WORX","symbol_key":"WORX|1"}
@@ -37014,6 +37375,11 @@
 {"date":"2026-11-17","symbol":"WSO.B","symbol_key":"WSO.B|1"}
 {"date":"2026-11-18","symbol":"WSO.B","symbol_key":"WSO.B|1"}
 {"date":"2026-11-19","symbol":"WSO.B","symbol_key":"WSO.B|1"}
+{"date":"2026-11-23","symbol":"WSO.B","symbol_key":"WSO.B|1"}
+{"date":"2026-11-24","symbol":"WSO.B","symbol_key":"WSO.B|1"}
+{"date":"2026-11-25","symbol":"WSO.B","symbol_key":"WSO.B|1"}
+{"date":"2026-11-27","symbol":"WSO.B","symbol_key":"WSO.B|1"}
+{"date":"2026-11-30","symbol":"WSO.B","symbol_key":"WSO.B|1"}
 {"date":"2026-01-20","symbol":"WSTN","symbol_key":"WSTN|1"}
 {"date":"2026-02-12","symbol":"WSTN","symbol_key":"WSTN|1"}
 {"date":"2026-02-13","symbol":"WSTN","symbol_key":"WSTN|1"}
@@ -37295,6 +37661,8 @@
 {"date":"2026-11-12","symbol":"WTG","symbol_key":"WTG|1"}
 {"date":"2026-11-17","symbol":"WTG","symbol_key":"WTG|1"}
 {"date":"2026-11-18","symbol":"WTG","symbol_key":"WTG|1"}
+{"date":"2026-11-25","symbol":"WTG","symbol_key":"WTG|1"}
+{"date":"2026-11-27","symbol":"WTG","symbol_key":"WTG|1"}
 {"date":"2025-01-08","symbol":"WVVI","symbol_key":"WVVI|1"}
 {"date":"2025-08-15","symbol":"WVVI","symbol_key":"WVVI|1"}
 {"date":"2025-09-03","symbol":"WVVI","symbol_key":"WVVI|1"}
@@ -37489,6 +37857,7 @@
 {"date":"2026-11-19","symbol":"XIII","symbol_key":"XIII|1"}
 {"date":"2026-11-20","symbol":"XIII","symbol_key":"XIII|1"}
 {"date":"2026-11-25","symbol":"XIII","symbol_key":"XIII|1"}
+{"date":"2026-11-30","symbol":"XIII","symbol_key":"XIII|1"}
 {"date":"2026-03-27","symbol":"XSLL","symbol_key":"XSLL|1"}
 {"date":"2026-03-30","symbol":"XSLL","symbol_key":"XSLL|1"}
 {"date":"2026-04-06","symbol":"XSLL","symbol_key":"XSLL|1"}
@@ -37557,6 +37926,7 @@
 {"date":"2026-11-18","symbol":"XSLL","symbol_key":"XSLL|1"}
 {"date":"2026-11-19","symbol":"XSLL","symbol_key":"XSLL|1"}
 {"date":"2026-11-24","symbol":"XSLL","symbol_key":"XSLL|1"}
+{"date":"2026-11-27","symbol":"XSLL","symbol_key":"XSLL|1"}
 {"date":"2026-09-09","symbol":"XTER","symbol_key":"XTER|1"}
 {"date":"2026-09-14","symbol":"XTER","symbol_key":"XTER|1"}
 {"date":"2026-10-01","symbol":"XTER","symbol_key":"XTER|1"}
@@ -37697,6 +38067,7 @@
 {"date":"2026-11-03","symbol":"YCY","symbol_key":"YCY|1"}
 {"date":"2026-11-04","symbol":"YCY","symbol_key":"YCY|1"}
 {"date":"2026-11-09","symbol":"YCY","symbol_key":"YCY|1"}
+{"date":"2026-11-27","symbol":"YCY","symbol_key":"YCY|1"}
 {"date":"2025-11-24","symbol":"YHGJ","symbol_key":"YHGJ|1"}
 {"date":"2025-12-03","symbol":"YHGJ","symbol_key":"YHGJ|1"}
 {"date":"2026-01-05","symbol":"YHGJ","symbol_key":"YHGJ|1"}
@@ -37786,9 +38157,11 @@
 {"date":"2026-08-18","symbol":"YQ","symbol_key":"YQ|1"}
 {"date":"2026-10-06","symbol":"YQ","symbol_key":"YQ|1"}
 {"date":"2026-11-16","symbol":"YQ","symbol_key":"YQ|1"}
+{"date":"2026-11-27","symbol":"YQ","symbol_key":"YQ|1"}
 {"date":"2026-09-10","symbol":"YSXT","symbol_key":"YSXT|1"}
 {"date":"2026-09-28","symbol":"YSXT","symbol_key":"YSXT|1"}
 {"date":"2026-10-27","symbol":"YSXT","symbol_key":"YSXT|1"}
+{"date":"2026-11-27","symbol":"YSXT","symbol_key":"YSXT|1"}
 {"date":"2025-12-10","symbol":"YXT","symbol_key":"YXT|1"}
 {"date":"2026-01-14","symbol":"YXT","symbol_key":"YXT|1"}
 {"date":"2026-01-28","symbol":"YXT","symbol_key":"YXT|1"}
@@ -37809,6 +38182,7 @@
 {"date":"2025-05-02","symbol":"ZKIN","symbol_key":"ZKIN|1"}
 {"date":"2026-09-04","symbol":"ZKIN","symbol_key":"ZKIN|1"}
 {"date":"2026-11-06","symbol":"ZKIN","symbol_key":"ZKIN|1"}
+{"date":"2026-11-27","symbol":"ZKIN","symbol_key":"ZKIN|1"}
 {"date":"2026-02-26","symbol":"ZKP","symbol_key":"ZKP|1"}
 {"date":"2026-03-09","symbol":"ZKP","symbol_key":"ZKP|1"}
 {"date":"2026-03-12","symbol":"ZKP","symbol_key":"ZKP|1"}
