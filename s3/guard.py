@@ -44,9 +44,7 @@ def redact_daily(
     day = pd.Series(idx.date, index=out.index)
     is_ann = day.isin(mask_dates)
     for col in out.columns:
-        if col in POST_OPEN_DAILY_COLS or col.startswith(
-            ("ret_", "oc_", "cc_", "diff_")
-        ):
+        if col in POST_OPEN_DAILY_COLS or col.startswith(("ret_", "oc_", "cc_", "diff_")):
             out[col] = out[col].astype("float64")
             out.loc[is_ann, col] = float("nan")
     prev_is_ann = is_ann.shift(1, fill_value=False)
@@ -63,17 +61,13 @@ def assert_daily_redacted(
     day = pd.Series(idx.date, index=df.index)
     is_ann = day.isin(mask_dates)
     for col in df.columns:
-        if col in POST_OPEN_DAILY_COLS or col.startswith(
-            ("ret_", "oc_", "cc_", "diff_")
-        ):
+        if col in POST_OPEN_DAILY_COLS or col.startswith(("ret_", "oc_", "cc_", "diff_")):
             if df.loc[is_ann, col].notna().any():
                 raise R2Violation(f"column {col!r} has values on announcement days")
     prev_is_ann = is_ann.shift(1, fill_value=False)
     for col in next_day_cols:
         if df.loc[prev_is_ann, col].notna().any():
-            raise R2Violation(
-                f"column {col!r} has values on the day after an announcement"
-            )
+            raise R2Violation(f"column {col!r} has values on the day after an announcement")
 
 
 def drop_post_open_minutes(
@@ -103,3 +97,39 @@ def forbid_columns(columns: Iterable[str], forbidden: Iterable[str]) -> None:
     bad = sorted(set(columns) & set(forbidden))
     if bad:
         raise R2Violation(f"forbidden columns loaded: {bad}")
+
+
+# API output gate (added 2026-12-03 for the read-only S3 status API). Every /api/s3/* response
+# passes through check_api_payload: process status only, never prices, returns or P&L.
+API_FORBIDDEN_KEYS = frozenset({"high", "low", "close", "adj close", "adj_close", "open", "results"})
+API_FORBIDDEN_PREFIXES = ("ret_", "oc_", "cc_", "diff_")
+API_FORBIDDEN_SUBSTRINGS = ("price", "pnl", "p&l", "profit", "return")
+# Audit flags whose names contain a forbidden word but which are booleans, not values.
+API_BOOL_FLAG_KEYS = frozenset({"post_event_returns_touched"})
+
+
+def check_api_payload(payload):
+    """Raise R2Violation if any dict key (at any depth) names a price, return or P&L field.
+    Returns the payload unchanged when it passes."""
+
+    def walk(obj, path: str) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                key = str(k).strip().lower()
+                if key in API_BOOL_FLAG_KEYS:
+                    if not isinstance(v, bool):
+                        raise R2Violation(f"flag {path}/{k} must be a boolean")
+                    continue
+                if (
+                    key in API_FORBIDDEN_KEYS
+                    or key.startswith(API_FORBIDDEN_PREFIXES)
+                    or any(s in key for s in API_FORBIDDEN_SUBSTRINGS)
+                ):
+                    raise R2Violation(f"forbidden key in API payload: {path}/{k}")
+                walk(v, f"{path}/{k}")
+        elif isinstance(obj, (list, tuple)):
+            for i, v in enumerate(obj):
+                walk(v, f"{path}[{i}]")
+
+    walk(payload, "")
+    return payload
