@@ -5,3 +5,8 @@ __pycache__/
 .ruff_cache/
 # Data stays out of git; integrity is tracked by SHA-256 in logs/.
 data/
+
+# S3 status API venv and frontend build artefacts (added 2026-12-03)
+s3api/.venv/
+node_modules/
+frontend/dist/

@@ -22,7 +22,7 @@
 ## 2. 目前狀態(2026-11-25)
 
 ### S3
-- **階段一已完成:** 公佈日曆、QQQ 日線清洗、C4 凍結、C1 描述、歷史事件清單(不含回報)、成本 / 月度 / 推論 / 外層校準的程式與測試(`pytest` 40 個通過)。
+- **階段一已完成:** 公佈日曆、QQQ 日線清洗、C4 凍結、C1 描述、歷史事件清單(不含回報)、成本 / 月度 / 推論 / 外層校準的程式與測試(`pytest` 49 個通過)。
 - **等待中:**
   - 官方競價價來源:尚未選定。摘要已寫好(`reports/official_price_source_summary_for_B_2026-11-15.md`),待用戶轉交 B 裁決。
   - C2 / C3:只有程式,未用真數據跑;等 A 鎖定參數。`stop_slippage` 未封存。
@@ -40,7 +40,17 @@
 - 草稿第 13 節列出依 E 的建議先行採用的決定;用戶核准前可以改。
 
 ### frontend
-- 不存在。技術選型與 S3 分頁內容待定。
+- 技術選型(用戶 2026-12-03):FastAPI 後端加 React(Vite)前端。
+- **S3 狀態 API:**`s3api/`,用自己的虛擬環境 `s3api/.venv` 與 `s3api/requirements.lock`,不動根目錄 `.venv`。
+  - 只綁定 127.0.0.1:8001,唯讀。
+  - 端點:`/api/s3/calendar`、`/api/s3/checklist`、`/api/s3/audit`、`/api/s3/paper`。
+  - 每個回應經 `s3.guard.check_api_payload`。
+  - Paper 狀態只查埠是否監聽,不連 IBKR。
+  - 測試:`s3api\.venv\Scripts\python.exe -m pytest s3api\tests`。
+- **前端:**`frontend/`(React + Vite,dev 在 127.0.0.1:5173,proxy `/api/s3` → 8001)。
+  - S3 分頁:公佈日曆、階段一檢查清單、審計紀錄、Paper 測試狀態。
+  - patterns 分頁:只放佔位,尚無 patterns API。
+- 啟動設定在 `.claude/launch.json`(`s3api`、`frontend`)。
 
 ### Git
 - 分支 `main`;第一次 commit 是 `ddcd1eb`(2026-11-25,61 個檔案)。沒有 remote,未推送。
