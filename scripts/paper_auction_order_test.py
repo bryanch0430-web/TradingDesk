@@ -8,7 +8,8 @@ Places at most two orders, 1 share QQQ each, and records whether each is accepte
   phase "reconcile": read-only; lists fills, open orders and the QQQ position (after 16:05 ET).
 Safety:
   * default is DRY RUN; orders are sent only with --submit;
-  * aborts unless connected to port 7497 AND every managed account starts with "DU" (IBKR paper)
+  * connects only to a paper API port (4002 IB Gateway paper, default; or 7497 TWS paper) AND aborts
+    unless every managed account starts with "DU" (IBKR paper)
     AND exactly one managed account;
   * aborts if a QQQ position or an open order with our orderRef already exists before phase open;
   * never sends market orders, never more than 1 share, never retries a rejected order;
@@ -31,7 +32,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from s3 import audit  # noqa: E402
 
 NY = ZoneInfo("America/New_York")
-PORT = 7497
+# Paper-only API ports: 4002 = IB Gateway paper (default since 2026-11-26, user decision: TWS locks
+# itself when idle, Gateway does not), 7497 = TWS paper. Live ports 4001 / 7496 are never allowed.
+PAPER_PORTS = (4002, 7497)
+PORT = 4002
 CLIENT_ID = 917
 REF = "S3-PAPER-AUCTION-TEST"
 WINDOWS = {
@@ -73,6 +77,13 @@ def main() -> None:
     ap.add_argument(
         "--early", action="store_true", help="close phase only: allow MOC SELL 1 from 09:35 ET (needs long 1)"
     )
+    ap.add_argument(
+        "--port",
+        type=int,
+        choices=PAPER_PORTS,
+        default=PORT,
+        help="4002 = IB Gateway paper, 7497 = TWS paper",
+    )
     args = ap.parse_args()
     if args.early and args.phase != "close":
         ap.error("--early is only valid with phase close")
@@ -99,7 +110,10 @@ def main() -> None:
         ib.errorEvent += lambda reqId, code, msg, contract: errors.append(
             {"reqId": reqId, "code": code, "msg": audit.redact(str(msg))}
         )
-        ib.connect("127.0.0.1", PORT, clientId=CLIENT_ID, readonly=(args.phase == "reconcile"), timeout=15)
+        rec.result("api_port", args.port)
+        ib.connect(
+            "127.0.0.1", args.port, clientId=CLIENT_ID, readonly=(args.phase == "reconcile"), timeout=15
+        )
         try:
             accts = list(ib.managedAccounts())
             rec.result("managed_accounts_masked", [mask(a) for a in accts])

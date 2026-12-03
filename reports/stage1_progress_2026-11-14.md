@@ -103,3 +103,35 @@ Passing the program checks does not show any edge. No post-09:30 announcement-da
      - No sleep events were logged in between; the PC restarted at Thu 06:51.
      - Both tasks deleted 2026-11-24.
      - The paper account should still hold 1 QQQ share with no open order. Not yet verified: TWS is not running.
+     - Likely cause: TWS auto-logoff is set to 09:00 daily, so TWS sits at the login screen (process running, port closed). Same state seen 2026-11-25 17:40.
+   - **MOC re-test 2 (scheduled 2026-11-25, user-approved):**
+     - Pre-check at 17:45 Taipei, after the user logged in: port 7497 open, paper account, QQQ position 1, no open orders.
+     - Tasks: `S3_paper_close` Wed 2026-11-25 22:45 Taipei (09:45 ET); `S3_paper_reconcile` Thu 2026-11-26 05:30 Taipei.
+     - Outputs: `logs/sched_close_2026-11-25.txt`, `logs/sched_reconcile_2026-11-25.txt`.
+     - Command form dry-run tested; it aborted outside the window, as designed.
+     - Delete both tasks afterwards.
+     - **Result (checked 2026-11-26 09:35 Taipei): NOT TESTED again.**
+       - Both tasks ran on time; both failed at connect with TimeoutError.
+       - TWS replied "Error 438: The application is now locked" and closed the API connection. TWS had locked itself, probably by its inactivity lock (Lock and Exit settings).
+       - **No order was sent:** the connection failed before any order step. Audit records FAILED.
+       - Both tasks deleted.
+       - Paper position not re-verified: TWS was logged off at 09:00 as configured.
+       - Unattended runs need the TWS auto-lock turned off (user setting; not changed by Claude), or the step run attended.
+   - **Switch to IB Gateway (user decision 2026-11-26).** IBKR docs say IB HK users cannot pick "Never lock Trader Workstation", while IB Gateway does not lock when idle.
+     - The order script now connects to **4002 (IB Gateway paper) by default**. `--port` accepts only the paper ports 4002 / 7497; live ports 4001 / 7496 are rejected.
+     - The `DU` paper-account check is unchanged.
+     - Checks: trading-safety-review done (paper yes, live blocked); `pytest` 40 passed; `ruff` clean.
+     - Read-only check via Gateway 4002 (2026-11-26 09:45 Taipei): paper account, QQQ position 1, no open orders.
+     - Next possible MOC date: ET 2026-11-30.
+   - **MOC re-test 3 (scheduled 2026-11-30, via IB Gateway 4002, user-approved):**
+     - Pre-check at 17:40 Taipei: port 4002 open, paper account, QQQ position 1, no open orders.
+     - Tasks: `S3_paper_close` Mon 2026-11-30 22:45 Taipei (09:45 ET); `S3_paper_reconcile` Tue 2026-12-01 05:30 Taipei.
+     - Outputs: `logs/sched_close_2026-11-30.txt`, `logs/sched_reconcile_2026-11-30.txt`.
+     - Command form dry-run tested; it aborted outside the window, as designed.
+     - Read-Only API was switched off by the user on 2026-11-26. This cannot be verified without sending an order.
+     - **Result (checked 2026-12-03): MOC accepted and executed (paper).**
+       - The 22:45 Taipei run (09:45 ET, 2026-11-30) sent MOC SELL 1 QQQ through Gateway 4002. Status was `PendingSubmit` with no error code, which means it was not rejected (Read-Only was off). See the audit record.
+       - The reconcile task did not run at 05:30. Task Scheduler result 0x800710E0; it ran late at 11:00 and wrote no output. So the fill time and price were not captured by the script.
+       - Read-only check on 2026-12-03: paper QQQ position **0**, no open orders. The MOC sell executed, at the 2026-11-30 close presumably (paper simulation).
+       - Paper test summary: **MOO accepted and filled (2026-11-16); MOC accepted and filled (2026-11-30).** Neither was rejected.
+       - Both scheduled tasks deleted 2026-12-03.

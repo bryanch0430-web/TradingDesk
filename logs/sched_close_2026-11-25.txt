@@ -1,0 +1,56 @@
+Error 438, reqId -1: The application is now locked
+Peer closed connection. clientId 917 already in use?
+Exception in callback _ProactorBasePipeTransport._call_connection_lost()
+handle: <Handle _ProactorBasePipeTransport._call_connection_lost()>
+Traceback (most recent call last):
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\events.py", line 89, in _run
+    self._context.run(self._callback, *self._args)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\proactor_events.py", line 165, in _call_connection_lost
+    self._sock.shutdown(socket.SHUT_RDWR)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+ConnectionResetError: [WinError 10054] 遠端主機已強制關閉一個現存的連線。
+API connection failed: TimeoutError()
+Traceback (most recent call last):
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\tasks.py", line 507, in wait_for
+    return await fut
+           ^^^^^^^^^
+asyncio.exceptions.CancelledError
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "C:\Users\Bryan\Documents\S3-event-research\scripts\paper_auction_order_test.py", line 218, in <module>
+    main()
+    ~~~~^^
+  File "C:\Users\Bryan\Documents\S3-event-research\scripts\paper_auction_order_test.py", line 102, in main
+    ib.connect("127.0.0.1", PORT, clientId=CLIENT_ID, readonly=(args.phase == "reconcile"), timeout=15)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Bryan\Documents\S3-event-research\.venv\Lib\site-packages\ib_async\ib.py", line 369, in connect
+    return self._run(
+           ~~~~~~~~~^
+        self.connectAsync(
+        ^^^^^^^^^^^^^^^^^^
+    ...<8 lines>...
+        )
+        ^
+    )
+    ^
+  File "C:\Users\Bryan\Documents\S3-event-research\.venv\Lib\site-packages\ib_async\ib.py", line 428, in _run
+    return util.run(*awaitables, timeout=self.RequestTimeout)
+           ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Bryan\Documents\S3-event-research\.venv\Lib\site-packages\ib_async\util.py", line 360, in run
+    result = loop.run_until_complete(task)
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\base_events.py", line 720, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "C:\Users\Bryan\Documents\S3-event-research\.venv\Lib\site-packages\ib_async\ib.py", line 2043, in connectAsync
+    await self.client.connectAsync(host, port, clientId, timeout)
+  File "C:\Users\Bryan\Documents\S3-event-research\.venv\Lib\site-packages\ib_async\client.py", line 227, in connectAsync
+    await asyncio.wait_for(self.apiStart, timeout)
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\tasks.py", line 506, in wait_for
+    async with timeouts.timeout(timeout):
+               ~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "C:\Users\Bryan\AppData\Local\Programs\Python\Python313\Lib\asyncio\timeouts.py", line 116, in __aexit__
+    raise TimeoutError from exc_val
+TimeoutError

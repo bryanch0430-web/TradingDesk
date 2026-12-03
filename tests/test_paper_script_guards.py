@@ -38,6 +38,12 @@ def test_close_early_window():
     assert not pt.in_window("close", _t(2026, 11, 16, 10, 45))  # normal close window unchanged
 
 
+def test_only_paper_ports_allowed():
+    assert pt.PORT == 4002
+    assert set(pt.PAPER_PORTS) == {4002, 7497}
+    assert 4001 not in pt.PAPER_PORTS and 7496 not in pt.PAPER_PORTS  # live ports
+
+
 def test_mask_account_id():
     m = pt.mask("DU1234567")
     assert m.startswith("DU") and m.endswith("67") and "12345" not in m

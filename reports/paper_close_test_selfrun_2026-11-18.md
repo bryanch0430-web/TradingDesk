@@ -3,6 +3,13 @@
 For running without Claude. Every run writes its own audit record to `logs/trial_and_data_access_log.jsonl`,
 so Claude can check the results later.
 
+## UPDATE 2026-11-26: use IB Gateway (paper), not TWS
+- The script now connects to port **4002** (IB Gateway paper) by default. The commands below are unchanged.
+- Use `--port 7497` only if you run TWS paper instead.
+- Do not run TWS and Gateway at the same time.
+- In Gateway, untick "Read-Only API" (Configure → Settings → API → Settings), or orders will be rejected.
+- The 2026-11-18 and 2026-11-25 scheduled runs both failed: TWS was logged off, then locked (Error 438). No order was sent either time.
+
 ## UPDATE 2026-11-17: steps A2 and B are scheduled — you do NOT need to type them
 
 Windows Task Scheduler has two one-time tasks, created with the user's approval:
