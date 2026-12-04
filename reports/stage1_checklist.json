@@ -1,0 +1,174 @@
+{
+  "schema": 1,
+  "updated": "2026-12-04",
+  "items": [
+    {
+      "id": "1.1",
+      "title": "審計紀錄與環境清單(R3、R4)",
+      "status": "DONE",
+      "date": "2026-11-14",
+      "evidence": "logs/trial_and_data_access_log.jsonl",
+      "note": "每次執行寫一筆紀錄;原始檔記錄雜湊與下載時間。"
+    },
+    {
+      "id": "1.2",
+      "title": "公佈日曆(BLS + ALFRED)",
+      "status": "DONE",
+      "date": "2026-11-14",
+      "evidence": "logs/test_1_3_a_calendar_mismatches.csv",
+      "note": "R2 遮罩取兩個來源的聯集;兩來源不一致的日子另列清單。"
+    },
+    {
+      "id": "1.3",
+      "title": "QQQ 日線清洗(yfinance 為主,Stooq 核對)",
+      "status": "DONE",
+      "date": "2026-11-14",
+      "evidence": "reports/stage1_progress_2026-11-14.md",
+      "note": "重跑得到逐位元組相同的清洗表;兩來源差異過大的日子標為資料錯誤並排除。"
+    },
+    {
+      "id": "C4",
+      "title": "C4 壓力值凍結",
+      "status": "DONE",
+      "date": "2026-11-14",
+      "evidence": "logs/freeze_archive_sha256.txt",
+      "note": "只用開發期非公佈日;已凍結並記錄雜湊。"
+    },
+    {
+      "id": "C1",
+      "title": "C1 描述(只載入開市前的分鐘線)",
+      "status": "DONE",
+      "date": "2026-11-14",
+      "evidence": "reports/stage1_progress_2026-11-14.md",
+      "note": "只作描述,不作判斷。"
+    },
+    {
+      "id": "C2-C3",
+      "title": "C2 / C3:用真數據執行",
+      "status": "WAITING",
+      "date": null,
+      "evidence": null,
+      "note": "只有程式,以合成數據測試;等 A 鎖定參數;stop_slippage 未封存。"
+    },
+    {
+      "id": "auction-source-test",
+      "title": "官方競價價來源測試(只比較非公佈日)",
+      "status": "DONE",
+      "date": "2026-11-15",
+      "evidence": "reports/official_price_source_summary_for_B_2026-11-15.md",
+      "note": "只記錄差異,不作裁決;網上研究已完成,尚未選定來源。"
+    },
+    {
+      "id": "2",
+      "title": "項目二:歷史事件清單(不含回報)",
+      "status": "DONE",
+      "date": "2026-11-14",
+      "evidence": "logs/freeze_archive_sha256.txt",
+      "note": "已凍結;N_settled 未計算;SSR 只作描述欄。"
+    },
+    {
+      "id": "2.3",
+      "title": "前瞻流程表",
+      "status": "BLOCKED",
+      "date": "2026-11-14",
+      "evidence": null,
+      "note": "已建立空表與鎖定檔,狀態為 PENDING_PREREQUISITES。"
+    },
+    {
+      "id": "3-4-7",
+      "title": "項目三、四、七:月度彙總、成本帳、外層校準",
+      "status": "DONE",
+      "date": "2026-11-14",
+      "evidence": "reports/stage1_progress_2026-11-14.md",
+      "note": "只有程式與測試;外層校準只做計時試驗,不是校準結果。"
+    },
+    {
+      "id": "paper-moo",
+      "title": "Paper 開市競價單(MOO)測試",
+      "status": "DONE",
+      "date": "2026-11-16",
+      "evidence": "logs/trial_and_data_access_log.jsonl",
+      "note": "已接受並成交(paper 模擬),沒有被拒。"
+    },
+    {
+      "id": "paper-moc",
+      "title": "Paper 收市競價單(MOC)測試",
+      "status": "DONE",
+      "date": "2026-11-30",
+      "evidence": "logs/trial_and_data_access_log.jsonl",
+      "note": "經 IB Gateway paper 埠以排程送出,已接受並成交;對帳排程沒有執行,成交時間未由腳本記錄。較早兩次排程在落單前失敗,沒有送出訂單。"
+    },
+    {
+      "id": "entity",
+      "title": "開戶實體",
+      "status": "DONE",
+      "date": "2026-11-15",
+      "evidence": "reports/stage1_progress_2026-11-14.md",
+      "note": "用戶確認:Interactive Brokers Hong Kong。"
+    },
+    {
+      "id": "commission",
+      "title": "佣金方案",
+      "status": "WAITING",
+      "date": null,
+      "evidence": null,
+      "note": "未確定;兩個方案都保留參數化。"
+    },
+    {
+      "id": "cutoff-offset",
+      "title": "IBKR 截單偏移",
+      "status": "WAITING",
+      "date": null,
+      "evidence": null,
+      "note": "未確認。"
+    },
+    {
+      "id": "ruling-B",
+      "title": "B 對官方競價價來源的裁決",
+      "status": "WAITING",
+      "date": null,
+      "evidence": "reports/official_price_source_summary_for_B_2026-11-15.md",
+      "note": "摘要已寫好,待用戶轉交 B。"
+    },
+    {
+      "id": "lock-A",
+      "title": "A 對 C2 / C3 的鎖定",
+      "status": "WAITING",
+      "date": null,
+      "evidence": null,
+      "note": "另欠 A 的第六輪修訂。"
+    },
+    {
+      "id": "us-extended-hours",
+      "title": "美股延長至夜盤交易對 S3 的影響",
+      "status": "WAITING",
+      "date": "2026-12-04",
+      "evidence": null,
+      "note": "未評估;假設與口徑由 A、B 判斷,各日線來源的口徑由 F 查證。"
+    },
+    {
+      "id": "stage-2",
+      "title": "階段二",
+      "status": "LOCKED",
+      "date": null,
+      "evidence": null,
+      "note": "未解鎖,不得執行。"
+    },
+    {
+      "id": "stage-3",
+      "title": "階段三",
+      "status": "LOCKED",
+      "date": null,
+      "evidence": null,
+      "note": "未解鎖,不得執行。"
+    },
+    {
+      "id": "stage-4",
+      "title": "階段四",
+      "status": "LOCKED",
+      "date": null,
+      "evidence": null,
+      "note": "未解鎖,不得執行。"
+    }
+  ]
+}
