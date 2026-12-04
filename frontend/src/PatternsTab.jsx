@@ -29,7 +29,6 @@ const GROUP_LABEL = {
 const PATTERN_LABEL = { FLAT_BASE: '平台整理', POCKET_PIVOT: '口袋樞紐' }
 const FLAGS = [
   ['vol_confirmed', '量能確認'],
-  ['vol_dryup', '量縮'],
   ['tt', 'TT'],
   ['nr7', 'NR7'],
   ['squeeze_on', 'Squeeze'],
@@ -54,17 +53,18 @@ function GroupTable({ group, rows, count, asc, onSort }) {
               <th>階段</th>
               <th>樞紐價</th>
               <th>停損</th>
-              <th>停損%</th>
+              <th>停損比例</th>
               <th>目標 2R <small>(算術參考)</small></th>
               <th>目標 3R <small>(算術參考)</small></th>
-              <th>距樞紐%</th>
+              <th>距樞紐比例</th>
               <th>標籤</th>
+              <th>量縮比</th>
               <th>風險超上限</th>
             </tr>
           </thead>
           <tbody>
             {sorted.map((r, i) => (
-              <tr key={`${r.symbol}-${r.pattern}-${i}`}>
+              <tr key={`${r.symbol}-${r.pattern}-${i}`} className={r.bar_on_date === false ? 'row-muted' : undefined}>
                 <td className="nowrap"><b>{show(r.symbol)}</b></td>
                 <td className="nowrap">{PATTERN_LABEL[r.pattern] ?? show(r.pattern)}</td>
                 <td>{show(r.stage)}</td>
@@ -75,12 +75,14 @@ function GroupTable({ group, rows, count, asc, onSort }) {
                 <td className="num">{show(r.tp2_3r)}</td>
                 <td className="num">{show(r.distance_to_pivot_pct)}</td>
                 <td>
+                  {r.bar_on_date === false && <span className="chip warn">當日無K線</span>}
                   {FLAGS.some(([k]) => r[k] === true)
                     ? FLAGS.filter(([k]) => r[k] === true).map(([k, label]) => (
                         <span className="chip" key={k}>{label}</span>
                       ))
-                    : '—'}
+                    : r.bar_on_date === false ? null : '—'}
                 </td>
+                <td className="num">{show(r.vol_dryup)}</td>
                 <td>{r.risk_over_max === true ? <span className="over">超過</span> : '—'}</td>
               </tr>
             ))}
@@ -114,6 +116,7 @@ function Watchlist() {
           <p className="muted">報告日期:{show(d.report_date)}　來源:{show(d.source)}</p>
           {d.reference_note && <div className="notice strong">{d.reference_note}</div>}
           <p className="notice-line">2R / 3R 目標與 8% 風險上限只是算術參考,沒有實證依據。</p>
+          <p className="muted">比例欄為小數,例如 0.0957 即約 9.6%。</p>
           {ordered.length === 0 && <p className="muted">此報告沒有觀察中的候選。</p>}
           {ordered.map((g) => (
             <GroupTable

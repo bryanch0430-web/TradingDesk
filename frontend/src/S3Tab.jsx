@@ -1,6 +1,4 @@
-﻿import { useState } from 'react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { useState } from 'react'
 import useFetch, { formatTaipei } from './useFetch.js'
 
 function Section({ title, state, children, extra }) {
@@ -18,6 +16,14 @@ function Section({ title, state, children, extra }) {
       {state.data && children}
     </section>
   )
+}
+
+const show = (v) => (v === null || v === undefined || v === '' ? '—' : String(v))
+
+function boolText(v) {
+  if (v === true) return '是'
+  if (v === false) return '否'
+  return '—'
 }
 
 const TYPE_LABEL = { CPI: 'CPI', EMPSIT: '就業報告' }
@@ -66,6 +72,13 @@ function Calendar() {
   )
 }
 
+const CL_STATUS = {
+  DONE: ['完成', 'cl-done'],
+  WAITING: ['等待中', 'cl-waiting'],
+  BLOCKED: ['受阻', 'cl-blocked'],
+  LOCKED: ['未解鎖', 'cl-locked'],
+}
+
 function Checklist() {
   const state = useFetch('/api/s3/checklist')
   const d = state.data
@@ -73,9 +86,26 @@ function Checklist() {
     <Section title="檢查清單(階段一進度)" state={state}>
       {d && (
         <>
-          <p className="muted">來源:{d.source} ・ 修改時間:{formatTaipei(d.modified_utc)}(台北)</p>
-          <div className="markdown">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{d.markdown}</ReactMarkdown>
+          <p className="muted">來源:{show(d.source)} ・ 更新:{show(d.updated)}</p>
+          <div className="scroll">
+            <table>
+              <thead><tr><th>編號</th><th>項目</th><th>狀態</th><th>日期</th><th>依據</th><th>備註</th></tr></thead>
+              <tbody>
+                {(d.items ?? []).map((it, k) => {
+                  const st = CL_STATUS[it.status]
+                  return (
+                    <tr key={`${it.id}-${k}`}>
+                      <td className="nowrap">{show(it.id)}</td>
+                      <td>{show(it.title)}</td>
+                      <td>{st ? <span className={`chip ${st[1]}`}>{st[0]}</span> : show(it.status)}</td>
+                      <td className="nowrap">{show(it.date)}</td>
+                      <td>{it.evidence ? <code>{it.evidence}</code> : '—'}</td>
+                      <td>{show(it.note)}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
           </div>
         </>
       )}
@@ -105,7 +135,7 @@ function Audit() {
                 <td>{i.script}</td>
                 <td>{i.purpose}</td>
                 <td className={`status ${statusClass(i.status)}`}>{i.status}</td>
-                <td>{i.post_event_returns_touched ? '是' : '否'}</td>
+                <td>{boolText(i.post_event_returns_touched)}</td>
               </tr>
             ))}
           </tbody>
@@ -116,12 +146,6 @@ function Audit() {
 }
 
 const PHASE_LABEL = { open: '開市', close: '收市', close_early: '提早收市', reconcile: '對帳' }
-
-function boolText(v) {
-  if (v === true) return '是'
-  if (v === false) return '否'
-  return '—'
-}
 
 function Badge({ label, on }) {
   return <span className={`badge ${on ? 'on' : 'off'}`}>{label}:{on ? '監聽中' : '未監聽'}</span>
@@ -141,7 +165,7 @@ function Paper() {
           </p>
           <div className="scroll">
             <table>
-              <thead><tr><th>時間(台北)</th><th>階段</th><th>模式</th><th>執行狀態</th><th>訂單標籤</th><th>訂單狀態</th><th>已接受</th><th>中止原因</th></tr></thead>
+              <thead><tr><th>時間(台北)</th><th>階段</th><th>模式</th><th>執行狀態</th><th>訂單</th><th>中止原因</th></tr></thead>
               <tbody>
                 {d.tests.map((t, k) => (
                   <tr key={k}>
@@ -149,9 +173,7 @@ function Paper() {
                     <td>{PHASE_LABEL[t.phase] ?? t.phase}</td>
                     <td>{t.mode}</td>
                     <td className={`status ${statusClass(t.run_status)}`}>{t.run_status}</td>
-                    <td>{t.order_label ?? '—'}</td>
-                    <td>{t.order_status ?? '—'}</td>
-                    <td>{boolText(t.accepted)}</td>
+                    <td>{(t.orders ?? []).length === 0 ? '—' : t.orders.map((o, j) => (<div key={j}>{show(o.label)} · {show(o.status)} · 已接受 {boolText(o.accepted)}</div>))}</td>
                     <td>{t.aborted ?? '—'}</td>
                   </tr>
                 ))}

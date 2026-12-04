@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 // Fetch JSON from `url`; exposes loading/error state and a reload function.
 export default function useFetch(url) {
@@ -36,6 +36,7 @@ const fmt = new Intl.DateTimeFormat('en-CA', {
 // UTC ISO string -> "YYYY-MM-DD HH:mm" in Asia/Taipei.
 export function formatTaipei(iso) {
   if (!iso) return '—'
+  if (typeof iso === 'string' && !/(Z|[+-]\d{2}:?\d{2})$/i.test(iso.trim())) return `${iso} (無時區)`
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return String(iso)
   const p = Object.fromEntries(fmt.formatToParts(d).map((x) => [x.type, x.value]))
