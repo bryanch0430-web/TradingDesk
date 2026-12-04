@@ -101,10 +101,28 @@ def forbid_columns(columns: Iterable[str], forbidden: Iterable[str]) -> None:
 
 # API output gate (added 2026-12-03 for the read-only S3 status API). Every /api/s3/* response
 # passes through check_api_payload: process status only, never prices, returns or P&L.
+# This is the second line of defence; the first is the per-endpoint response models in
+# s3api/app.py (allowlist of keys and value types, extra fields forbidden). Extended 2026-12-04
+# (review M1): substring rules so that e.g. qqq_close, prev_close, gap, fill_px, avg_fill, vwap
+# are refused, not only the bare words.
 API_FORBIDDEN_KEYS = frozenset({"high", "low", "close", "adj close", "adj_close", "open", "results"})
 API_FORBIDDEN_PREFIXES = ("ret_", "oc_", "cc_", "diff_")
-API_FORBIDDEN_SUBSTRINGS = ("price", "pnl", "p&l", "profit", "return")
-# Audit flags whose names contain a forbidden word but which are booleans, not values.
+API_FORBIDDEN_SUBSTRINGS = (
+    "price",
+    "pnl",
+    "p&l",
+    "profit",
+    "return",
+    "close",
+    "high",
+    "low",
+    "open",
+    "gap",
+    "fill",
+    "vwap",
+)
+# Audit flags whose names contain a forbidden word but which are flags, not values: the value
+# must be a real bool, or None (unknown / absent). Numbers and strings are refused.
 API_BOOL_FLAG_KEYS = frozenset({"post_event_returns_touched"})
 
 
@@ -117,8 +135,8 @@ def check_api_payload(payload):
             for k, v in obj.items():
                 key = str(k).strip().lower()
                 if key in API_BOOL_FLAG_KEYS:
-                    if not isinstance(v, bool):
-                        raise R2Violation(f"flag {path}/{k} must be a boolean")
+                    if v is not None and not isinstance(v, bool):
+                        raise R2Violation(f"flag {path}/{k} must be a boolean or null")
                     continue
                 if (
                     key in API_FORBIDDEN_KEYS
