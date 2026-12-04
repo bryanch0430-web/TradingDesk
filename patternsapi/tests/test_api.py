@@ -18,7 +18,8 @@ from patternsapi.app import (
     check_payload,
 )
 
-client = TestClient(app)
+BASE = "http://127.0.0.1"
+client = TestClient(app, base_url=BASE)
 
 REQUIRED_EXCLUDED = {"QQQ", "QQQM", "TQQQ", "SQQQ", "QLD", "QID", "PSQ"}
 SPEC_GROUPS = ["NEAR_PIVOT", "BREAKOUT", "SIGNAL", "TRACKING", "FORMING", "TIGHT_RANGE"]
@@ -153,7 +154,7 @@ def test_gate_violation_returns_500_without_echo():
         return check_payload({"symbol": "TQQQ"})
 
     try:
-        r = TestClient(app, raise_server_exceptions=False).get("/api/patterns/_leak_test")
+        r = TestClient(app, base_url=BASE, raise_server_exceptions=False).get("/api/patterns/_leak_test")
         assert r.status_code == 500
         assert "TQQQ" not in r.text
     finally:
@@ -180,7 +181,7 @@ def test_unknown_column_refused(monkeypatch, tmp_path):
     header = ",".join((*COLUMNS, "exit_price"))
     (tmp_path / "watchlist_2030-01-02.csv").write_text(f"{header}\n", encoding="utf-8")
     monkeypatch.setattr(mod, "_reports_dir", lambda: tmp_path)
-    r = TestClient(app, raise_server_exceptions=False).get("/api/patterns/watchlist")
+    r = TestClient(app, base_url=BASE, raise_server_exceptions=False).get("/api/patterns/watchlist")
     assert r.status_code == 500
     assert "exit_price" not in r.text
 
