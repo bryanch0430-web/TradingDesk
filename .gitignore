@@ -10,3 +10,4 @@ data/
 s3api/.venv/
 node_modules/
 frontend/dist/
+patternsapi/.venv/

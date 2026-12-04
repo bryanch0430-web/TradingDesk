@@ -28,3 +28,15 @@ th { background: #f0f3f6; position: sticky; top: 0; }
 .markdown table { margin: 8px 0; }
 .markdown code { background: #f0f3f6; padding: 1px 4px; border-radius: 3px; }
 .markdown pre { background: #f0f3f6; padding: 8px; overflow: auto; }
+.app { max-width: 1400px; }
+h3 { font-size: 15px; margin: 16px 0 6px; }
+.notice.strong { font-size: 15px; font-weight: 600; margin: 8px 0; }
+.notice-line { color: #92400e; font-size: 14px; margin: 6px 0 12px; }
+.scroll.wide { max-height: 360px; }
+table.wl { font-size: 13px; }
+table.wl th, table.wl td { padding: 5px 8px; }
+table.wl th small { font-weight: 400; color: #6b7785; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+th.sortable { cursor: pointer; user-select: none; }
+.chip { display: inline-block; padding: 1px 7px; margin: 0 4px 2px 0; border-radius: 10px; font-size: 12px; background: #e0e7ff; color: #3730a3; white-space: nowrap; }
+.over { color: #b91c1c; font-weight: 600; }

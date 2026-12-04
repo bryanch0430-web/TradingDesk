@@ -47,10 +47,16 @@
   - 每個回應經 `s3.guard.check_api_payload`。
   - Paper 狀態只查埠是否監聽,不連 IBKR。
   - 測試:`s3api\.venv\Scripts\python.exe -m pytest s3api\tests`。
-- **前端:**`frontend/`(React + Vite,dev 在 127.0.0.1:5173,proxy `/api/s3` → 8001)。
+- **patterns 唯讀 API:**`patternsapi/`(在 `patterns/` 之外,不會令 `patterns run` 因未 commit 改動而拒絕執行)。
+  - 用自己的虛擬環境 `patternsapi/.venv` 與 `patternsapi/requirements.lock`。
+  - 只綁定 127.0.0.1:8002。
+  - 端點:`/api/patterns/watchlist`(讀現有 `watchlist_<date>.csv`,不做新計算)、`/api/patterns/status`(run 紀錄、上線日、事件日誌行數)。
+  - 重用 `patterns_core` 的 `COLUMNS`、`REFERENCE_NOTE`、`RESULT_FIELDS` 與排除清單;輸出閘門擋結果欄位與排除代號;不匯入 `s3`。
+  - 測試:`patternsapi\.venv\Scripts\python.exe -m pytest patternsapi\tests -o addopts=""`。
+- **前端:**`frontend/`(React + Vite,dev 在 127.0.0.1:5173,proxy `/api/s3` → 8001、`/api/patterns` → 8002)。
   - S3 分頁:公佈日曆、階段一檢查清單、審計紀錄、Paper 測試狀態。
-  - patterns 分頁:只放佔位,尚無 patterns API。
-- 啟動設定在 `.claude/launch.json`(`s3api`、`frontend`)。
+  - patterns 分頁:觀察清單(按組別,2R / 3R 與 8% 標示為算術參考),以及執行狀態。
+- 一鍵啟動:`powershell -ExecutionPolicy Bypass -File start_app.ps1`(開三個服務並打開瀏覽器);預覽設定在 `.claude/launch.json`。
 
 ### Git
 - 分支 `main`;第一次 commit 是 `ddcd1eb`(2026-11-25,61 個檔案)。沒有 remote,未推送。

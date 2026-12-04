@@ -1,5 +1,6 @@
 ﻿import { useState } from 'react'
 import S3Tab from './S3Tab.jsx'
+import PatternsTab from './PatternsTab.jsx'
 
 export default function App() {
   const [tab, setTab] = useState('s3')
@@ -16,7 +17,7 @@ export default function App() {
         {tab === 's3' ? (
           <S3Tab />
         ) : (
-          <section className="card"><p>patterns 分頁未實作(尚未有 patterns API)</p></section>
+          <PatternsTab />
         )}
       </main>
     </div>
