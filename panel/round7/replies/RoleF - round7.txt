@@ -1,0 +1,27 @@
+Role: F
+Channel / model: antigravity-cli MCP (consult_agy; folder holding only the package file, sandbox on) / agy default (model name not reported by the tool; Gemini family by user decision, not xAI)
+Time (UTC): 2026-12-05T16:58:20Z
+Chars: sent 10381 / received 2985
+
+### 問題 1｜Massive 的歷史日線會不會被改
+
+| 項目 | 查到的事實(附原句) | 來源網址 | 把握程度(高 / 中 / 低) |
+|---|---|---|---|
+| 2026-12-07 前歷史日線（日期與時間戳 `t`） | 不回溯修改。原句：「Bars and files before Dec 7 keep their current dates and timestamps. Flat file schemas don't change.」（查證日期：2026-12-06） | https://massive.com/blog/us-equities-move-to-23-5-trading | 高 |
+| 2026-12-07 前歷史日線（OHLC 與成交量） | 會否回溯修改數值：查不到明文原句。公告僅說明新制下日線定義：「Open, high, low, close: regular session, 9:30 AM to 4 PM ET. The official close is still the 4 PM close.」、「Daily volume: v includes trades from all 23 hours, so it goes up.」，未明言會否重算 2026-12-07 前舊檔數值。（查證日期：2026-12-06） | https://massive.com/blog/us-equities-move-to-23-5-trading | 中 |
+
+### 問題 2｜IBKR 的競價單
+
+| 項目 | 查到的事實(附原句) | 來源網址 | 把握程度(高 / 中 / 低) |
+|---|---|---|---|
+| (a) Nasdaq MOC 最後提交新單時間 | IBKR 官方 MOC 頁引 Nasdaq 規則：「All MOC orders must be received at Island by 15:55:00 EST, but may not be canceled or modified after 15:50 EST.」；IBKR Campus 亦載：「Please note that the Nasdaq stops accepting MOC orders at 3:55 pm ET and NYSE stops accepting MOC orders at 3:50 pm ET.」。IBKR 本身於 15:50–15:55 ET 會否提前拒收新單：查不到明文。（查證日期：2026-12-06） | https://www.interactivebrokers.com/en/trading/orders/moc.php ；https://www.interactivebrokers.com/campus/trading-lesson/ibkr-desktop-market-on-close-order/ | 高 |
+| (b) Paper 帳戶限制（Auction 與止蝕模擬） | 官方頁原句：「No support for some order types including: VWAP, Auction, RFQ, and Pegged to Market. Fills are simulated from the top of the book, no deep book access.」；「Stops and other complex order types are always simulated in paper trading; this may result in slightly different behavior from a production account.」（查證日期：2026-12-06） | https://www.interactivebrokers.com/campus/ibkr-glossary/paper-trading-account/ | 高 |
+| (b) Paper 對 MOO／MOC／LOO／LOC 逐項說明 | 查不到官方頁面逐項說明 paper 帳戶是否支援 MOO、MOC、LOO、LOC 及如何模擬競價撮合（上頁僅列「Auction」不支援與頂檔模擬）。（查證日期：2026-12-06） | 查不到具體頁面 | 高 |
+
+### 問題 3｜補具體網址
+
+| 項目 | 查到的事實(附原句) | 來源網址 | 把握程度(高 / 中 / 低) |
+|---|---|---|---|
+| (a) SEC 賣出費（2026-04-04 起） | 確認為每百萬美元 USD 20.60（即 0.0000206×成交額）。原句：「starting on April 4, 2026, the fee rates applicable to most securities transactions will be set at $20.60 per million dollars.」（查證日期：2026-12-06） | https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2 | 高 |
+| (b) FINRA TAF（2026 Q4 免收及 2027 恢復） | 確認 2026-10-01 至 12-31 暫停為 $0.00，2027-01-01 恢復 $0.000195／股、上限 $9.79。原句：「temporarily pause assessment of the Trading Activity Fee (“TAF”) for three months, for transactions from October 1, 2026 through December 31, 2026」、「with TAF assessment resuming on January 1, 2027」；規則文本標示 `$[0.000195]0.00 per share`、上限 `$[9.79]0.00 per trade`。（查證日期：2026-12-06） | https://www.finra.org/rules-guidance/rule-filings/sr-finra-2026-021 | 高 |
+| (c) NYSE Arca 23/5 夜盤公告 | 確認自 2026-12-06（日）起實施 23/5。原句：「Beginning Sunday, December 6, 2026, NYSE Arca will operate nearly continuously, offering trading 23 hours a day from 9:00 PM through 8:00 PM, five days a week.」（查證日期：2026-12-06） | https://www.nyse.com/trade/extended-hours | 高 |
