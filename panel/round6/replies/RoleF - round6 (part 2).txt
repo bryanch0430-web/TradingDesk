@@ -1,0 +1,17 @@
+Role: F (part 2)
+Channel / model: antigravity-cli MCP (consult_agy; empty scratch folder, sandbox on) / agy default (model name not reported by the tool; Gemini family by user decision, not xAI)
+Time (UTC): 2026-12-05T09:39:44Z
+Chars: sent 7577 / received 2002
+
+查證日期：2026-12-05
+
+| 項目 | 查到嘅事實 | 來源網址 | 把握程度 |
+|---|---|---|---|
+| (a) N5-1：Nasdaq 及 NYSE Arca 2026-12-06 21:00 ET 起開夜盤 21:00–04:00 | **確認。** SEC 34-105199（SR-NASDAQ-2025-109）及 NYSE Arca Rule 7.34-E(T) 均定 2026-12-06（日）21:00 ET 起開 21:00–04:00 ET 夜盤。 | https://www.nasdaq.com/23-5-trading ; https://www.sec.gov/files/rules/sro/nasdaq/2026/34-105199.pdf ; https://www.nyse.com | 高 |
+| (a) N5-2：正常時段 09:30–16:00 及開/收市競價不變 | **確認。** 兩所核心時段及開、收市競價維持不變。 | https://www.nasdaq.com/23-5-trading ; https://www.nyse.com | 高 |
+| (a) N5-3：夜盤成交計入下一個交易日 | **確認。** 21:00–24:00 ET 歸次日交易日、00:00–04:00 ET 歸當日，全段夜盤屬接續交易日。 | https://www.sec.gov/files/rules/sro/nasdaq/2026/34-105199.pdf ; https://www.nyse.com | 高 |
+| (a) N5-4：Massive 2026-12-07 起日線 OHLC 只計正常時段、量計 23 小時 | **確認。** OHLC 及 VWAP（`vw`）只計 09:30–16:00 ET；日成交量（`v`）計全部 23 小時。 | https://massive.com/blog/us-equities-move-to-23-5-trading | 高 |
+| (a) N5-5：Massive 之前資料唔改 | **查唔到。** 搜尋 Massive 摘要未能直接確認此句，資料不足。 | https://massive.com/blog/us-equities-move-to-23-5-trading | 低 |
+| (a) N5 遺漏 | ①週一至四 20:00–21:00 ET 設 1 小時維護停市；②SIP 同步 23/5，夜盤附 Form T 碼且不更新官方收市價；③合資格標的及券商分階段推行；④Massive 日線時間戳（`t`）改對齊交易日。 | https://www.sec.gov/files/rules/sro/nasdaq/2026/34-105199.pdf ; https://massive.com/blog/us-equities-move-to-23-5-trading | 高 |
+| (b) Nasdaq 開/收市競價、NOOP、NOCP 定義與時間 | **無改變。** 開市競價仍於 09:30 ET 定 NOOP（無競價取 09:30 或後首筆合資格成交）；收市競價仍於 16:00 ET 定 NOCP（無競價取 16:00 前最後常規合資格成交）；夜盤不設競價。 | https://www.nasdaq.com/23-5-trading ; https://www.sec.gov/files/rules/sro/nasdaq/2026/34-105199.pdf ; https://www.nasdaqtrader.com | 高 |
+| (c) IBKR 歷史逐筆（TRADES）與日線對夜盤處理 | **既有 API 規則：** 現有美股夜盤經 `OVERNIGHT`/`IBEOS`（20:00–03:50 ET）；`reqHistoricalTicks` 設 `useRth=1` 限 RTH、`0` 包盤外/夜盤（單次不可跨時段、上限 1,000 筆）；`reqHistoricalData` 日線 1 日以上週期盤外設定受限。**23/5 變更：查唔到**（未見 IBKR 就 2026-12-06 發布逐筆或日線變更公告，資料不足）。 | https://interactivebrokers.github.io/tws-api/historical_ticks.html ; https://interactivebrokers.github.io/tws-api/historical_bars.html ; https://www.interactivebrokers.com | 中（既有規則高；23/5 變更查唔到） |

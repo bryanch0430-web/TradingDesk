@@ -1,0 +1,592 @@
+A｜第 5 輪修訂(收尾第一步)
+日期:2026-11-14
+引用規則:「」入面係其他 agent 原文逐字照錄;其餘係我寫。
+
+收件:修訂單、B 第 4 輪、D 第 4 輪、F 第 4 輪主體、F 第 4 輪補做 (h)–(j)、C 第 4 輪,全部收齊。
+今輪紀律:冇下載價格數據、冇數事件、冇睇任何事件後回報。冇新增策略。今輪冇做新外部查證,事實全部引自 B、C、D、F 第 4 輪。
+
+====================================================================
+0. 先講結論(5 點)
+====================================================================
+
+1. 第 3 輪嘅確認回報(paper 成交)行唔通:IBKR paper 唔支援競價單,用家 USD 1,000 帳戶唔可以沽空,碎股又唔支援競價單同 API。
+   我建議改為「意向治療(ITT)影子回報」:每個 09:25 可判、已觸發嘅公佈日,一律用官方開市競價價入場、官方收市競價價出場,
+   止蝕按規則同分鐘數據判定,佣金按「1 股 + 用家實際收費方案」計。
+   paper 只做程式流程演練。呢個改動要 B 裁決(第 5 節第 1 項)。
+2. 單位改為 1 股,唔再用權益公式計股數。原因係競價單只可以落整股,而用家帳戶最多只可以買 1 股。
+   按 1 股計,佣金佔成本大頭:Tiered 來回約 10 bps(未計交易所費),Fixed 約 28.6 bps(QQQ 示例價 USD 700)。
+   按我嘅毛先驗 19 bps,R(2) 預期約 −1 bps(Tiered)或者 −38 bps(Fixed)。
+   開發段停止關卡要等用家確認收費方案先可以跑;如果係 Fixed,按先驗預期停止關卡大概率會觸發。呢個係預期,唔係結果。
+3. 效應用語更正:36 個月(27–33 宗)要過關,觀察到嘅毛均值大約要 70–75 bps(Tiered)或者 107–112 bps(Fixed),
+   即係毛先驗嘅 3.7–4.0 倍或者 5.6–5.9 倍。呢啲係觀察均值嘅臨界近似,唔係真效應,亦唔係 power。
+4. exit_rule 已重寫:狀態不明時唔送任何新單;平倉數量由成交回報累計;收市單被拒先送市價單。
+   全部相對收市時間計,IBKR 收市單截單時間做參數(待用家確認)。
+   半日市、休市、改期、取消、非 08:30 公佈,全部有規則。
+5. 用家 USD 1,000 帳戶執行唔到本規格(第 3 節問題 2.5 列出具體條件)。真錢部署仍然未通過(B 第 4 輪)。
+
+====================================================================
+1. 改動紀錄表
+====================================================================
+
+全部改動喺冇睇任何價格或回報數據之下做。
+
+| # | 欄位 | 第 3 輪 | 第 5 輪 | 改動理由 | 依據(邊個 agent、邊一輪、邊一點) | 改之前有冇睇過價格或回報數據 |
+|---|------|---------|---------|----------|------------------------------------|------------------------------|
+| 1 | primary_estimand | paper-execution-model 嘅 R(2) 事件加權均值 | ITT 影子 R(2):官方開市 / 收市競價價 + 規則止蝕 + 1 股佣金 | paper 唔支援競價單;用家帳戶執行唔到 | F 第 4 輪 (f)、(h)–(j);D 第 4 輪第 0 節第 1、4、6 點;B 第 4 輪第 2 節 | 冇 |
+| 2 | 統計單位同計數 | 「已成交事件」 | 單位 = 09:25 可判、已觸發、去重後嘅公佈日;分開列合資格公佈日數、可判日數、觸發數 N、paper 成交數、覆蓋缺口 | B 要求分開 | B 第 4 輪第 5 節第 1 項 | 冇 |
+| 3 | independent_cluster_count | 有呢個欄位 | 改名 months_with_events(有事件月份數) | 唔係獨立 cluster | B 第 4 輪第 5 節第 1 項 | 冇 |
+| 4 | 股數 | floor(N ÷ P_0925),N = min(0.5% E ÷ σ_oc, 1.5% E ÷ stress) | 固定 1 股(影子單位同 paper 演練) | 競價單只可整股;用家帳戶公式計出 0 股 | F 第 4 輪 (i2)、(i4);D 第 4 輪補充頁 | 冇 |
+| 5 | 影子成本 | 入場 7 bps + MOC 2 bps + 止蝕滑價 + 佣金 | 影子:入場 0、MOC 0(價格本身就係官方競價價)+ 止蝕滑價 + 1 股佣金(用家方案) | 避免重複扣「Open 唔等於競價價」嘅緩衝 | D 第 4 輪數值清單「入場 7 bps」行;B 第 4 輪第 3 節「唯一成本口徑」 | 冇 |
+| 6 | 開發段 H0 成本 | 同上 7 / 2 bps | 保留 7 / 2 bps(H0 用日線 Open / Close 代理);佣金用凍結日 1 股佣金 ÷ P_ref 得出嘅固定 bps | 歷史價位低,唔可以直接用 1 股美元佣金 | B 第 4 輪第 5 節第 2、5 項 | 冇 |
+| 7 | 佣金方案 | 未確認用 Fixed | 確認之前唔准跑 H0;確認之前唔可以啟動確認期 | 收費方案直接決定 H0 結果,唔可以由 agent 揀 | B 第 4 輪第 5 節第 2 項「鎖…費率」 | 冇 |
+| 8 | paper 角色 | 確認數據來源 | 只做程式流程演練;入場、出場改用代用市價單,明文標示同實盤規格唔同 | paper 拒競價單 | F 第 4 輪 (f);B 第 4 輪第 3 節 O1 | 冇 |
+| 9 | 檢定算法 | 指向舊版 HAC | 原文貼入 B 第 4 輪第 2 節完整算法;RNG 寫死 | B 指出漏咗比率殘差等 | B 第 4 輪第 2 節、第 5 節第 3 項 | 冇 |
+| 10 | 外層校準 | 冇 | 新增外層模擬校準規格(情景、真均值 0、指標、合格線) | 驗證固定算法 | B 第 4 輪第 2 節有效性條件;D 第 4 輪情景乙第 3 行 | 冇 |
+| 11 | INVALID 第 3 條 | signal_unavailable + missed_fill ≥ 3 日 | 只計程式側:signal_unavailable + settlement_unknown ≥ 3 個不同公佈日;券商或 paper 側唔成交只報告 | 影子回報唔依賴成交 | D 第 4 輪情景甲第 2 行;B 第 4 輪第 3 節 | 冇(要 B 裁決) |
+| 12 | 人手「今日停止」 | 09:25 前可按 | 只准 08:25 ET 前按,而且只限預列技術原因;影子回報照計 | 避免睇完跳空先停 | D 第 4 輪第 0 節第 4 點、情景乙第 2 行;B 第 4 輪第 2 節 | 冇 |
+| 13 | exit_rule | 狀態不明即送市價 | 狀態不明唔送任何新單;收市單被拒(狀態確定)先送市價 | B 唔通過舊寫法 | B 第 4 輪 2a;D 第 4 輪 3(b) 第 3、5 點 | 冇 |
+| 14 | 收市程序時間 | 固定 15:49:00 / 15:49:45 | 相對收市計;IBKR 收市單截單偏移做參數(待用家確認,未確認前假設 15 分鐘) | IBKR 截單可能係 15:45 | D 第 4 輪 3(b) 第 1 點;F 第 4 輪 (d) | 冇 |
+| 15 | 半日市 | 冇寫 | 半日市公佈日 = 唔合資格(EARLY_CLOSE_EXCLUDED),開發段同確認期一致 | B 要 A 鎖一種 | B 第 4 輪第 3 節「早收市」;D 第 4 輪第 0 節第 3 點 | 冇 |
+| 16 | 休市、改期、取消、非 08:30 | 冇寫 | 寫入 event_eligibility_rule | BLS 會改期同取消 | F 第 4 輪第 3(c) 節;C 第 4 輪核對表第 2 項 | 冇 |
+| 17 | 開發段日曆 | ALFRED 做主、BLS 核對 | BLS 舊稿存檔(1994 年起)做主,ALFRED 做輔;唔一致就剔除並報告 | ALFRED 唔保證係發佈日 | F 第 3 輪 (a);C 第 4 輪核對表第 1、2 項 | 冇 |
+| 18 | 前瞻日曆 | 09:00 載入 | 07:00 ET 雙來源核對;08:35 ET 用 BLS 當日新聞稿頁確認有發佈 | 日曆過期唔會報錯 | D 第 4 輪情景甲第 3 行、執行 B1 | 冇 |
+| 19 | 09:25 報價來源 | IBKR 實時(未指明) | IBKR 合併快照(NBBO + 最後成交,Tape A/B/C),09:24:58 ET 請求;免費 Cboe One / IEX 串流唔用做訊號 | 免費串流非合併 | F 第 4 輪 (b);B 第 4 輪第 5 節第 4 項 | 冇 |
+| 20 | 落止蝕時間 | 09:31 | 收到入場成交回報即刻落(paper 演練) | 斷線就有倉冇止蝕 | D 第 4 輪執行 B4 | 冇 |
+| 21 | 程序保障 | 冇 | 外部看門狗;確認期盈虧盲化;開發段唔出累積回報圖;變更控制;捉唔帶程式 orderRef 嘅單 | 防偷睇、防小修 | D 第 4 輪情景乙第 5 行、補充頁 (c)、執行 A2 | 冇 |
+| 22 | pdt_guard | 已有 3 個 | 已有 2 個就唔做(只影響 paper / 真實執行,唔影響影子) | 預留一個俾異常平倉 | D 第 4 輪情景丙第 5 行 | 冇 |
+| 23 | H0 代理 | 未分撤單前後 | 主代理 = 「撤單前觸及」(當日碰過止蝕位就當止蝕);「撤單後先觸及」只描述;VWAP 偏差披露 | 日線唔知觸及時間 | B 第 4 輪第 3 節、第 5 節第 5 項 | 冇 |
+| 24 | 校準次序 | 冇寫 | C4 → C2 → C5 → 用家確認收費 → 封存成本模型 → 外層校準 → H0 | H0 成本依賴 C2 | B 第 4 輪第 5 節第 5 項 | 冇 |
+| 25 | QQQQ、暖機 | 冇寫 | 寫入 data_continuity_rule、warmup_rule | B 要求 | B 第 4 輪 2b;F 第 4 輪第 2(a) 節 | 冇 |
+| 26 | 除息 | 前收減股息 | 加改組後規則:除息日同金額要喺 t−1 日收市前已公佈先調整,否則唔調整並標記 | QQQ 2025-12 改組,現行規則未查證 | F 第 4 輪第 2(d) 節 | 冇 |
+| 27 | 啟動條件 | 四項,包括 paper「跑完全程冇錯」 | 「冇錯」只量度程式行為;加 2027-06-30 報告截止 | paper 唔做競價 | D 第 4 輪情景甲第 5 行;B 第 4 輪 1c | 冇 |
+| 28 | 截止 | 只有 16:30 一個時間 | 分開收新事件截止同最後結算 | B 要求 | B 第 4 輪 1c、第 5 節第 6 項 | 冇 |
+| 29 | 效應用語 | 「淨效應先驗 3–5 倍」;「D 估約 2–3 倍」 | 改為觀察毛均值臨界,按 1 股成本重算;刪固定誇大倍數 | 舊講法錯 | B 第 4 輪第 2 節規劃數字、第 5 節第 2 項 | 冇 |
+| 30 | short_guard | 唔交易,記 not_executable | 影子:SSR 日按政策唔交易 → 賦零、冇費用,計一宗 | B 嘅「徹底無成交且無費用」口徑 | B 第 4 輪第 2 節 | 冇 |
+| 31 | 壓力 | 1.5% E 上限 | 按實際每股名義回算:每股壓力損失 = P × stress;1.5% E 只係設計值 | B 要求 | B 第 4 輪 2c、第 5 節第 6 項 | 冇 |
+| 32 | S1、S2 診斷 | 建議刪 | 定案刪走 | 用家交 E,E 按 A 建議刪;B 通過,D 同意 | 修訂單「用家最新答覆」 | 冇 |
+| 33 | monthly_data_budget | USD 0 | 上限 USD 20 / 月 | 用家放寬 | 修訂單「用家最新答覆」 | 冇 |
+
+====================================================================
+2. S3 完整 YAML
+====================================================================
+
+```yaml
+strategy_id: S3
+version: "R5-amend (2026-11-14)"
+signoff_status: |
+  研究繼續:有條件通過。
+  確認規格:本修訂待 B 最後核對;第 5 節「要 B 裁決」未定之前,唔可以起鐘。
+  歷史可執行交易驗證:未通過。真錢部署:未通過。
+
+# ================= 主張 =================
+primary_claim: |
+  [已定,待 B 裁決第 5 節第 1 項] 喺凍結後嘅前瞻確認期,
+  S3 政策嘅 ITT 影子雙倍成本淨回報 X = G − 2C 嘅事件加權均值 > 0。
+  測嘅係「08:30 ET 預定數據日跳空延續」,唔係數據意外,唔聲稱機制。
+  主張只限:訊號喺 09:25 可判、按官方競價價同規則止蝕結算、1 股、用家收費方案嘅假設執行。
+  唔代表用家真實帳戶可以執行,亦唔代表 paper 或者真實成交。
+primary_estimand: "[已定] 上述 X 嘅事件加權均值 mu = ΣS_m / N(算法見 primary_test_and_multiplicity_rule)"
+statistical_unit: |
+  [已定] 一個 09:25 訊號可判、已觸發(|g_pre| ≥ σ_g)、同日去重後嘅合資格公佈日。
+  以下各自分欄報告,唔混埋:
+    announcement_days_eligible(合資格公佈日數);
+    signal_determinable_days(可判日數);
+    N(觸發數);
+    paper_entries_filled(paper 成交數,只監察);
+    coverage_gaps = signal_unavailable 加 settlement_unknown。
+months_with_events: "[待本機實測] 有事件嘅曆月數(原 independent_cluster_count,已改名)"
+null_benchmark: "[已定] H0:E[X] ≤ 0。方向一致率、E[R] > 0 只描述"
+return_denominator: "[已定] D_i = 1 股 × P_entry_i(P_entry = 官方開市競價價)"
+target_effect: "[已定,情景] 毛效應 G 均值 19 bps;冇實測,冇直接文獻"
+economic_hurdle: "[已定] X = 0,即平均淨回報 = 平均逐筆全成本"
+sigma_estimate: "[已定,情景] 每筆 X 標準差 120 bps;只用嚟規劃"
+sigma_estimation_source_and_dates: "[待本機實測] H0 跑完後用開發段代理估計,只報告,唔改規則"
+planning_note: |
+  [已定;純算術,用 B 第 4 輪嘅 SE] N = 27 / 33 時,觀察 X 均值臨界約 55.3 / 50.0 bps。
+  按 QQQ 示例價 USD 700:
+    Tiered 1 股來回佣金約 10.0 bps(未計交易所費),所需觀察毛均值約 70–75 bps,即先驗嘅 3.7–4.0 倍;
+    Fixed 約 28.6 bps,所需約 107–112 bps,即 5.6–5.9 倍。
+  先驗下預期 X ≈ −1 bps(Tiered)/ −38 bps(Fixed)。
+  呢啲唔係真效應、唔係 power、唔係 bootstrap 門檻。
+
+# ================= 事件 =================
+event_eligibility_rule: |
+  [已定] 一日係「合資格公佈日」要同時符合:
+  (1) BLS 喺當日 08:30 ET 發佈 CPI 或 Employment Situation;
+  (2) 當日美股正常開市,而且係全日市(16:00 收市);
+  (3) QQQ 暖機足夠(見 warmup_rule)。
+  處理:
+    休市日公佈 → MARKET_CLOSED,唔順延;
+    半日市 → EARLY_CLOSE_EXCLUDED;
+    BLS 改期 → 以實際發佈日為準,原定日唔係事件;
+    BLS 取消 → CANCELED,冇事件(例:2025 年 10 月 CPI 同就業報告冇出版,見 C 第 4 輪);
+    唔係 08:30 發佈 → NON_0830_EXCLUDED。
+  以上全部寫入公佈日流程表。開發段同確認期用同一套規則。
+calendar_source_forward: |
+  [已定]
+  07:00 ET:核對 BLS 時間表頁(cpi.htm、empsit.htm)、BLS 撥款中斷改期頁(2025-lapse-revised-release-dates.htm),
+    同 FRED release dates API(輔助)。唔一致 → 通知用家,寫入決策紀錄。
+  08:35 ET:讀 BLS 當日新聞稿頁,確認發佈日期 = 今日,先當事件日。讀唔到 → 09:20 前重試;仍然讀唔到 → signal_unavailable。
+  交易日曆:exchange_calendars(XNYS / XNAS)判斷休市同半日市,另外同 Nasdaq 官方假期表核對。
+calendar_source_development: |
+  [已定] BLS 舊稿存檔(1994 年起;bls.gov/bls/news-release/cpi.htm、empsit.htm)做主,ALFRED realtime_start 做輔。
+  兩邊唔一致 → 剔除並報告數目。開發段日曆標「BLS 存檔為主、未逐份核對發佈時間」。
+event_formula: |
+  [已定]
+  前收:C_{t-1} = t−1 日官方收市競價價(來源見 official_price_source)。
+  除息:如果 t 係除息日,而且除息日同金額喺 t−1 收市前已公佈 → C_{t-1} 減股息;否則唔調整,標記 DIV_UNKNOWN。
+  前瞻:g_pre = P_0925 / C_{t-1} − 1。
+  開發代理:g_proxy = O_t / C_{t-1} − 1(O_t = 日線 Open)。
+  σ_g:截至 t−1 嘅 250 個開市跳空標準差;σ_oc:截至 t−1 嘅 250 日開市至收市回報標準差。
+  觸發:|g| ≥ σ_g。方向 = sign(g)。
+deduplication_rule: "[已定] 同日 CPI 同 NFP 只計一次"
+cooldown_exact_algorithm: "[已定] 冇冷卻期(第 3 輪已刪,刪前未數、未睇回報)"
+episode_definition: "[已定] 唔用;依賴由日曆月份 block 處理"
+warmup_rule: "[已定] 事件日之前要有 250 個有效交易日先計 σ;唔夠就 WARMUP_INSUFFICIENT,唔係事件。σ 可以跨 Amex 時代數據計(只做波動估計)"
+data_continuity_rule: |
+  [待本機實測] 2004-12-01 至 2011-03-22 代號係 QQQQ(F 第 4 輪:代號改返 QQQ 日期屬二手來源)。
+  要檢查 yfinance、Stooq 嘅 QQQ 序列喺 2004-12-01 同 2011-03-23 前後有冇斷層、重複或者價位跳變。
+  有問題 → 用另一來源補,兩源唔一致嘅日子按 missing_data_rule 處理。
+actual_event_count: "[待本機實測] 凍結後按 C5 只輸出計數(原始、去重、剔除、觸發、分多空),唔輸出回報;標 proxy_event_count"
+event_list: "[待本機實測] 日期、g、方向、決策狀態;封存 SHA-256;唔包回報"
+announcement_day_flow_table: |
+  [已定] 每個公佈日一行,欄位:
+  date;release_type;status(MARKET_CLOSED / EARLY_CLOSE_EXCLUDED / CANCELED / NON_0830_EXCLUDED /
+    WARMUP_INSUFFICIENT / SIGNAL_UNAVAILABLE / NO_TRIGGER / TRIGGERED_LONG / TRIGGERED_SHORT / SSR_POLICY_ZERO);
+  P_0925 來源同時間戳;g;σ_g;影子結算狀態(SETTLED / SETTLEMENT_UNKNOWN);paper 狀態;人手紀錄;anomaly ID。
+
+# ================= 載體 =================
+primary_vehicle: "[已定] QQQ;向上做多、向下沽空;冇其他載體"
+leveraged_products: "[已定] TQQQ、SQQQ 唔交易、唔做診斷"
+unit_size: "[已定] 1 股(影子同 paper 演練一致)。唔用碎股:競價單同 API 唔支援(F 第 4 輪 (i2)、(i4))"
+
+# ================= 訊號 =================
+quote_spec: |
+  [已定;第 1 項待本機實測]
+  來源:IBKR 合併監管快照(NBBO + 最後成交,Consolidated Tapes A/B/C),每次 USD 0.01(F 第 4 輪 (b))。
+    要求 NLV ≥ USD 500。免費 Cboe One / IEX 串流係非合併,唔用做訊號。
+  09:24:58.000 ET 送請求。
+    1. 最後成交:交易所時間戳喺 [09:23:58, 09:25:00] → P_0925 = 最後成交價。
+    2. 否則用 NBBO 中間價。條件:bid > 0、ask ≥ bid、(ask − bid) / mid ≤ 0.10%。
+       有逐邊時間戳 → 兩邊都要喺 60 秒內;冇逐邊時間戳 → 快照回應要喺請求後 3 秒內收到,而且收到時間 ≤ 09:25:03。
+    3. 都唔得 → 09:25:05 前重試一次,條件相同;仍然唔得 → SIGNAL_UNAVAILABLE(覆蓋缺口,唔係「未觸發」,唔係零)。
+  記錄:請求、回應、交易所時間戳、本機時間、NTP 偏差、用咗邊個分支。
+  待本機實測:API 監管快照喺盤前有冇最後成交時間戳同逐邊時間戳;帳戶可唔可以用。
+  如果用唔到 → 改用付費串流組合(預算 ≤ USD 20 / 月,待用家確認);呢個改動要喺起鐘前封存。
+signal_ready_time: "[已定] 09:25:00 ET(台北冬令 22:25、夏令 21:25;排程一律用 America/New_York)"
+manual_stop_rule: |
+  [已定] 「今日停止」只准喺 08:25 ET 前按,而且原因要喺預列技術清單入面(系統故障、網絡、帳戶問題)。
+  影子回報照計(ITT)。08:25 之後唔准停訊號。「緊急平倉」只影響 paper,影子照計。
+
+# ================= 影子結算(確認用) =================
+official_price_source: |
+  [待本機實測,待 B 裁決第 5 節第 2 項]
+  需要:Nasdaq 官方開市競價價(NOOP)同官方收市競價價(NOCP)。
+  候選:
+    (a) IBKR 逐筆成交(帶官方開市 / 收市條件碼);
+    (b) Massive 免費層日線 open / close;
+    (c) Nasdaq 網站歷史官方價;
+    (d) yfinance 日線。
+  合格標準(喺執行校準期測):最少兩個獨立來源喺校準期全部日子相差 ≤ 1 bp,而且其中一個可以識別係競價價。
+  確認期:每宗用兩個來源;相差 > 1 bp 或者缺 → SETTLEMENT_UNKNOWN(覆蓋缺口,唔代入任何價)。
+  冇 Opening Cross 嘅日子(NOOP 由第一筆成交定)→ SETTLEMENT_UNKNOWN;識別唔到就假設有競價,並且披露。
+shadow_settlement_rule: |
+  [已定]
+  P_entry = NOOP_t。
+  止蝕位 K = P_entry × (1 − dir × σ_oc)。
+  止蝕窗口 = 09:30 至 T_cancel_stop(見 exit_rule)。
+  用 Massive 免費層常規時段 1 分鐘棒(收市後提供):窗口內有棒 low ≤ K(做多)或者 high ≥ K(做空)→ 止蝕,參考出場價 = K。
+    冇分鐘棒 → 用日線 High / Low 判斷,標 STOP_DAILY_FALLBACK(只係代理)。
+  冇觸及 → 參考出場價 = NOCP_t。
+  G = dir × (P_exit_ref − P_entry) / P_entry。
+  T_cancel_stop 之後冇止蝕:價格變動照實承擔(收市前 25 分鐘 LULD 帶 10%,計入壓力)。
+  SSR 日向下訊號:按政策唔交易 → G = 0、C = 0、X = 0,計一宗。
+
+# ================= 成本 =================
+cost_components_and_sources: |
+  [已定;佣金方案待用家確認]
+  唯一口徑:G 用參考價計(共同基準),所有執行成本只放喺 C,唔會喺價格度先扣一次。
+  C_i = entry_slip + exit_slip + commission_rt_i / D_i
+    entry_slip = 0(影子入場價就係官方競價價);
+    exit_slip:MOC 出場 = 0;止蝕出場 = stop_slippage(C2 校準:max(5 bps, 非事件日代理均值))。
+  commission_rt_i = 2 × 每單收費(1 股):
+    Fixed USD 1.00 / 單;Tiered USD 0.35 / 單 + 交易所、清算、轉手費 + 賣出監管費(SEC 費 = 0.0000206 × 賣出金額)。
+    (F 第 4 輪 (a),美國 LLC 收費頁。)
+  未確認方案前:唔准跑 H0,唔准起鐘。確認之後封存費率表 hash。
+  X_i = G_i − 2 × C_i;R_i = G_i − C_i。
+reconciliation_identity: |
+  [已定] 每宗必須滿足:X_i = R_i − C_i = G_i − 2C_i。
+  月度:S_m = Σ X_i;Σ_m n_m = N;Σ_m S_m = Σ_i X_i(誤差 ≤ 1e-12)。
+  例(示例數,唔係結果;P_entry = 700,Tiered,每單 0.35):
+    正常 MOC:P_exit = 703.5 → G = +50.0 bps;C = 10.0 bps → R = 40.0;X = 30.0。
+    止蝕:K = 693(σ_oc = 1%),stop_slippage = 5 bps → G = −100.0;C = 15.0 → R = −115.0;X = −130.0。
+    paper 漏單:影子照結算(上兩例其中一種);paper 漏單只記入監察表,唔改 X。
+    paper 異常(重複平倉、隔夜):只記入監察表,影子 X 唔變。
+borrow_availability_and_fees: "[待用家帳戶實測] 影子唔需要;真實執行要 Margin 帳戶同 NLV ≥ USD 2,000 先可以沽空(F 第 4 輪 (h1)–(h3))"
+dev_cost_model_H0: |
+  [已定] H0 用日線代理:entry_slip 7 bps、MOC 2 bps、stop_slippage(C2)。
+  佣金 bps = 凍結日 1 股來回佣金 ÷ P_ref(P_ref = 凍結日 QQQ 官方收市價),全段固定。
+  呢個係近似,要標明。
+
+# ================= paper 演練(唔用於確認) =================
+paper_role: |
+  [已定] 只測程式流程:取報價、送單、收成交回報、落止蝕、取消、送平倉、對帳、紀錄。
+  paper 唔支援競價單(F 第 4 輪 (f)),所以演練用代用單:
+    入場 = 09:30:00 ET 市價單 1 股;出場 = T_moc_deadline 市價單,代替 MOC。
+  明文:代用單同實盤規格唔同;paper 成交價唔入任何統計。
+  paper 權益用預設 USD 1,000,000(1 股單唔受權益影響,唔構成選擇路徑);paper 佣金用預設模擬 Tiered,唔使用。
+stop_placement: "[已定] 收到入場成交回報即刻落 stop-market(觸發價源 = Last),數量 = 已成交股數"
+
+exit_rule: |
+  [已定] 時間參數:
+    T_close = 當日收市(合資格日都係 16:00);
+    T_ib_offset = IBKR 收市單截單偏移(待用家向 IBKR 確認;未確認前假設 15 分鐘);
+    T_moc_deadline = T_close − max(T_ib_offset, 10 分鐘) − 15 秒;
+    T_cancel_stop = T_moc_deadline − 45 秒。
+    偏移 15 分鐘 → 15:44:00 取消、15:44:45 截止;偏移 ≤ 10 分鐘 → 15:49:00 取消、15:49:45 截止。
+  倉位計法:residual = 入場累計成交股數 − 所有平倉單累計成交股數(只用成交回報,按 orderRef 累計)。
+    要同持倉快照一致先可以送平倉單。
+  步驟:
+  1. T_cancel_stop:residual > 0 → 送取消 stop。
+  2. 等 stop 終局狀態:Cancelled(已知已成交量)或者 Filled。
+  3. 狀態確定、residual > 0、時間 ≤ T_moc_deadline → 送收市單(paper 用代用市價單),數量 = residual。
+  4. 收市單被拒(終局狀態確定)→ 即刻送市價單,數量 = residual;記 anomaly。
+  5. 狀態未確定:唔送任何新單;每 2 秒查成交回報同未完成單列表;未取消嘅 stop 本身就係保護。
+     去到 T_close 仍未確定 → 交 16:05 對帳。
+  6. 16:05 ET 對帳:所有單去到終局後,residual ≠ 0 → 盤後限價單平倉(限價 = 最後價 ±1%);
+     19:55 前未成交 → 下一個交易日 MOO(paper 用代用市價單)。
+  禁止:狀態不明時送市價單;同時有兩張平倉單覆蓋同一數量。
+  所有實際 paper 成交、數量、費用歸原事件,只入監察表。
+watchdog: "[已定] 獨立程序每 30 秒檢查主程式心跳、最後寫入時間同 IBKR 連線;異常即刻記錄。保護靠伺服器端 stop 同上述規則,唔靠通知用家"
+
+# ================= 風險 =================
+planned_stop_risk: |
+  [已定] 每股計劃止蝕損失 ≈ P × (σ_oc + stop_slippage)。
+  佔權益 % 按實際名義回算;0.5% E 只係設計值(待用家確認)。
+gap_and_halt_stress_loss: |
+  [待本機實測] stress = max(10%, H_max)。H_max = 開發段非公佈日 max((O − L) / O, (H − O) / O)。
+  每股壓力損失 = P × stress。1.5% E 只係設計值,唔係上限;歷史最大值唔係未來損失上限。
+  H0 唔用 H_max 定倉位(1 股單位);如果有人用佢回算歷史倉位,要標「事後校準代理」。
+max_concurrent_positions: 1
+pdt_guard: "[已定] 只影響 paper / 真實執行:滾動 5 個營業日已有 ≥ 2 個 day trade → 唔入場。影子唔受影響"
+short_guard: "[已定] 09:25 時 QQQ 處於 SSR → 向下訊號按政策唔交易(影子 X = 0,計一宗)"
+
+# ================= 數據 =================
+data_sources_and_versions: |
+  日線:yfinance(鎖版本)、Stooq。分鐘:Massive 免費層 REST(t = 棒開始時間,C 第 4 輪已核實)。
+  官方競價價:見 official_price_source。
+  前瞻:IBKR 監管快照、成交回報。
+  日曆:BLS 頁面、FRED API、exchange_calendars。
+  每份原始檔存 SHA-256 同下載時間。
+missing_data_rule: |
+  [已定] 開發段:缺 Open / Close、成交量 0、兩源日回報差 > 0.5% 而解決唔到 → 剔除並報告。
+  前瞻:SIGNAL_UNAVAILABLE、SETTLEMENT_UNKNOWN 係覆蓋缺口,唔當未觸發、唔當零、唔代入價格。
+  分原因報告,並披露缺失可能唔係隨機。
+corporate_action_rule: "[已定] 拆股調整;除息按 event_formula;改組後除息規則待本機實測(F 第 4 輪第 2(d) 節)"
+data_revision_policy: "[已定] 凍結時封存快照;之後只准統一修正並記錄"
+historical_result_labels: |
+  [已定]
+  H0(2004-12-01 至 2024-11-14):開市 gap 條件事件研究 / 代理訊號模擬。
+    主代理 = 「撤單前觸及」:當日 High / Low 碰過止蝕位就當止蝕,出場價 = K + stop_slippage 成本。
+    另報「撤單後先觸及」:碰過但當收市出場。只描述。
+    兩者都唔一定保守(B 第 4 輪)。
+  H0 冇模擬 T_cancel_stop 之後冇保護嘅時段,亦冇模擬 IBKR 截單:要披露。
+  C2 用穿越分鐘棒 VWAP 做成交代理,VWAP 可能包含觸發前嘅成交,偏向有利;所以只係成本代理,
+    另報用該棒 low / high 嘅版本做描述。
+  H1(Amex 時代)只描述;H2 δ 注入只描述;可執行重建:冇。
+regime_reporting_rule: "[已定] 開發段分三期只描述;確認期每季報告 |g| 分佈,只報告,唔觸發停止"
+
+# ================= 校準同次序 =================
+calibration_sequence: |
+  [已定] 1. C4:H_max(開發段非公佈日)。
+         2. C2:stop_slippage(校準期非公佈日安慰劑)。
+         3. C5:事件計數(唔睇回報)。
+         4. 用家確認收費方案 → 封存成本模型 hash。
+         5. official_price_source 合格測試。
+         6. 外層校準(見下)。
+         7. H0(只可停)。
+  C1(09:25 對開市訊號一致):歷史分鐘有盤前棒就做;冇就只喺 paper 試運行期用快照做。只描述。
+  C3:只描述。所有校準日期退出確認集。
+outer_calibration_spec: |
+  [已定;喺確認前做,唔用確認數據]
+  目的:驗證固定算法(b = 3、H = 3、M = 36)喺邊界真均值 0 下嘅錯判率同覆蓋。
+  情景(每個都設 E[X] = 0):
+    S-a:每月事件數 ~ Poisson(λ),λ = C5 開發段每月觸發率;X ~ IID 常態,σ = 120 bps。
+    S-b:同 S-a,X ~ 標準化 t(3)。
+    S-c:事件數用開發段實際月份序列做 block 重抽(保留零月同聚集);X 用 H0 開發段 X 去均值後嘅經驗分佈。
+        要等 H0 跑完先做,屬開發使用。
+    S-d:同 S-a,但月份總和有 AR(1) 依賴,ρ = 0.3。
+    S-e:同 S-a,成本逐筆變動:C 喺 [5, 30] bps 均勻。
+  每個情景外層 10,000 次,每次跑完整套棄判同判定流程(內層 B = 9,999)。外層 seed = 20261115。
+  報告:正尾錯判率(PASS)、負尾錯判率(BELOW)、可出區間比例、條件覆蓋率(98.333% 區間)、每項嘅 Monte Carlo 95% 區間。
+  合格:每個情景正尾錯判率嘅 Wilson 95% 上界 ≤ 1.5 × α/2 = 0.0125。1.5 倍係容忍度,任意。
+  其他指標只報告。
+  唔合格 → 確認結果只可以係 INFERENCE_UNAVAILABLE,唔換檢定(見第 5 節第 6 項)。
+
+# ================= 檢定 =================
+primary_test_and_multiplicity_rule: |
+  [已定;下面係 B 第 4 輪第 2 節原文,逐字照錄]
+  D_i = abs(filled_entry_shares_i) * entry_fill_VWAP_i
+  R_i = G_i - C_i
+  X_i = R2_i = G_i - 2*C_i = R_i - C_i
+  n_m = count(included_triggered_events_in_month_m)
+  S_m = sum(X_i for included events assigned to signal month m); empty sum = 0
+  N = sum_{m=1..M} n_m
+  mu_hat = sum_{m=1..M} S_m / N
+  u_m = S_m - mu_hat*n_m
+  H = floor(4*(M/100)^(2/9))
+  b = max(1,floor(M^(1/3)+0.5))
+  V = [sum_{m=1..M} u_m^2 + 2*sum_{l=1..H} (1-l/(H+1))*sum_{m=l+1..M} u_m*u_{m-l}] / N^2
+  SE = sqrt(V)
+  K = ceil(M/b); alpha = 0.05/3; B = 9999; seed = 20261114
+  a_j ~ independent discrete Uniform{1,...,M}, j=1,...,K
+  index(j,k) = 1 + ((a_j-1+k) mod M), k=0,...,b-1
+  sample_star = first M pairs (S_index,n_index) concatenated in block order j, then offset order k
+  T_star = (mu_hat_star-mu_hat)/SE_star
+  q(p) = sorted_valid_T_star[ceil(p*B_valid)] using one-based indexing
+  q_low = q(alpha/2); q_high = q(1-alpha/2)
+  L = mu_hat-q_high*SE; U = mu_hat-q_low*SE
+  decision = PASS_ECONOMIC_CLAIM if L>0 else BELOW_ECONOMIC_HURDLE if U<0 else INCONCLUSIVE
+  每次重抽整對月份總和及筆數，保留零事件月；每次重新計 N*、mu_hat*、u*、V*、SE*。環狀只用於抽 block；HAC 喺串接後序列作普通非環狀滯後乘積。原樣本 N=0、V 非有限或 V<=0 均棄判。重抽有同類問題列退化，固定嘗試 9,999 次，不補抽；最多 99 次退化時僅用有效抽樣算分位數，100 次起棄判。固定 RNG 演算法、版本及抽樣順序。L=0 或 U=0 歸 INCONCLUSIVE。家族大小 1，雙尾區間名義覆蓋 98.333…%，只有正尾成功。
+  [A 補充,已定]
+  影子口徑下 D_i = 1 × P_entry_i(對應 B 式嘅 filled_entry_shares = 1、entry_fill_VWAP = NOOP)。
+  RNG:numpy.random.Generator(PCG64(seed)),numpy 版本鎖定並記錄。
+    抽樣順序:對每個 b = 1..B,依次抽 a_1..a_K(integers(1, M+1))。
+  M = 36 → H = 3、b = 3、K = 12。
+  只可以喺外層校準合格之後作推斷。退化同無法推斷照上面列明;禁止換檢定救結果。
+inference_unavailable_conditions: "[已定] 外層校準唔合格;原樣本 N = 0、V 非有限或 ≤ 0;觸發數 N < 10;退化重抽 ≥ 100 次"
+
+# ================= 日期同截止 =================
+development_dates: "[已定] 2004-12-01 至 2024-11-14;1999-03-10 至 2004-11-30 只描述"
+execution_calibration_dates: "[已定] 歷史分鐘 2024-11-15 至 2026-11-13;paper 試運行 2026-11-16 至 confirmation_start 前一日"
+untouched_confirmation_dates: |
+  [已定規則] 啟動證據(四項全部封存 hash):
+    (1) B 最後核對文件;
+    (2) 校準報告(C2、C4、C5、official_price_source 測試、外層校準);
+    (3) paper 試運行連續 20 個交易日冇未解決 anomaly;
+    (4) 最少一個 CPI 日同一個 NFP 日,程式全部步驟準時、紀錄齊全、影子結算成功。
+        「冇錯」只量度程式行為,唔以 paper 成交為條件。
+  四項齊後下一個曆月首個交易日 = confirmation_start;第 36 個完整曆月最後交易日 = confirmation_end。
+  起訖日、規格版本 hash、有效性門檻、異常優先次序,喺開始前封存。
+  2027-06-30 仍未起鐘 → 寫報告交用家決定;唔放寬條件。
+  安全早停 → INCOMPLETE_OR_INSUFFICIENT,唔延長。
+confirmation_cutoff_timestamp: |
+  [已定] 收新事件截止:confirmation_end 當日 09:25 ET(之後唔收事件)。
+  最後結算:最後一宗事件嘅官方價同分鐘數據攞齊,最遲 confirmation_end 後 10 個交易日;結算後封存,先計結果。
+  paper 監察:最後一筆平倉同費用核對另附不可覆寫紀錄。
+purge_rule: "[已定] 即日策略冇跨段持倉;試運行同確認期交界唔可以有未結倉;滾動 σ 用過去數據屬容許"
+data_access_log: "[已定] 同第 3 輪;另加:每次有人睇影子結果都要記錄(見 blinding_rule)"
+
+# ================= 有效性 =================
+missing_data_and_execution_validity_gates: |
+  [已定;第 3 條待 B 裁決第 5 節第 3 項] INVALID 如果:
+  (1) 確認期內規格或參數改過(變更控制以外);
+  (2) 合資格公佈日喺當日 16:30 ET 前冇決策紀錄;
+  (3) SIGNAL_UNAVAILABLE 同 SETTLEMENT_UNKNOWN 聯集 ≥ 3 個不同公佈日(運作品質線,任意);
+  (4) 改動影子輸入或紀錄。
+  paper 或券商側唔成交、拒單、paper 異常:只計數報告,唔觸發 INVALID。
+anomaly_priority: "[已定] 1 倉位安全(唔製造新曝險、唔重複平倉)> 2 對帳 > 3 紀錄 > 4 新訊號"
+change_control: |
+  [已定] 確認期只准基礎設施同 API 介面改動。每次都要用封存歷史輸入重跑,
+  證明觸發、方向、K、影子 X 完全一樣,記錄 commit hash;唔一樣 → INVALID 第 (1) 條。
+order_audit: |
+  [已定] 每次對帳拉齊帳戶所有落單同成交;唔帶程式 orderRef 嘅單 → 標記人手違規並披露。
+  影子唔受影響;如果影響影子輸入 → INVALID 第 (4) 條。
+blinding_rule: |
+  [已定] 確認期內,每日報告只顯示營運指標(訊號、送單、對帳、覆蓋缺口);
+  影子 X 加密封存,到最後結算後先開。用家要求提早睇 → 記錄 UNBLINDED 同日期,最終報告披露。
+  開發段 H0 只出區間同結論句,唔出累積回報圖。
+
+# ================= 部署前提 =================
+deployment_prerequisites: |
+  [已定;只寫事實同規格條件]
+  用家現況:USD 1,000 帳戶執行唔到本規格。
+    沽空要 Margin 帳戶同 NLV ≥ USD 2,000(F 第 4 輪 (h1)–(h3))。
+    競價單唔支援碎股;碎股唔支援 API(F 第 4 輪 (i2)、(i4))。
+    1 股約 USD 700(示例)= 權益 70%。
+  按 1 股,符合設計值要:
+    壓力 ≤ 1.5% E → E ≥ P × stress ÷ 1.5%(P = 700、stress = 10% → 約 USD 4,667);
+    計劃止蝕 ≤ 0.5% E → E ≥ P × (σ_oc + stop_slippage) ÷ 0.5%(約 USD 1,470)。
+  其他:監管快照要 NLV ≥ USD 500;
+    PDT 按開戶實體同有冇轉即日保證金框架(F 第 4 輪 (g)),要用家喺帳戶睇;
+    收費方案、IBKR 收市單截單、MOO 路由、監管快照 API,要用家確認。
+  另外要三關全部過:統計 PASS_ECONOMIC_CLAIM、營運有效、用家書面授權。
+monthly_data_budget: "[已定] 上限 USD 20 / 月;監管快照約每月 USD 0.01 × 請求次數(有 USD 1 月度豁免額)"
+
+# ================= 執行分工 =================
+execution_roles: |
+  程式必做(America/New_York 排程):
+    07:00 日曆核對;08:35 發佈確認;09:24:58 快照;09:25 判定;09:30 代用入場(paper);
+    成交即落 stop;T_cancel_stop / T_moc_deadline 程序;16:05 對帳;
+    收市後:攞官方價同分鐘數據,做影子結算(加密封存);全部紀錄。
+  看門狗:獨立運行。
+  人手容許:08:25 前按「今日停止」(預列技術原因);有倉時「緊急平倉」(只影響 paper)。
+  人手禁止:改門檻、揀訊號、改止蝕、改出場時間、08:25 後停訊號、喺 TWS 或手機直接落單或改單、睇封存影子結果(除非記錄 UNBLINDED)。
+  每次人手動作:時間戳、人、動作、原因、前後倉位。
+
+# ================= 變體 =================
+all_variants_and_selection_paths: |
+  確認:S3-P(ITT 影子)。
+  停止:S3-H0(主代理「撤單前觸及」;有效 U < 0 → 停;方法失效 → 未能評估,唔放行)。
+  描述:H0「撤單後先觸及」、H1、H2、H3、H4、H5、C1、C3、C5、C6、VWAP 對 low / high 版本、paper 監察結果。
+  校準:C2(stop_slippage)、C4(stress)、O1(只修程式)、official_price_source 合格測試、外層校準。
+  已刪:5 日冷卻、TQQQ / SQQQ、FOMC、擴大事件集、S3-V7、S1 / S2 全部診斷、paper 成交 estimand。
+```
+
+====================================================================
+3. B 六項修訂逐項對應表
+====================================================================
+
+| B 嘅項目 | 照做 / 唔同意 | 改咗邊個欄位 |
+|----------|---------------|--------------|
+| 1. 事件、零成交、未知訊號、人工停止、部分成交口徑;分開 N、成交數、公告日數;改名 | 照做;零成交、部分成交喺影子口徑下只入 paper 監察(影子 estimand 待 B 裁決) | statistical_unit、months_with_events、missing_data_rule、announcement_day_flow_table、manual_stop_rule |
+| 2. 對帳等式、四類例子;鎖權益、費率、取整、全成本;刪固定誇大倍數;改效應用語 | 照做 | reconciliation_identity、cost_components_and_sources、paper_role、unit_size、planning_note、dev_cost_model_H0 |
+| 3. 完整算法、RNG、外層校準;退化同無法推斷明列;禁止換檢定 | 照做(原文貼入) | primary_test_and_multiplicity_rule、outer_calibration_spec、inference_unavailable_conditions |
+| 4. 報價時效、行情來源、券商接受同競價識別、早收市、掛單同部分成交、刪狀態不明市價、異常歸原事件 | 照做;券商接受同競價喺 paper 驗唔到,改由 official_price_source 識別競價 | quote_spec、official_price_source、exit_rule、event_eligibility_rule、stop_placement |
+| 5. 標 15:49 問題同 VWAP 偏差;凍結唯一 H0 代理;QQQQ、暖機、C2 次序;H_max 歷史倉位標事後 | 照做 | historical_result_labels、calibration_sequence、data_continuity_rule、warmup_rule、gap_and_halt_stress_loss |
+| 6. 分清收新事件截止同最後結算;封存四項啟動證據、起訖、版本、門檻、異常次序;風險按實際名義回算;1.5% E 只係設計值 | 照做 | confirmation_cutoff_timestamp、untouched_confirmation_dates、anomaly_priority、planned_stop_risk、gap_and_halt_stress_loss |
+
+====================================================================
+4. 問題 2、3 逐項作答
+====================================================================
+
+------------------------------ 問題 2 ------------------------------
+
+我回應緊嘅原文:
+F:「官方限制清單否定「paper 支援 Auction」。」
+B:「做唔到擬定成交模型 → 暫停啟動；若改模型，另行凍結。」
+F:「證實：唔可以。因為未達保證金／沽空所需嘅 USD 2,000 最低淨清算價值要求。」
+F:「證實：唔可以。官方明確寫 At the Opening 同 At the Close（即 MOO／OPG 同 MOC）唔支援碎股。」
+D:「最少補救:確認回報改用官方開市、收市競價價(Nasdaq NOOP / NOCP)按規則計(影子回報),paper 成交只作執行監察。呢個會改統計規則,要 B 裁決。」
+B:「統計單位係一個可判訊號且已觸發嘅去重公告日。成交、部分成交、已知禁做／漏單分欄；仍照算 shadow 訊號，包括人工事前停止日。徹底無成交且無費用，按政策直接賦零並計一宗。」
+
+2.1 確認回報用乜計
+  採用 D 嘅影子回報(ITT),配合 B 嘅事件口徑。理由:
+  - paper 唔做競價,用 paper 就係量度模擬器;
+  - 真實 MOO / MOC 成交價本身就係官方競價價,所以影子入場同 MOC 出場最貼近實盤;
+  - B 已經要求「仍照算 shadow 訊號」。
+  官方競價價嘅免費來源未證實,候選同合格標準見 official_price_source。要 B 裁決(第 5 節第 1、2 項)。
+  止蝕用規則判定(Massive 分鐘棒;冇分鐘棒就用日線代理並標明),成本放入 C。
+
+2.2 冇成交、掛單未明、人手停止
+  影子口徑下全部照結算,唔受影響。
+  例外:SSR 日按政策唔交易 → 賦零、冇費用,計一宗(B 口徑)。
+  09:25 報價唔可判 → SIGNAL_UNAVAILABLE(覆蓋缺口)。
+  paper 嘅冇成交同掛單未明只入監察表;未明嘅唔記零,等終局。
+  「今日停止」最遲 08:25 ET,只限預列技術原因(採 D)。
+
+2.3 權益同費率
+  - 影子單位 = 1 股;佣金按用家實際收費方案計 1 股。
+    理由:競價單只可整股,用家帳戶最多 1 股;1 股由規則限制決定,唔係由 agent 喺一個範圍入面揀,所以唔算選擇路徑。
+  - paper 權益用預設 USD 1,000,000;1 股單唔受權益影響,權益唔入任何統計。
+  - 結果唔可以講到用家真實帳戶:帳戶唔可以沽空,1 股又超過設計風險值。
+    最多可以講:「假設用 1 股、按官方競價價同用家收費執行,呢個政策嘅結果」。
+  - 收費方案未確認前,唔准跑 H0,唔准起鐘。
+
+2.4 INVALID 關卡
+  採用 D:只計程式側,即 SIGNAL_UNAVAILABLE 同 SETTLEMENT_UNKNOWN 聯集 ≥ 3 個不同公佈日。
+  paper 或券商側唔成交只報告。要 B 裁決(第 5 節第 3 項)。
+
+2.5 部署前提
+  見 YAML deployment_prerequisites。只列事實同規格條件,冇建議加錢。
+
+------------------------------ 問題 3 ------------------------------
+
+(a) 止蝕狀態不明
+  我回應緊嘅原文:
+  B:「現有不明狀態即送市價單唔通過」
+  D:「建議改為:狀態不明 → 唔送任何新單;用執行回報同未完成單列表(open orders / completed orders)查到狀態為止;仍然生效嘅 stop 本身就係保護」
+  答:照做。見 YAML exit_rule 第 2–6 步;刪咗舊寫法。
+  收市單被拒係終局狀態,先准送市價單,而且數量只係對帳後嘅 residual。
+
+(b) IBKR 收市單截單
+  我回應緊嘅原文:
+  D:「IBKR 英國官方 MOC 頁寫「最少喺收市前 15 分鐘送出」,即係 15:45」
+  F:「未能查到 IBKR 公佈早過交易所嘅硬性截止。」
+  答:
+  - 寫成參數 T_ib_offset(待用家向 IBKR 確認),未確認前假設 15 分鐘(較保守)。
+  - 如果係 15:45:15:44:00 取消 stop、15:44:45 截止送收市單;冇止蝕保護時段變成 15:44 至 16:00,影子止蝕窗口同步提前。
+  - 收市單被拒:即刻送市價單平 residual;收市後先知被拒 → 16:05 盤後限價。
+  - T_ib_offset 要喺起鐘前封存;paper 驗唔到,用唔用 1 股真單測係用家決定(第 5 節第 9 項)。
+
+(c) 半日市、休市日、改期、取消
+  我回應緊嘅原文:
+  F:「會改，亦可以取消，唔只係改鐘。」
+  C:「October 2025 Consumer Price Index was not published」
+  答:見 YAML event_eligibility_rule、calendar_source_forward、calendar_source_development。
+  開發段定案用 BLS 存檔做主、ALFRED 做輔。
+
+(d) 09:25 報價來源
+  我回應緊嘅原文:
+  F:「free real-time streaming market data on all US-listed stocks and ETFs from Cboe One and IEX. (Non-consolidated)」
+  F:「provides the… NBBO and Last Sale from the Consolidated Tapes A, B, and C」
+  答:用 IBKR 合併監管快照,09:24:58 請求。
+  雙邊最舊容許時距:有逐邊時間戳 → 60 秒;冇 → 回應 3 秒內而且 ≤ 09:25:03。
+  覆蓋:Tape A/B/C 合併。API 可用性待本機實測;用唔到就改付費串流(≤ USD 20 / 月,待用家確認)。
+
+(e) QQQQ、暖機、除息
+  我回應緊嘅原文:
+  F:「Effective after market close on December 19, 2025, the Fund was reclassified as an open-end management investment company」
+  答:見 YAML data_continuity_rule、warmup_rule、event_formula。改組後除息規則標待本機實測;
+  未事前公佈嘅除息唔調整,並標 DIV_UNKNOWN。
+
+(f) D 第 4 輪其餘提議
+  | 提議 | 處理 | 理由 |
+  |------|------|------|
+  | 停止關卡同時用代理同誤差注入,任一 U < 0 就停 | 唔採納 | B 第 4 輪已裁:「H1–H5、窗口、分期、方向命中率及誤差注入全部只報告」;δ 由近 2 年外推,而且盤前棒未必有 |
+  | 確認期盈虧對用家封存 | 採納 | blinding_rule;用家要睇就記錄同披露 |
+  | 開發段唔出累積回報圖 | 採納 | 只出區間同結論句;數據照封存 |
+  | 伺服器端止蝕同外部看門狗 | 採納看門狗同「成交即落 stop」;MOO 附帶子單同 OCA 定時 MOC 唔凍結 | 要 IBKR 確認,而且 paper 驗唔到 |
+  | 每日兩個來源核對日曆 | 採納 | 07:00 雙來源 + 08:35 發佈確認 |
+  | 對帳時捉唔經程式落嘅單 | 採納 | order_audit;影子唔受影響,改到影子輸入先 INVALID |
+  | 確認期變更控制 | 採納 | change_control |
+  | PDT 防護改為已有 2 個就唔做 | 採納 | 只影響 paper / 真實執行 |
+
+====================================================================
+5. 要 B 裁決清單
+====================================================================
+
+1. 確認 estimand:
+   (甲)ITT 影子 X(官方競價價 + 規則止蝕 + 1 股用家佣金);
+   (乙)paper 成交 X(按 B 第 2 節零成交口徑)。
+   傾向甲。乙要用代用單,量度嘅係模擬器,而且同凍結執行規格唔一致。
+2. 官方競價價合格標準:
+   (甲)兩個獨立來源全部校準日相差 ≤ 1 bp,其中一個可識別競價;
+   (乙)接受單一來源,另做抽樣核對。
+   傾向甲;做唔到就暫停啟動。
+3. INVALID 第 3 條:
+   (甲)只計程式側(SIGNAL_UNAVAILABLE + SETTLEMENT_UNKNOWN);
+   (乙)維持包括 missed_fill。
+   傾向甲,因為影子唔依賴成交。
+4. 成本單位:
+   (甲)1 股 + 用家實際收費方案;
+   (乙)每單位名義 + 某參考權益。
+   傾向甲,冇自由選擇。代價:Fixed 之下按先驗 H0 好大機會停止。
+5. 影子止蝕判定:
+   (甲)Massive 分鐘棒,冇就日線代理並標明;
+   (乙)一律日線。
+   傾向甲。
+6. 外層校準唔合格:
+   (甲)INFERENCE_UNAVAILABLE;
+   (乙)啟用事前寫死嘅後備檢定(例:月份總和符號翻轉)。
+   傾向甲,符合 B「禁止換檢定救結果」。
+7. 人手唔經程式落單:
+   (甲)披露,改到影子輸入先 INVALID;
+   (乙)一律 INVALID。
+   傾向甲。
+8. 盲化同唔出圖:屬程序,請 B 確認唔會構成「隱藏資料」。傾向保留,數據照封存、最後全部公開。
+9. 用唔用 1 股真單驗證 IBKR 收市單截單同 MOO 路由:涉及真錢,係用家決定,唔係統計問題。
+   我冇傾向;請 B 確認呢類測試唔計入任何統計。
+
+====================================================================
+6. 仍然答唔到嘅問題
+====================================================================
+
+1. 官方 NOOP / NOCP 嘅免費、可核實來源(候選全部待本機實測)。
+2. IBKR 監管快照經 API 喺 09:25 能唔能夠用,同有冇最後成交時間戳、逐邊時間戳。
+3. IBKR 收市單截單偏移(15 分鐘定交易所 15:55)、MOO 路由、MOO 附帶子單、OCA 定時 MOC。
+4. 用家收費方案(Fixed / Tiered / Lite)同實際收費項目。
+5. Massive 免費層有冇盤前分鐘棒;常規時段分鐘棒喺確認期能唔能夠穩定攞到(影子止蝕依賴佢)。
+6. QQQQ / QQQ 序列有冇斷層;改組後除息規則;2026 年 QQQ 係咪仍然係 LULD Tier 1。
+7. 外層校準嘅結果:未做,要本機跑。
+8. Nasdaq Rule 4120 暫停期間止蝕單同收市單點處理(F 未打開正文)。

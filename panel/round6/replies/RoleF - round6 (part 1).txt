@@ -1,0 +1,14 @@
+Role: F (part 1)
+Channel / model: antigravity-cli MCP (consult_agy; empty scratch folder, sandbox on) / agy default (model name not reported by the tool; Gemini family by user decision, not xAI)
+Time (UTC): 2026-12-05T09:34:30Z
+Chars: sent 7585 / received 1555
+
+**問題 1｜IBKR 收費同截單**
+
+| 項目 | 查到嘅事實 | 來源網址 | 把握程度 |
+|---|---|---|---|
+| (a) Fixed 方案（IBHK 美股） | USD 0.005/股；最低 USD 1.00/單、最高成交額 1%。包含大多數交易所、清算及 ECN 費，但法定監管費（如賣出 SEC 費）另計。 | https://www.interactivebrokers.com.hk/en/pricing/commissions-stocks.php （2026-12-05） | 高 |
+| (a) Tiered 方案（IBHK 美股） | USD 0.0035/股起（月量 ≤30 萬股，最低階梯 0.0005）；最低 USD 0.35/單、最高成交額 1%。另計交易所費/回贈、清算費（NSCC/DTC 0.00020/股）、轉嫁費（NYSE 佣金×0.000175、FINRA 佣金×0.000565）及監管費。 | https://www.interactivebrokers.com.hk/en/pricing/commissions-stocks.php （2026-12-05） | 高 |
+| (a) 美股監管費（現行） | SEC 賣出費 USD 0.0000206×成交額（2026-04-04 起）；FINRA TAF 處 Q4 免收期為 USD 0.00（2026-10-01 至 12-31，2027-01-01 恢復 0.000195/股、上限 9.79）；CAT 雙邊 0.000003/股。 | https://www.interactivebrokers.com.hk/en/pricing/commissions-stocks.php ；https://www.sec.gov ；https://www.finra.org （2026-12-05） | 高 |
+| (b) MOO / OPG 截單 | Nasdaq 交易所與 IBKR 文件均列明須於 09:28 ET 前提交；NYSE 主板收至 DMM 開盤（Arca/American 09:29 停撤單、09:29:55 停新單）。IBKR 有否比交易所更早嘅內部 MOO 截單：官方文件查唔到。 | https://www.interactivebrokers.com/en/trading/orders/moo.php ；https://www.nasdaqtrader.com/Trader.aspx?id=OpenClose ；https://www.nyse.com （2026-12-05） | 中（Nasdaq 09:28 高；IBKR 內部提前截單查唔到） |
+| (b) MOC 截單（IBKR vs 交易所） | **有分別**：Nasdaq 交易所 15:55 ET 停收新單（15:50 停改/撤），IBKR 於 15:50 ET 轉交 Nasdaq 後即禁改/撤；NYSE 交易所 15:50 ET 停收新單，IBKR 於 15:45 ET 轉交 NYSE 後即禁改/撤（早 5 分鐘）。IBKR 於 15:50–15:55 仍否接 Nasdaq 新 MOC 單：公開文件查唔到。 | https://www.interactivebrokers.com/en/trading/orders/moc.php ；https://www.nasdaqtrader.com/Trader.aspx?id=OpenClose ；https://www.nyse.com （2026-12-05） | 高（轉交/交易所時點）；中（15:50–15:55 新單） |

@@ -1,0 +1,26 @@
+Role: C
+Channel / model: antigravity-cli MCP (consult_agy; empty scratch folder, sandbox on) / agy default (model name not reported by the tool)
+Time (UTC): 2026-12-04T09:31:22Z
+Chars: sent 7588 / received 2824
+
+### 問題 1｜行業 ETF 嘅資料（查證日期：2026-12-04；覆蓋 SPDR Select Sector 全部 11 隻）
+
+| 項目 | 查到嘅事實 | 來源網址（2026-12-04 查） | 把握程度 |
+|---|---|---|---|
+| **XLB、XLE、XLU**（物料／能源／公用） | 1998-12-16 成立、1998-12-22 首日交易；2004-12-01 **存在**；**2025-12-05 生效 2 拆 1**（此前未拆股）；無改代號、無已知重大重組 | https://www.ssga.com ; https://www.statestreet.com | 官方文件 |
+| **XLK、XLY**（科技／非必需消費） | 1998-12-16 成立、1998-12-22 首日交易；2004-12-01 **存在**；**2025-12-05 生效 2 拆 1**；**2018-09 GICS 重組**移出 Alphabet、Meta（XLK）及 Netflix、Disney（XLY）至 XLC；無改代號 | https://www.ssga.com ; https://www.statestreet.com ; https://www.spglobal.com | 官方文件 |
+| **XLF**（金融） | 1998-12-16 成立、1998-12-22 首日交易；2004-12-01 **存在**；無傳統拆股、無改代號；**2016-09 GICS 拆出房地產**，09-19 除息派約 0.139–0.14 股 XLRE 特別股息，價格大幅調整 | https://www.ssga.com ; https://www.spglobal.com ; https://www.morningstar.com | 官方文件（成立／重組）／第三方（拆股紀錄） |
+| **XLI、XLP、XLV**（工業／必需消費／醫療） | 1998-12-16 成立、1998-12-22 首日交易；2004-12-01 **存在**；查無拆股紀錄、無改代號、無已知重大重組 | https://www.ssga.com ; https://www.stocksplithistory.com | 官方文件（成立）／第三方（無拆股） |
+| **XLRE**（房地產） | 2015-10-07 成立、2015-10-08 掛牌交易；2004-12-01 **唔存在**；無拆股、無改代號；2016-09 承接 XLF 房地產成分 | https://www.ssga.com ; https://www.stocksplithistory.com | 官方文件（成立）／第三方（無拆股） |
+| **XLC**（通訊服務） | 2018-06-18 成立、2018-06-19 交易；2004-12-01 **唔存在**；無拆股、無改代號；因 2018 GICS 重組設立，整合原 XLK／XLY／電訊成分 | https://www.ssga.com ; https://www.msci.com | 官方文件（成立／重組）／第三方（無拆股） |
+| **免費日線回溯及改名（11 隻共用）** | **yfinance**：第三方文獻／腳本起點為各基金首日交易（1998-12-22／2015-10-08／2018-06-19，未實測）。**Stooq**：確切逐隻最早日期**查唔到（資料不足）**，僅見 1998 年底及 2005-02-25 兩類說法，須本機實測。全系列 **2025-12-01 改基金名**冠上 State Street，代號不變 | https://stooq.com/db/h/ ; https://stooq.com/q/d/l/?s=xlk.us&i=d ; https://www.statestreet.com | 第三方（回溯／更名） |
+
+---
+
+### 問題 2｜23/5 之後嘅日線口徑（查證日期：2026-12-04；未到 2026-12-07，均無實測觀察）
+
+| 項目 | 查到嘅事實 | 來源網址（2026-12-04 查） | 把握程度 |
+|---|---|---|---|
+| **yfinance（Yahoo Finance）** | 2026-12-07 起日線開市價、收市價、成交量點定義及計唔計夜盤**查唔到（資料不足）**；Yahoo Finance 無公開 API 文件，亦未見 23/5 日線口徑公告。現有第三方資料指日線（`1d`）預設只取正常時段（09:30–16:00 ET），`prepost=True` 僅用於分鐘／小時線；Yahoo Finance 2025-06 已接 Blue Ocean 24/5 即時夜盤報價，`yfinance` Issue #2630 仍在要求支援夜盤。同之前有冇分別**查唔到** | https://www.yahooinc.com ; https://github.com/ranaroussi/yfinance/issues | 官方文件（24/5 即時報價合作）／第三方（現有日線行為）；12-07 口徑：查唔到 |
+| **Stooq** | 2026-12-07 起日線開市價、收市價、成交量口徑、計唔計夜盤及同之前有冇分別**全部查唔到（資料不足）**；無官方欄位定義或 23/5 公告。第三方資料指其美股 EOD 過往以正常時段為主，但夜盤啟用後成交量會否隨上游數據變動無法確認 | https://stooq.com/db/h/ | 第三方（過往慣例）；官方文件及 12-07 口徑：查唔到 |
+| **Nasdaq 網站（nasdaq.com）** | **交易所底層有官方說明**：2026-12-06 21:00 ET 起增夜盤（21:00–04:00 ET，計入下一交易日），正常時段 09:30–16:00 與開／收市競價不變，官方開市價及收市價（NOCP）仍以競價為準、夜盤無競價，SIP 綜合數據覆蓋 23 小時。但 **nasdaq.com 網頁 Historical Data 表格**由 12-07 起開／收／量（尤其成交量會否改計 23 小時）**查唔到官方說明（資料不足）**，未到 12-07 亦無法觀察同之前有冇分別 | https://www.nasdaq.com/23-5-trading ; https://www.nasdaq.com/market-activity/stocks ; https://www.nasdaqtrader.com | 官方文件（交易所規則）；網頁歷史表 12-07 口徑：查唔到 |

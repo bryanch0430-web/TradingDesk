@@ -1,0 +1,15 @@
+Role: F (part 3)
+Channel / model: antigravity-cli MCP (consult_agy; empty scratch folder, sandbox on) / agy default (model name not reported by the tool; Gemini family by user decision, not xAI)
+Time (UTC): 2026-12-05T09:45:25Z
+Chars: sent 7501 / received 1304
+
+**問題 3｜賣空限制（SSR，SEC Rule 201）**（全部項目查證日期：2026-12-05）
+
+| 項目 | 查到嘅事實 | 來源網址 | 把握程度 |
+|---|---|---|---|
+| 生效日及實施日 | 2010-02-26 通過，**2010-05-10 生效（Effective Date）**（Release 34-61595）；**實際合規實施日（Compliance Date）為 2011-02-28**（原定 2010-11-10，由 34-63247 延後）。單日較前收跌 ≥10% 觸發，當日餘時及次日生效；適用 NMS 股票及 ETF。 | https://www.sec.gov/rules/final/2010/34-61595.pdf <br> https://www.sec.gov/rules/final/2010/34-63247.pdf | 高 |
+| 判定主體與 ETF | 依 SEC FAQ，觸發由**主掛牌交易所**判定並經單一計劃處理器發佈（Q&A 1.3）；ETF 屬涵蓋證券且套利不可豁免（Q&A 6.5）。歷史核對須按掛牌所查閱。 | https://www.sec.gov/divisions/marketreg/rule201faq.htm | 高 |
+| 免費歷史來源：Nasdaq | 免費提供每日文字檔（`shorthaltsYYYYMMDD.txt`，含 Symbol、Market Category、Trigger Time）。惟公開頁面未必永久保留自 2011 起全段檔案，確切免費回溯起點及跨所完整度**查唔到**（需實測下載）。 | https://www.nasdaqtrader.com/trader.aspx?id=ShortSaleCircuitBreaker <br> https://www.nasdaqtrader.com/dynamic/symdir/shorthalts/ | 中 |
+| 免費歷史來源：NYSE Group（含 Arca） | 免費公開目錄按年/月存放每日 `.xls`（涵蓋 NYSE 及多數 ETF 掛牌嘅 NYSE Arca）。公開存檔一般始於約 2015 年；2011–2014 免費官方檔**查唔到**。 | https://ftp.nyse.com/NYSEGroupSSRCircuitBreakers/ | 中 |
+| 免費歷史來源：Cboe | 免費提供短倉熔斷網頁及歷史下載（列交易所、代號、起止及撤銷狀態）。自 2011 起免費歷史是否完整**查唔到**。 | https://www.cboe.com/us/equities/market_statistics/short_sale_circuit_breakers/ | 中 |
+| 全市場免費單一總庫（2011 至今） | **查唔到**官方提供涵蓋全美所有交易所、自 2011-02-28 起完整免費嘅單一歷史總庫；全段整合多為付費數據。 | 同上各官方來源（2026-12-05 查證） | 中 |
