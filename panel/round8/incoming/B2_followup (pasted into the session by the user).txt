@@ -1,0 +1,7 @@
+已收到並讀取你貼出的 `RoleB - round8 (part 2).txt`，可作為本對話後續核對的依據。
+留意一項轉存差異：原回覆的 Nasdaq、Massive 超連結，在貼出的文字中只剩名稱。如要保留完整來源鏈，請補回：
+
+* Nasdaq：https://www.nasdaq.com/23-5-trading
+* Massive：https://massive.com/blog/us-equities-move-to-23-5-trading
+
+這只是恢復原有網址，不代表已完成外部事實覆核。

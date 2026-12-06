@@ -1,0 +1,1 @@
+version_note_A8: file = panel/round8/replies/RoleA - round8.txt; chars = 63366; bytes = 116618; sha256 = 6430c7360f3decd518eae603afe2101b38c9c68421b0f871e2c20acb047fbdb2
