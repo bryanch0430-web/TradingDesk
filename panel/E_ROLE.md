@@ -85,7 +85,7 @@ E 現在與實作者是同一個工作階段,所以 E 模式下加這些限制:
 | A | 已回覆(Claude Code 子代理,claude-fable-5-2):R8 版完整 YAML(75 個頂層欄位)、對照表、費率表、對 D 的回應,存於 `round8/replies/RoleA - round8.txt` |
 | B | 已回覆,分兩部分;第 2 部分附有第 1 部分的回覆。**由用戶親自在 poe.com 提交**(資料包約 10 萬字,超過 `poe` 工具實測可送的約 64,000 字),E 核對不到提交的內容、模型與是否重新生成。存於 `round8/replies/RoleB - round8 (part 1).txt`、`(part 2).txt`;原始存檔在 `round8/incoming/` |
 | D | 已回覆(Claude Code 子代理),存於 `round8/replies/RoleD - round8.txt`。D 的資料包內有一處由 E 埋入的已知錯處(保障 ③;用戶把選擇交給 E),D 沒有指出;紀錄在 `round8/safeguard3 - planted error (E only, not sent to any role).txt` |
-| D(用戶親自貼,保障 ②) | 截至第 8 輪收尾,E 未收到用戶交回的回覆 |
+| D(用戶親自貼,保障 ②) | 截至第 8 輪收尾未收到;2026-12-07 收到(用戶貼到對話),存於 `round8/replies/RoleD - round8 (manual, user).txt`。E 的並列比較見 `round8/RoleE - round8 supplement 1 (manual D reply, safeguard 2).txt`(未經獨立覆核) |
 | C、F | 今輪沒有參與 |
 | E 的整合報告、v3 草稿 | 已完成:`round8/RoleE - round8 report.txt`、`round8/FINAL OUTPUT v3 (draft) - ...txt`(取代第 7 輪的草稿;未經用戶核准) |
 | 獨立覆核、E 的回應 | 已完成:`round8/independent review of RoleE - round8.txt`、`round8/RoleE - round8 response to review.txt` |
@@ -95,6 +95,8 @@ E 現在與實作者是同一個工作階段,所以 E 模式下加這些限制:
 
 **第 8 輪留下、接手時要先知道的事(2026-12-06,E 更新)**
 
+- **補記 1(2026-12-07)。** 保障 ② 的 D 回覆在收尾後收到。兩份 D 回覆(子代理、手動)讀同一個資料包:九項舊批評有七項判斷相同;兩份各列三項致命,沒有一項重疊,合計六項致命未有角色回應;兩份都沒有指出 E 埋入的錯處。手動 D 的攻擊編號與子代理 D 重複而內容不同,引用時要標明。補記與草稿附錄 R8-D2 未經獨立覆核(見下一點)。
+- **用戶 2026-12-07 的指示(原文):**「Stop running endless multi-agent tests with no finish line in sight. Instead of theorizing or looping indefinitely, run one real end-to-end test, show me the actual output, and refine your strategy based on those concrete results. Define a clear exit condition so we know when this is actually done.」E 因此沒有為補記 1 另開覆核子代理。接手的 E 不可以在用戶沒有指示下再開一輪審議或再開 D;E 在對話中向用戶提出了一次端到端實測與完結條件的建議,用戶答覆之前不執行(實測屬實作模式,E 模式不可以跑)。
 - A 的 R8 版 YAML 未封存。B 第一次對全部 75 個欄位逐欄裁決:通過 22、有條件通過 31、仍欠 9、不接受 13;結語是不可以封存。B 同時撤回了第 7 輪「修改後可以」的寬泛含義。下一輪 A 只應按 B 的逐欄表修改,不新增機制(E 的建議,未經用戶決定)。
 - 第一次產生事件級回報帳本之前要做的事,以 B 第 8 輪第 1 部分問題 3 的單一清單(八行)為準;沒有一行完成。20 日逐筆驗收不在清單內,是起鐘前條件;要先封存識別規則、後收驗收資料,而識別規則 B 未批准。
 - **外層校準有一部分要讀開發帳本(S-c 情景)。** 不可以把它列入「不接觸事件後回報」的實測。第 8 輪報告初稿犯了這個錯,由獨立覆核指出。
@@ -244,7 +246,7 @@ E 現在與實作者是同一個工作階段,所以 E 模式下加這些限制:
 
 ## 7. 議題追蹤表
 
-以第 5 輪報告第 8 節為基礎(最後一個編號是 T75)。下表是第 6 輪交接時的狀態;**第 8 輪完結後的最新狀態見 `round8/RoleE - round8 report.txt` 第 8 節**(最後一個編號是 T89);第 7 輪完結時的狀態見 `round7/RoleE - round7 report.txt` 第 8 節。
+以第 5 輪報告第 8 節為基礎(最後一個編號是 T75)。下表是第 6 輪交接時的狀態;**第 8 輪完結後的最新狀態見 `round8/RoleE - round8 report.txt` 第 8 節**(最後一個編號是 T89),再加 `round8/RoleE - round8 supplement 1 (manual D reply, safeguard 2).txt` 第 8 節(最後一個編號是 T92);第 7 輪完結時的狀態見 `round7/RoleE - round7 report.txt` 第 8 節。
 
 | ID | 議題 | 交接時狀態 |
 |---|---|---|
@@ -267,6 +269,9 @@ E 現在與實作者是同一個工作階段,所以 E 模式下加這些限制:
 | T87(新,第 8 輪) | 官方價的更正與結算的修訂政策 | 開放:B 不接受首次值永久鎖定;D 致命 2-4 |
 | T88(新,第 8 輪) | 確認期內日線來源的口徑漂移 | 開放:D 致命 1b-4,未有回應 |
 | T89(新,第 8 輪) | 「階段一沒有處理過任何事件後價格」的說法 | 開放:B、D 質疑;屬實作紀錄,E 不認定 |
+| T90(新,第 8 輪補記 1) | 起鐘前接觸新制度公佈日的結果;起鐘日怎樣決定 | 開放:手動 D 致命 1b-4,未有回應 |
+| T91(新,第 8 輪補記 1) | B 第 8 輪回覆內部是否一致 | 開放:手動 D 2-5;B 未有機會回應 |
+| T92(新,第 8 輪補記 1) | B 實際讀到與輸出的內容的憑證(雜湊、對話匯出) | 開放,等用戶:手動 D 致命 2-4、3b-1 |
 
 ## 8. 只有用戶可以決定的事
 
