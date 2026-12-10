@@ -15,7 +15,7 @@ import time
 import traceback
 from pathlib import Path
 
-from event_desk import analogs, analytics, data, kline, llm, macro_calendar, market_intel, mtf, news, settings, watches
+from event_desk import analogs, analytics, data, kline, llm, macro_calendar, market_intel, mtf, news, release_guard, settings, watches
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
 
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v2.7"
+PROMPT_VERSION = "desk-agent-v2.8"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -163,12 +163,17 @@ Rules:
   encouraged. Before proposing BUY or SELL, you MUST call at least 1 verification tool (e.g. get_quote during RTH,
   or get_kline_analogs / get_sector_rs_and_cot / get_options_sentiment); 0-tool BUY/SELL proposals are rejected by
   the risk gate.
+- Symbols in Preloaded PIT context `not_preloaded` have no preloaded stats/MTF: call get_signal_stats or
+  get_mtf_summary for them before judging; do not HOLD them for "missing data" without calling a tool.
 - Query only the remaining tools you actually need, in whatever order fits the event.
 - Use get_mtf_summary to check 1D + 1H + 5m 20MA resonance before entering: filter counter-trend traps and avoid
   chasing 5m OVEREXTENDED_UP spikes unless a major fresh catalyst justifies it.
 - Use get_market_regime (including VIX/VIX3M term structure and FRED real yields) and get_macro_calendar
   (imminent FOMC/CPI/NFP gap risk) plus get_signal_stats to size positions by volatility and avoid high-decay /
   negative-expectancy traps (e.g. chasing 3x inverse ETFs beyond 1-3 days or sizing SOXL like ERX).
+- Leverage decay is a per-day cost that grows with holding time: judge it as est_daily_decay_pct x your intended
+  holding_days (est_3d_decay_pct = the 3-day inverse time stop). A same-day (holding_days=1) trade pays about one day
+  of decay, so do not reject a clean intraday setup only because of a weekly decay figure.
 - When macro_calendar.gap_risk_scope is "OVERNIGHT_HOLD_ONLY" (event is after today's 16:00 ET close), avoid multi-day holds or trim
   size, but do NOT block clean same-day RTH setups (holding_days=1); stand aside intraday only on "IMMEDIATE_INTRADAY".
 - If you decide HOLD while waiting for a specific price level or candle confirmation (e.g., VWAP/SMA20 reclaim, close above/below
@@ -452,7 +457,8 @@ def _summarize_tool_result(name: str, res: object) -> str:
             e0 = etfs[0]
             return (
                 f"{e0.get('symbol')} ann_vol={e0.get('ann_vol_pct')}% "
-                f"wk_decay={e0.get('est_weekly_decay_pct')}% max={e0.get('suggested_max_pct')}%"
+                f"day_decay={e0.get('est_daily_decay_pct')}% 3d_decay={e0.get('est_3d_decay_pct')}% "
+                f"max={e0.get('suggested_max_pct')}%"
             )
         return f"profiles={len(etfs)} signals={len(res.get('signal_expectancy_3d') or [])}"
     if name == "get_mtf_summary" and isinstance(res, dict):
@@ -691,7 +697,12 @@ def _build_preloaded_context(
 ) -> dict:
     """Assemble compact, strictly PIT context for Step 1 to avoid redundant LLM tool turns."""
     as_of_ny = as_of_utc.astimezone(settings.NY).date()
-    cands = [str(s).upper() for s in (event.get("symbols") or [])][:4]
+    # Preload every allowed event symbol up to a cap; earlier `[:2]` / `[:4]` slices left theme ETFs listed after
+    # UPRO/SPXU (or after excluded tickers) without stats/MTF, and the model then held on "missing PIT data".
+    all_syms = release_guard.filter_allowed(dict.fromkeys(str(s).upper() for s in (event.get("symbols") or [])))
+    cap = max(1, int((cfg.get("llm") or {}).get("preload_max_symbols", 8)))
+    cands = all_syms[:cap]
+    not_preloaded = all_syms[cap:]
 
     vals = holdings_for_model.get("values") or {}
     pos = [
@@ -748,7 +759,16 @@ def _build_preloaded_context(
     target_etf_stats = [
         {
             k: x.get(k)
-            for k in ("symbol", "close", "asof", "ann_vol_pct", "est_weekly_decay_pct", "suggested_max_pct", "active_alerts")
+            for k in (
+                "symbol",
+                "close",
+                "asof",
+                "ann_vol_pct",
+                "est_daily_decay_pct",
+                "est_3d_decay_pct",
+                "suggested_max_pct",
+                "active_alerts",
+            )
         }
         for x in (diag.get("etfs") or [])
         if x.get("symbol") in cand_set
@@ -814,6 +834,7 @@ def _build_preloaded_context(
             "top_signal_expectancy_3d": (diag.get("signal_expectancy_3d") or [])[:3],
         },
         "target_mtf": target_mtf,
+        "not_preloaded": not_preloaded,
     }
 
 

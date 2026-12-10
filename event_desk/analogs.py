@@ -272,8 +272,50 @@ def find_event_analogs(
     }
 
 
+MIN_VERDICT_THRESHOLD_PCT = 2.0
+_VERDICT_VOL_WINDOW = 20
+
+
+def _decision_anchor_index(bars: Sequence[Bar], ts_iso: str) -> int | None:
+    """Index of the daily close a past decision is scored from.
+
+    Unlike `_anchor_index_for_timestamp` (news analogs), an in-session decision on trading day D is anchored to
+    D's close, so T+1 does not credit the decision with D's move that was already visible before it was made.
+    Pre-market decisions keep the prior close. Returns None while D's bar is not available yet.
+    """
+    if not bars or not ts_iso:
+        return None
+    ts = settings.parse_utc(ts_iso).astimezone(settings.NY)
+    ev_date = ts.date()
+    dates = [b.d for b in bars]
+    pos = bisect.bisect_left(dates, ev_date)
+    if (ts.hour, ts.minute) < (9, 30):
+        return pos - 1 if pos - 1 >= 0 else None
+    if pos < len(dates) and dates[pos] == ev_date:
+        return pos
+    if pos < len(dates):
+        # A later bar exists but none on ev_date: ev_date was not a trading day, so the last close before it applies.
+        return pos - 1 if pos - 1 >= 0 else None
+    return None
+
+
+def _daily_vol_pct(bars: Sequence[Bar], idx: int, window: int = _VERDICT_VOL_WINDOW) -> float | None:
+    """Population stdev (%) of daily close-to-close returns over `window` returns ending at idx (point-in-time)."""
+    if idx < window:
+        return None
+    closes = [bars[i].c for i in range(idx - window, idx + 1)]
+    if any(c <= 0 for c in closes):
+        return None
+    rets = [float(closes[i] / closes[i - 1] - 1) for i in range(1, len(closes))]
+    return statistics.pstdev(rets) * 100.0
+
+
 def score_past_decisions(past_runs: list[dict], market_data, *, as_of_date: dt.date) -> dict:
-    """Attach realized T+1 / T+3 post-decision ETF returns (strictly <= as_of_date) to past research runs."""
+    """Attach realized T+1 / T+3 post-decision ETF returns (strictly <= as_of_date) to past research runs.
+
+    HOLD verdicts use a symmetric threshold: max(2%, 1 x 20d daily vol x sqrt(horizon days)), so normal 3x-ETF
+    noise is NEUTRAL_HOLD rather than MISSED_OPPORTUNITY / GOOD_AVOID.
+    """
     bars_cache: dict[str, list[Bar]] = {}
     scored_buys = 0
     buy_wins = 0
@@ -289,18 +331,22 @@ def score_past_decisions(past_runs: list[dict], market_data, *, as_of_date: dt.d
             if sym not in bars_cache:
                 bars_cache[sym] = market_data.get_daily_bars(sym, as_of_date=as_of_date)
             bars = bars_cache[sym]
-            base_idx = _anchor_index_for_timestamp(bars, run.get("started_utc") or "")
+            base_idx = _decision_anchor_index(bars, run.get("started_utc") or "")
             r1 = None
             r3 = None
+            threshold = None
             verdict = "PENDING_CLOSE"
-            if base_idx is not None and float(bars[base_idx].c) > 0:
-                c0 = float(bars[base_idx].c)
+            if base_idx is not None and bars[base_idx].c > 0:
+                c0 = bars[base_idx].c
                 if base_idx + 1 < len(bars):
-                    r1 = round((float(bars[base_idx + 1].c) / c0 - 1.0) * 100.0, 2)
+                    r1 = round(float((bars[base_idx + 1].c / c0 - 1) * 100), 2)
                 if base_idx + 3 < len(bars):
-                    r3 = round((float(bars[base_idx + 3].c) / c0 - 1.0) * 100.0, 2)
+                    r3 = round(float((bars[base_idx + 3].c / c0 - 1) * 100), 2)
             ref_r = r3 if r3 is not None else r1
             if ref_r is not None:
+                vol = _daily_vol_pct(bars, base_idx)
+                horizon = 3 if r3 is not None else 1
+                threshold = round(max(MIN_VERDICT_THRESHOLD_PCT, (vol or 0.0) * math.sqrt(horizon)), 2)
                 if act == "BUY":
                     scored_buys += 1
                     if ref_r > 0:
@@ -311,10 +357,10 @@ def score_past_decisions(past_runs: list[dict], market_data, *, as_of_date: dt.d
                 elif act == "SELL":
                     verdict = "HIT" if ref_r <= 0 else "MISS"
                 else:
-                    if ref_r >= 2.0:
+                    if ref_r >= threshold:
                         verdict = "MISSED_OPPORTUNITY"
                         missed_opps += 1
-                    elif ref_r <= -1.0:
+                    elif ref_r <= -threshold:
                         verdict = "GOOD_AVOID"
                         good_avoids += 1
                     else:
@@ -325,6 +371,7 @@ def score_past_decisions(past_runs: list[dict], market_data, *, as_of_date: dt.d
                     **d,
                     "realized_1d_pct": r1,
                     "realized_3d_pct": r3,
+                    "threshold_pct": threshold,
                     "verdict": verdict,
                 }
             )

@@ -474,7 +474,22 @@ def _finnhub_epoch_iso(ts) -> str | None:
         return None
 
 
-def parse_finnhub_news(rows: list[dict], default_ticker: str = "") -> list[dict]:
+def _mentions_any(text: str, names) -> bool:
+    for n in names or []:
+        n = str(n).strip()
+        if n and re.search(rf"(?<![A-Za-z0-9]){re.escape(n)}(?![A-Za-z0-9])", text, flags=re.IGNORECASE):
+            return True
+    return False
+
+
+def parse_finnhub_news(rows: list[dict], default_ticker: str = "", aliases: list[str] | None = None) -> list[dict]:
+    """Finnhub company-news rows -> news items.
+
+    A row whose `related` is empty or only echoes the queried ticker keeps that ticker only if its title/summary
+    mentions it (symbol or an alias). `related` naming other tickers is trusted as is.
+    Finnhub also returns loosely related articles for a company query; injecting the query ticker into those
+    mapped them to ETF themes they have nothing to do with (e.g. an Eli Lilly piece -> NVDA -> SOXL/SOXS).
+    """
     out: list[dict] = []
     for r in rows or []:
         if not isinstance(r, dict):
@@ -484,19 +499,27 @@ def parse_finnhub_news(rows: list[dict], default_ticker: str = "") -> list[dict]
             continue
         url = str(r.get("url") or "").strip()
         src_name = clean(str(r.get("source") or "finnhub"), 40) or "finnhub"
-        raw_rel = str(r.get("related") or default_ticker or "")
+        summary = clean(str(r.get("summary") or ""), 300)
+        rel_raw = str(r.get("related") or "").strip()
+        rel_set = {t.strip().upper() for t in re.split(r"[,;\s]+", rel_raw) if t.strip()}
+        query_only = bool(default_ticker) and (not rel_set or rel_set == {str(default_ticker).upper()})
+        if query_only and not _mentions_any(f"{title} {summary}", [default_ticker, *(aliases or [])]):
+            raw_rel = ""
+        else:
+            raw_rel = rel_raw or str(default_ticker or "")
         tickers = release_guard.filter_allowed(t.strip().upper() for t in re.split(r"[,;\s]+", raw_rel) if t.strip())[:12]
-        out.append(
-            {
-                "id": item_id(url, title),
-                "source": f"finnhub:{src_name}",
-                "published_utc": _finnhub_epoch_iso(r.get("datetime")),
-                "title": title,
-                "summary": clean(str(r.get("summary") or ""), 300),
-                "url": url,
-                "tickers": tickers,
-            }
-        )
+        item = {
+            "id": item_id(url, title),
+            "source": f"finnhub:{src_name}",
+            "published_utc": _finnhub_epoch_iso(r.get("datetime")),
+            "title": title,
+            "summary": summary,
+            "url": url,
+            "tickers": tickers,
+        }
+        if query_only and not raw_rel:
+            item["query_ticker"] = str(default_ticker).upper()
+        out.append(item)
     return out
 
 
@@ -555,7 +578,7 @@ def poll_finnhub(
             url = f"{FINNHUB_BASE}/company-news?symbol={t}&from={ny_from.isoformat()}&to={ny_to.isoformat()}"
             try:
                 rows = _get(url)
-                batch = parse_finnhub_news(rows[:15], default_ticker=t)
+                batch = parse_finnhub_news(rows[:15], default_ticker=t, aliases=(fcfg.get("ticker_aliases") or {}).get(t))
                 for it in batch:
                     it["transport"] = "poll"
                     it["received_utc"] = recv_s

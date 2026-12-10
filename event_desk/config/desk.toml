@@ -31,6 +31,7 @@ qwen_model = "qwen-plus"
 qwen_base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
 timeout_seconds = 120
 max_news_items = 40
+preload_max_symbols = 8        # event symbols that get preloaded stats/MTF; the rest are listed as not_preloaded
 max_position_pct = 25         # cap per symbol, percent of NetLiquidation (includes existing position + in-flight buys)
 max_steps = 8                 # tool calls the agent may make before it must decide
 require_tool_before_trade = true  # prevent 0-tool BUY/SELL hallucinations; HOLD may decide from preloaded context
@@ -147,6 +148,11 @@ noise_title_patterns = [
   "is it a real bargain",
   "what $500,000",
   "option income strategy etf",
+  "honest take",
+  "prediction:",
+  "i'd buy",
+  "stocks that explain",
+  "cathie wood",
 ]
 massive_tickers = ["SPY", "TLT", "NVDA", "AMD", "SMH", "XLF", "XBI", "IWM", "XLE", "GLD", "SLV", "IBIT", "ETHA"]
 massive_limit = 15
@@ -162,6 +168,8 @@ poll_seconds = 90
 enabled = true
 poll_seconds = 60
 company_tickers = ["NVDA", "AMD", "AAPL", "MSFT", "JPM", "XOM", "GLD", "SLV", "COIN", "MSTR", "IBIT", "ETHA"]
+# A query ticker is attached to an article without a `related` field only if the text names it or one of these aliases.
+ticker_aliases = { NVDA = ["nvidia"], AMD = ["advanced micro"], AAPL = ["apple"], MSFT = ["microsoft"], JPM = ["jpmorgan", "jp morgan"], XOM = ["exxon"], GLD = ["gold"], SLV = ["silver"], COIN = ["coinbase"], MSTR = ["microstrategy", "saylor"], IBIT = ["bitcoin", "btc"], ETHA = ["ether", "ethereum"] }
 tickers_per_poll = 2
 
 [[news.rss]]
@@ -238,7 +246,7 @@ keywords = ["software", "cloud computing", "cybersecurity", "enterprise tech"]
 [[taxonomy]]
 theme = "Financials"
 tickers = ["XLF", "FAS", "FAZ", "JPM", "BAC", "WFC", "GS", "MS", "BLK", "SCHW", "KRE"]
-keywords = ["banking", "banks", "regional bank", "regional banks", "net interest", "fdic", "credit card", "wall street"]
+keywords = ["banking", "banks", "regional bank", "regional banks", "net interest", "fdic", "credit card"]
 
 [[taxonomy]]
 theme = "Biotech"

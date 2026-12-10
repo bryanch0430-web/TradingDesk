@@ -48,6 +48,8 @@ def symbol_vol_profile(
             "daily_vol_pct": None,
             "avg_range_20d_pct": None,
             "est_weekly_decay_pct": None,
+            "est_daily_decay_pct": None,
+            "est_3d_decay_pct": None,
             "suggested_max_pct": min(max_position_pct, 10),
         }
 
@@ -64,6 +66,8 @@ def symbol_vol_profile(
             "daily_vol_pct": None,
             "avg_range_20d_pct": None,
             "est_weekly_decay_pct": None,
+            "est_daily_decay_pct": None,
+            "est_3d_decay_pct": None,
             "suggested_max_pct": min(max_position_pct, 10),
         }
 
@@ -80,7 +84,8 @@ def symbol_vol_profile(
     # (for an inverse fund, effective drag vs underlying is ~ 0.5 * (L + 1) / L * sigma_etf^2)
     lev = max(1, int(leverage))
     drag_factor = (lev + 1) / (2 * lev) if side.upper() == "SHORT" else max(0, lev - 1) / (2 * lev)
-    est_weekly_decay_pct = 5.0 * drag_factor * var_daily * 100.0
+    est_daily_decay_pct = drag_factor * var_daily * 100.0
+    est_weekly_decay_pct = 5.0 * est_daily_decay_pct
 
     if daily_vol_pct > 0:
         raw_sz = int(math.floor((target_daily_risk_pct / daily_vol_pct) * 100.0))
@@ -93,6 +98,10 @@ def symbol_vol_profile(
         "daily_vol_pct": round(daily_vol_pct, 2),
         "avg_range_20d_pct": round(avg_rng_pct, 2),
         "est_weekly_decay_pct": round(est_weekly_decay_pct, 2),
+        # Per-day drag and drag over the 3-day inverse time stop: decay compounds with holding time,
+        # so a same-day hold pays about one day of it, not the weekly figure.
+        "est_daily_decay_pct": round(est_daily_decay_pct, 2),
+        "est_3d_decay_pct": round(3.0 * est_daily_decay_pct, 2),
         "suggested_max_pct": suggested,
     }
 
