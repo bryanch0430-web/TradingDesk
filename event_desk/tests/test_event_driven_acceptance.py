@@ -1794,7 +1794,7 @@ def test_mtf_worker_scanner_ai_tool_risk_and_chart_api(tmp_path, monkeypatch):
         assert code_m == 200 and mtf_payload["setup_code"] == "MTF_PULLBACK_LONG"
 
 
-def test_stale_news_filter_gold_silver_daily_refresh_and_kline_change_review(tmp_path, monkeypatch):
+def test_stale_news_filter_gold_silver_daily_refresh_and_kline_change_review(tmp_path, monkeypatch, caplog):
     """Stale >24h news stays searchable without triggering AI; Gold/Silver map cleanly; worker refreshes daily bars."""
     cfg = _setup_cfg(tmp_path, monkeypatch)
     prices_dir = tmp_path / "prices"
@@ -1911,7 +1911,13 @@ def test_stale_news_filter_gold_silver_daily_refresh_and_kline_change_review(tmp
         monkeypatch.setattr(news, "poll_finnhub", lambda *a, **kw: ([], {"finnhub": "stub"}))
         monkeypatch.setattr(w, "poll_macro_once", lambda *a, **kw: {"status": "OK"})
         monkeypatch.setattr(w, "scan_mtf_setups_once", lambda *a, **kw: {"scanned": 0, "events_created": []})
-        w.run_forever(once=True, no_submit=True)
+        with caplog.at_level(logging.INFO, logger="event_desk.worker"):
+            w.run_forever(once=True, no_submit=True)
+        worker_lines = [r.getMessage() for r in caplog.records if r.name == "event_desk.worker"]
+        assert worker_lines[0].startswith("worker started: pid=") and " once no-submit" in worker_lines[0]
+        assert "watch_cap=20 " in worker_lines[0] and " prompt=desk-agent-v" in worker_lines[0]
+        assert any(" KLINE_ALERT -> research res_" in m and " no-submit" in m for m in worker_lines)
+        assert worker_lines[-1] == "worker stopped"
         kline_runs_1 = store._conn.execute(
             "SELECT research_id, target_symbols_json FROM research_runs WHERE trigger_type = 'KLINE_ALERT'"
         ).fetchall()

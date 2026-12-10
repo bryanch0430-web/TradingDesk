@@ -29,3 +29,26 @@ def test_configure_logging_writes_module_logs_to_worker_log(tmp_path):
             pkg.removeHandler(h)
             h.close()
         pkg.propagate, pkg.level = saved[1], saved[2]
+
+
+def test_event_log_line_is_compact_and_has_no_prices_or_text():
+    event = {"event_id": "ev_1", "event_type": "NEWS", "headline": "secret headline text"}
+    research = {
+        "research_id": "res_1",
+        "status": "OK",
+        "model": "claude-haiku-5-5",
+        "decisions": [{"symbol": "SOXL", "action": "buy", "size_pct": 5, "limit_price": "31.25"}, {"symbol": "SOXS", "action": "HOLD"}],
+        "tool_calls": [{"tool": "get_quote"}, {"tool": "get_liquidity"}],
+        "market_view": "long free text",
+    }
+    risk_out = {"risk_checks": [{"approved": True}, {"approved": False}], "orders": [{"order_ref": "desk:x"}]}
+    line = worker._event_log_line(event, research, risk_out, [{"status": "SUBMITTED"}], no_submit=False, elapsed_s=12.34)
+    assert line == (
+        "event ev_1 NEWS -> research res_1 OK model=claude-haiku-5-5 decisions=[SOXL:BUY,SOXS:HOLD] "
+        "tools=2 risk_approved=1/2 orders=1 sent=1 12.3s"
+    )
+    assert "31.25" not in line and "headline" not in line and "free text" not in line
+    many = {"research_id": "r", "status": "FAILED", "decisions": [{"symbol": f"S{i}", "action": "HOLD"} for i in range(10)]}
+    line2 = worker._event_log_line({"replay_mode": 1}, many, {}, [], no_submit=True, elapsed_s=0)
+    assert "decisions=[S0:HOLD," in line2 and ",+2]" in line2 and "model=-" in line2
+    assert line2.endswith("0.0s replay no-submit")

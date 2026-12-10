@@ -12,6 +12,7 @@ from __future__ import annotations
 import concurrent.futures
 import datetime as dt
 import logging
+import os
 import sys
 import threading
 import time
@@ -56,6 +57,25 @@ def configure_logging(log_dir: Path | None = None) -> logging.Logger:
         fh.setFormatter(fmt)
         pkg_logger.addHandler(fh)
     return pkg_logger
+
+
+def _event_log_line(
+    event: dict, research: dict, risk_out: dict, submitted: list[dict], *, no_submit: bool, elapsed_s: float
+) -> str:
+    """One worker.log line per processed event: ids, status, model, decisions and risk/order counts (no prices, no text)."""
+    decisions = research.get("decisions") or []
+    shown = ",".join(f"{d.get('symbol')}:{str(d.get('action') or '').upper()}" for d in decisions[:8])
+    if len(decisions) > 8:
+        shown += f",+{len(decisions) - 8}"
+    checks = risk_out.get("risk_checks") or []
+    approved = sum(1 for rk in checks if rk.get("approved"))
+    flags = (" replay" if event.get("replay_mode") else "") + (" no-submit" if no_submit else "")
+    return (
+        f"event {event.get('event_id')} {event.get('event_type')} -> research {research.get('research_id')} "
+        f"{research.get('status')} model={research.get('model') or '-'} decisions=[{shown or '-'}] "
+        f"tools={len(research.get('tool_calls') or [])} risk_approved={approved}/{len(checks)} "
+        f"orders={len(risk_out.get('orders') or [])} sent={len(submitted)} {elapsed_s:.1f}s{flags}"
+    )
 
 
 class DeskWorker:
@@ -282,6 +302,8 @@ class DeskWorker:
         """Evaluate active AI K-line watches against latest bars and emit one-shot KLINE_WATCH events."""
         now_utc = self.clock()
         expired = self.store.expire_kline_watches(now_utc)
+        if expired:
+            logger.info("kline watches expired: %d", expired)
         active = self.store.list_kline_watches(status="ACTIVE", limit=50)
         if not active:
             return {"checked": 0, "expired": expired, "events_created": []}
@@ -316,6 +338,9 @@ class DeskWorker:
                 )
                 if ok and ev_id:
                     created.append(ev_id)
+                    logger.info(
+                        "kline watch %s triggered: %s %s %s -> event %s", w["watch_id"], sym, tf, w.get("condition"), ev_id
+                    )
         return {"checked": checked, "expired": expired, "events_created": created}
 
     def refresh_holdings_snapshot(self, probe_writable: bool = False, *, max_age_seconds: float = 0.0) -> dict:
@@ -351,6 +376,7 @@ class DeskWorker:
 
     def process_event(self, event: dict, *, no_submit: bool = False, probe_writable: bool = False) -> dict:
         event_id = event["event_id"]
+        t_start = time.monotonic()
         is_replay = bool(event.get("replay_mode"))
         pre_ttl = 0.0 if probe_writable else float(self.cfg.get("worker", {}).get("holdings_cache_seconds", 15))
         snap = self.refresh_holdings_snapshot(probe_writable=probe_writable, max_age_seconds=pre_ttl)
@@ -431,6 +457,16 @@ class DeskWorker:
 
         final_ev_status = "DONE" if research["status"] in ("OK", "INSUFFICIENT_DATA", "STALE_DATA") else "FAILED"
         self.store.mark_event_status(event_id, final_ev_status, self.clock())
+        try:
+            logger.log(
+                logging.INFO if final_ev_status == "DONE" else logging.WARNING,
+                "%s",
+                _event_log_line(
+                    event, research, risk_out, submitted_orders, no_submit=no_submit, elapsed_s=time.monotonic() - t_start
+                ),
+            )
+        except Exception:  # a log line must never fail an event that is already processed
+            logger.debug("event log line failed for %s", event_id, exc_info=True)
         return {
             "event_id": event_id,
             "research": research,
@@ -567,6 +603,18 @@ class DeskWorker:
             else None
         )
         in_flight: dict[concurrent.futures.Future, dict] = {}
+        logger.info(
+            "worker started: pid=%s prompt=%s llm=%s concurrency=%s watch_cap=%s watch_poll=%ss executor=%s%s%s",
+            os.getpid(),
+            agent.PROMPT_VERSION,
+            self.cfg.get("llm", {}).get("provider"),
+            workers,
+            watches.max_active_watches(self.cfg),
+            watch_every,
+            type(self.executor).__name__ if self.executor is not None else "none",
+            " once" if once else "",
+            " no-submit" if no_submit else "",
+        )
         try:
             while True:
                 if pool is not None and in_flight:
@@ -634,5 +682,6 @@ class DeskWorker:
                     break
                 sleep_fn(1.0)
         finally:
+            logger.info("worker stopped")
             if pool is not None:
                 pool.shutdown(wait=False, cancel_futures=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 from decimal import Decimal
 
 import pytest
@@ -318,7 +319,7 @@ def test_agent_set_list_cancel_kline_watch_and_risk_gate_exclusion(tmp_path, mon
     store.close()
 
 
-def test_worker_scan_kline_watches_triggers_event_and_routes_to_sonnet(tmp_path):
+def test_worker_scan_kline_watches_triggers_event_and_routes_to_sonnet(tmp_path, caplog):
     cfg = settings.load()
     cur_t = [dt.datetime(2026, 12, 9, 16, 15, tzinfo=UTC)]
     store = store_mod.DeskStore(tmp_path / "scan_watch.db")
@@ -358,8 +359,10 @@ def test_worker_scan_kline_watches_triggers_event_and_routes_to_sonnet(tmp_path)
             "volume": "15000",
         }
     )
-    r2 = w.scan_kline_watches_once(only_rth_intraday=True)
+    with caplog.at_level(logging.INFO, logger="event_desk.worker"):
+        r2 = w.scan_kline_watches_once(only_rth_intraday=True)
     assert len(r2["events_created"]) == 1
+    assert f"kline watch {w_row['watch_id']} triggered: " in caplog.text and r2["events_created"][0] in caplog.text
     ev = store.get_event(r2["events_created"][0])
     assert ev is not None and ev["event_type"] == "KLINE_WATCH"
     assert "Breakout above 120.50" in ev["headline"]
