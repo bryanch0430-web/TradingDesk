@@ -22,8 +22,19 @@ VALID_CONDITIONS = frozenset(
     }
 )
 PRICE_REQUIRED_CONDITIONS = frozenset({"CLOSE_ABOVE", "CLOSE_BELOW", "BREAK_HIGH", "BREAK_LOW"})
-MAX_ACTIVE_WATCHES = 12
+DEFAULT_MAX_ACTIVE_WATCHES = 12  # only when desk.toml has no readable [watches].max_active
+MAX_ACTIVE_WATCHES_CEILING = 50  # worker.scan_kline_watches_once lists at most 50 active watches
 MAX_TTL_HOURS = 48
+
+
+def max_active_watches(cfg: dict | None) -> int:
+    """How many ACTIVE K-line watches the AI may hold: desk.toml [watches].max_active, clamped to 1..50."""
+    raw = ((cfg or {}).get("watches") or {}).get("max_active", DEFAULT_MAX_ACTIVE_WATCHES)
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_ACTIVE_WATCHES
+    return max(1, min(MAX_ACTIVE_WATCHES_CEILING, n))
 
 _D0 = Decimal("0")
 _D1 = Decimal("1")

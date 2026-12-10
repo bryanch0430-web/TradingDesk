@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import os
 from decimal import Decimal
 from types import SimpleNamespace
@@ -1523,7 +1524,16 @@ def test_local_env_loader_and_worker_fail_fast_without_api_key(tmp_path, monkeyp
         assert inserted and ev_id
 
     lines: list[str] = []
-    rc = desk_cli.worker_cmd(["--once", "--no-news", "--no-submit"], out=lines.append)
+    monkeypatch.setattr(settings, "LOGS", tmp_path / "logs")  # worker_cmd configures logging: never the real logs/desk
+    pkg_logger = logging.getLogger("event_desk")
+    saved = (list(pkg_logger.handlers), pkg_logger.propagate, pkg_logger.level)
+    try:
+        rc = desk_cli.worker_cmd(["--once", "--no-news", "--no-submit"], out=lines.append)
+    finally:  # undo configure_logging so later tests' caplog still sees event_desk records
+        for h in [h for h in pkg_logger.handlers if h not in saved[0]]:
+            pkg_logger.removeHandler(h)
+            h.close()
+        pkg_logger.propagate, pkg_logger.level = saved[1], saved[2]
     assert rc == 2
     assert template_env.exists()
     assert any("claude_cli fallback is disabled" in msg for msg in lines)

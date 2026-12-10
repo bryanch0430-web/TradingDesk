@@ -96,6 +96,11 @@ research_concurrency = 3      # parallel AI research workers (risk/broker submis
 api_host = "127.0.0.1"
 api_port = 8003
 
+[watches]                     # AI K-line watches (set_kline_watch)
+max_active = 20               # ACTIVE watches at once (1..50). Each 5m/1h watch adds about one IBKR historical-bar
+                              # request per minute (worker.watch_poll_seconds); go back to 16 if bars start coming
+                              # from the alpaca / yfinance fallbacks instead of ibkr_paper
+
 [macro]
 enabled = true
 symbols = ["^VIX", "^VIX3M", "^TNX", "^IRX", "^FVX", "DX-Y.NYB", "CL=F", "GC=F", "SI=F", "HYG", "TLT", "TIP", "SPY", "SMH", "XLF", "XBI", "IWM", "XLE", "GLD", "SLV", "IBIT", "ETHA"]

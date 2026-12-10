@@ -803,6 +803,7 @@ def _run_event_tool(
             created_utc=as_of_utc,
             expires_utc=exp,
             source_research_id=research_id,
+            max_active=watches.max_active_watches(cfg),
         )
     if name == "list_kline_watches":
         sym = str(args.get("symbol") or "").upper() or None

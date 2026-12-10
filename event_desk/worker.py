@@ -25,11 +25,14 @@ logger = logging.getLogger(__name__)
 
 
 def configure_logging(log_dir: Path | None = None) -> logging.Logger:
-    """Configure desk logger (stderr + logs/desk/worker.log); call from CLI commands only."""
+    """Configure the package logger (stderr WARNING+, logs/desk/worker.log INFO+); call from CLI commands only.
+
+    Modules log via getLogger(__name__) ("event_desk.worker", ...), so the handlers go on the package's top logger; the
+    file keeps its runtime name logs/desk/worker.log."""
     target_dir = Path(log_dir) if log_dir is not None else settings.LOGS
     target_dir.mkdir(parents=True, exist_ok=True)
     log_path = target_dir / "worker.log"
-    pkg_logger = logging.getLogger("desk")
+    pkg_logger = logging.getLogger(__name__.split(".")[0])  # "event_desk" (was "desk" before the package rename)
     pkg_logger.setLevel(logging.INFO)
     pkg_logger.propagate = False
     fmt = logging.Formatter("%(asctime)sZ %(levelname)s %(name)s: %(message)s")

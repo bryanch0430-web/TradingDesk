@@ -503,3 +503,34 @@ def test_nav_fetch_uses_its_own_client_and_lock():
     assert ibkr.CLIENT_ID_NAV not in (ibkr.CLIENT_ID_READ, ibkr.CLIENT_ID_TRADE)
     ex = ibkr.PaperExecutor(port=ibkr.PAPER_PORT, expected_account="DU1234567", ib_factory=lambda: None)
     assert ex._nav_lock is not ex._lock
+
+
+# --------------------------------------------------------------- K-line watch cap from desk.toml [watches].max_active
+
+
+def test_max_active_watches_reads_desk_toml_and_clamps():
+    from event_desk import watches
+
+    assert watches.max_active_watches(settings.load()) == 20  # desk.toml
+    assert watches.max_active_watches({}) == watches.DEFAULT_MAX_ACTIVE_WATCHES == 12
+    assert watches.max_active_watches({"watches": {"max_active": "abc"}}) == 12
+    assert watches.max_active_watches({"watches": {"max_active": 999}}) == 50
+    assert watches.max_active_watches({"watches": {"max_active": 0}}) == 1
+
+
+def test_set_kline_watch_uses_the_configured_cap(tmp_path):
+    cfg = settings.load()
+    cfg["watches"] = {"max_active": 2}
+    with store_mod.DeskStore(tmp_path / "t.db") as store:
+        md = _md(store)
+        for sym in ("SOXL", "TECL"):
+            _tool("set_kline_watch", {"symbol": sym, "timeframe": "5m", "condition": "CLOSE_ABOVE", "target_price": "60"}, md, store, cfg=cfg)
+        with pytest.raises(ValueError, match=r"maximum active kline watches reached \(2\)"):
+            _tool("set_kline_watch", {"symbol": "UPRO", "timeframe": "5m", "condition": "CLOSE_ABOVE", "target_price": "60"}, md, store, cfg=cfg)
+        again = _tool(  # updating a watch that already exists is allowed at the cap
+            "set_kline_watch", {"symbol": "SOXL", "timeframe": "5m", "condition": "CLOSE_ABOVE", "target_price": "61"}, md, store, cfg=cfg
+        )
+        assert str(again.get("target_price")) in ("61", "61.00")
+        cfg["watches"] = {"max_active": 3}
+        _tool("set_kline_watch", {"symbol": "UPRO", "timeframe": "5m", "condition": "CLOSE_ABOVE", "target_price": "60"}, md, store, cfg=cfg)
+        assert len(store.list_kline_watches(status="ACTIVE", limit=50)) == 3

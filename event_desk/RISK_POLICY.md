@@ -106,5 +106,6 @@ These are information for the model only. Nothing in `risk.py` enforces them. In
 Operational notes:
 
 - **NAV lock:** `get_etf_nav` holds only its own NAV lock (up to 3 s of streaming plus a 5 s connect timeout); quotes, holdings snapshots, reconcile and `submit_order` do not wait for it. Two NAV calls in one process run one after the other.
+- **K-line watch cap:** `[watches].max_active` in `desk.toml` (20; clamped to 1–50; 12 only if the key is missing) limits how many ACTIVE `set_kline_watch` alerts the AI may hold. Updating an existing watch is allowed at the cap. Each 5m/1h watch adds about one IBKR historical-bar request per minute; if `mtf_bars` start coming from `alpaca_iex` / yfinance instead of `ibkr_paper`, lower it to 16. It does not change order sizing or any risk limit.
 - **Quote sizes:** `Quote` now carries `bid_size` / `ask_size` (shares, `None` when IBKR gives none); they feed only the liquidity tool.
 - **Restart needed:** prompt version `desk-agent-v3.0`. A running worker and API keep the old code until restarted with `start_desk_all.bat`.

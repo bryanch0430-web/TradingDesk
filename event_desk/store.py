@@ -2022,6 +2022,7 @@ class DeskStore:
         created_utc: dt.datetime,
         expires_utc: dt.datetime,
         source_research_id: str | None = None,
+        max_active: int | None = None,
     ) -> dict:
         sym = release_guard.assert_allowed(symbol, context="store.upsert_kline_watch")
         tf = str(timeframe).strip().lower()
@@ -2050,9 +2051,14 @@ class DeskStore:
                         (target_price, target_pct, str(min_vol_ratio), note[:240], c_iso, e_iso, source_research_id, wid),
                     )
                 else:
+                    if max_active is None:  # callers pass watches.max_active_watches(cfg); lazy import avoids a cycle
+                        from event_desk.watches import DEFAULT_MAX_ACTIVE_WATCHES as max_active
                     cnt = self._conn.execute("SELECT COUNT(*) AS c FROM kline_watches WHERE status = 'ACTIVE'").fetchone()["c"]
-                    if cnt >= 12:
-                        raise ValueError("maximum active kline watches reached (12)")
+                    if cnt >= max_active:
+                        raise ValueError(
+                            f"maximum active kline watches reached ({max_active}); "
+                            "list_kline_watches and cancel_kline_watch one to free a slot"
+                        )
                     wid = new_id("kw")
                     self._conn.execute(
                         """
