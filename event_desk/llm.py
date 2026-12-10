@@ -1,0 +1,588 @@
+"""Model plumbing: parse and validate the model's decision object, and call the local `claude` CLI.
+
+The model decides freely (no fixed strategy); this module only fixes the output format and its limits.
+The agent loop that uses it is event_desk/agent.py. Nothing here can reach a broker.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+logger = logging.getLogger(__name__)
+
+ACTIONS = ("BUY", "SELL", "HOLD")
+OUTCOMES = ("OK", "HOLD", "INSUFFICIENT_DATA", "STALE_DATA")
+MAX_TOTAL_BUY_PCT = 100  # an account cannot allocate more than it has
+_SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)", re.I)
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_QUOTA_ERR_RE = re.compile(
+    r"(?:http\s*(?:402|429|529)\b|rate\s*limit|usage\s*limit|hit\s+your\s+limit|"
+    r"limit\s+reached|credit\s+balance|insufficient[_\s]+(?:quota|balance)|"
+    r"out\s+of\s+tokens|token\s+limit|too\s+many\s+requests|overloaded|\bquota\b)",
+    re.IGNORECASE,
+)
+
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+ANTHROPIC_VERSION = "2023-06-01"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-5"
+POE_URL = "https://api.poe.com/v1/chat/completions"
+DEFAULT_POE_MODEL = "Claude-Sonnet-4.5"
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+QWEN_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
+DEFAULT_QWEN_MODEL = "qwen-plus"
+
+ANTHROPIC_KEY_ENVS = ("DESK_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY")
+POE_KEY_ENVS = ("DESK_POE_API_KEY", "POE_API_KEY")
+DEEPSEEK_KEY_ENVS = ("DESK_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY")
+QWEN_KEY_ENVS = ("DESK_QWEN_API_KEY", "QWEN_API_KEY", "DASHSCOPE_API_KEY")
+DEFAULT_FALLBACK_PROVIDERS = ("deepseek_api", "qwen_api", "poe_api")
+MAX_HTTP_BYTES = 2_000_000
+
+_COOLDOWN_LOCK = threading.RLock()
+_COOLDOWN_UNTIL: dict[str, float] = {}
+
+
+def clear_cooldowns() -> None:
+    """Clear provider rate/quota cooldown timers (useful for tests)."""
+    with _COOLDOWN_LOCK:
+        _COOLDOWN_UNTIL.clear()
+
+
+def _strip_think_tags(text: str) -> str:
+    return _THINK_RE.sub("", text or "").strip()
+
+
+def is_quota_or_rate_error(err: Exception | str) -> bool:
+    """Return True if an error indicates token/usage quota exhaustion, billing limit, or HTTP 429/529."""
+    return bool(_QUOTA_ERR_RE.search(str(err or "")))
+
+
+def extract_json(text: str) -> dict:
+    a, b = text.find("{"), text.rfind("}")
+    if a < 0 or b <= a:
+        raise ValueError("no JSON object in the model reply")
+    obj = json.loads(text[a : b + 1])
+    if not isinstance(obj, dict):
+        raise ValueError("model reply is not a JSON object")
+    return obj
+
+
+def validate(obj: dict, universe: set[str], held: set[str], max_pct: int) -> tuple[dict, list[str]]:
+    """Keep only well-formed decisions; return (clean object, list of rejections)."""
+    errors: list[str] = []
+    outcome = str(obj.get("outcome") or "OK").upper()
+    if outcome not in OUTCOMES:
+        outcome = "OK"
+    clean = {
+        "outcome": outcome,
+        "market_view": str(obj.get("market_view") or "")[:400],
+        "no_trade_reason": (str(obj["no_trade_reason"])[:400] if obj.get("no_trade_reason") else None),
+        "decisions": [],
+    }
+    raw = obj.get("decisions")
+    if not isinstance(raw, list):
+        return clean, ["'decisions' is missing or not a list"]
+    for i, d in enumerate(raw):
+        if not isinstance(d, dict):
+            errors.append(f"decision {i}: not an object")
+            continue
+        sym, act = str(d.get("symbol") or "").upper(), str(d.get("action") or "").upper()
+        if act not in ACTIONS:
+            errors.append(f"decision {i} ({sym}): unknown action {act!r}")
+            continue
+        if act in ("BUY", "HOLD") and sym not in universe:
+            errors.append(f"decision {i}: {act} {sym} is outside the universe")
+            continue
+        if act == "SELL" and sym not in held:
+            errors.append(f"decision {i}: {act} {sym} but it is not held")
+            continue
+        if any(x["symbol"] == sym for x in clean["decisions"]):
+            errors.append(f"decision {i}: {sym} appears more than once")
+            continue
+        try:
+            raw_size = d.get("target_exposure_pct") if d.get("size_pct") is None else d.get("size_pct")
+            size = float(raw_size or 0)
+            conv = float(d.get("conviction") or 0)
+            days = int(d.get("holding_days") or 0)
+            stop = float(d.get("stop_pct") or 0)
+            prop_qty = int(d["proposed_qty"]) if d.get("proposed_qty") is not None else None
+        except (TypeError, ValueError, OverflowError):
+            errors.append(f"decision {i} ({sym}): non-numeric field")
+            continue
+        if (
+            not math.isfinite(size)
+            or not math.isfinite(conv)
+            or not math.isfinite(stop)
+            or not (0 <= size <= max_pct)
+            or not (0 <= conv <= 1)
+            or days < 0
+            or not (0 <= stop <= 100)
+            or (prop_qty is not None and prop_qty < 0)
+        ):
+            errors.append(f"decision {i} ({sym}): a number is out of range")
+            continue
+        if act == "BUY":
+            total = sum(x["size_pct"] for x in clean["decisions"] if x["action"] == "BUY")
+            if total + size > MAX_TOTAL_BUY_PCT:
+                errors.append(f"decision {i} ({sym}): total BUY size would exceed {MAX_TOTAL_BUY_PCT}% of the account")
+                continue
+        item = {
+            "symbol": sym,
+            "action": act,
+            "size_pct": size,
+            "holding_days": days,
+            "stop_pct": stop,
+            "conviction": conv,
+            "evidence": [str(x)[:60] for x in (d.get("evidence") or [])][:12],
+            "rationale": str(d.get("rationale") or "")[:300],
+        }
+        if prop_qty is not None:
+            item["proposed_qty"] = prop_qty
+        clean["decisions"].append(item)
+    return clean, errors
+
+
+def call_claude_cli(system: str, user: str, model: str, timeout: int) -> dict:
+    """One headless call with every tool disabled, run from an empty temp folder."""
+    exe = shutil.which("claude")
+    if not exe:
+        raise RuntimeError("the `claude` command is not on PATH")
+    cmd = [exe, "-p", "--output-format", "json", "--no-session-persistence", "--system-prompt", system]
+    if model:
+        cmd += ["--model", model]
+    cmd += ["--tools", ""]
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT") and not (_SECRET_ENV.search(k) and not k.startswith("ANTHROPIC_"))
+    }
+    with tempfile.TemporaryDirectory(prefix="desk_llm_", ignore_cleanup_errors=True) as tmp:
+        r = subprocess.run(cmd, input=user, capture_output=True, text=True, encoding="utf-8", timeout=timeout, cwd=tmp, env=env)
+    if r.returncode != 0:
+        raise RuntimeError(f"claude exited {r.returncode}: {(r.stderr or r.stdout)[:300]}")
+    outer = json.loads(r.stdout)
+    if outer.get("is_error"):
+        raise RuntimeError(f"claude reported an error: {str(outer.get('result'))[:300]}")
+    return {"text": str(outer.get("result") or ""), "models": sorted((outer.get("modelUsage") or {}).keys())}
+
+
+def _env_key(names: tuple[str, ...]) -> str:
+    for n in names:
+        v = os.environ.get(n, "").strip()
+        if v:
+            return v
+    return ""
+
+
+def _scrub(text: str, secret: str) -> str:
+    return text.replace(secret, "<redacted>") if secret else text
+
+
+def _post_json(url: str, headers: dict[str, str], payload: dict, timeout: int, secret: str, opener=None) -> dict:
+    raw_req = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=raw_req, headers=headers, method="POST")
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=timeout) as r:
+            raw = r.read(MAX_HTTP_BYTES)
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read(1000).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        raise RuntimeError(_scrub(f"HTTP {exc.code}: {body[:250]}", secret)) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(_scrub(f"{type(exc).__name__}: {exc}", secret)) from None
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise RuntimeError("LLM API reply is not valid JSON") from None
+
+
+def call_anthropic_api(
+    system: str,
+    user: str,
+    model: str = DEFAULT_ANTHROPIC_MODEL,
+    timeout: int = 120,
+    *,
+    api_key: str | None = None,
+    opener=None,
+) -> dict:
+    """Call Anthropic Messages API directly via HTTPS (no external SDK required)."""
+    key = (api_key or _env_key(ANTHROPIC_KEY_ENVS)).strip()
+    if not key:
+        raise RuntimeError("ANTHROPIC_API_KEY / DESK_ANTHROPIC_API_KEY is not set")
+    mdl = (model or DEFAULT_ANTHROPIC_MODEL).strip()
+    headers = {
+        "x-api-key": key,
+        "anthropic-version": ANTHROPIC_VERSION,
+        "content-type": "application/json",
+    }
+    payload = {
+        "model": mdl,
+        "max_tokens": 1200,
+        "temperature": 0,
+        "system": system,
+        "messages": [{"role": "user", "content": user}],
+    }
+    resp = _post_json(ANTHROPIC_URL, headers, payload, timeout, key, opener=opener)
+    blocks = resp.get("content") or []
+    texts = [str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
+    return {"text": "\n".join(texts).strip(), "models": [str(resp.get("model") or mdl)]}
+
+
+def _call_openai_compat(
+    *,
+    url: str,
+    api_key: str,
+    missing_key_msg: str,
+    model: str,
+    default_model: str,
+    system: str,
+    user: str,
+    timeout: int = 120,
+    opener=None,
+) -> dict:
+    """Call an OpenAI-compatible Chat Completions endpoint over HTTPS."""
+    key = (api_key or "").strip()
+    if not key:
+        raise RuntimeError(missing_key_msg)
+    mdl = (model or default_model).strip()
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "content-type": "application/json",
+    }
+    payload = {
+        "model": mdl,
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    resp = _post_json(url, headers, payload, timeout, key, opener=opener)
+    choices = resp.get("choices") or []
+    msg = (choices[0].get("message") or {}) if choices else {}
+    return {"text": _strip_think_tags(str(msg.get("content") or "")), "models": [str(resp.get("model") or mdl)]}
+
+
+def call_poe_api(
+    system: str,
+    user: str,
+    model: str = DEFAULT_POE_MODEL,
+    timeout: int = 120,
+    *,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    opener=None,
+) -> dict:
+    """Call Poe OpenAI-compatible Chat Completions API via HTTPS."""
+    return _call_openai_compat(
+        url=(base_url or POE_URL).strip(),
+        api_key=api_key or _env_key(POE_KEY_ENVS),
+        missing_key_msg="POE_API_KEY / DESK_POE_API_KEY is not set",
+        model=model,
+        default_model=DEFAULT_POE_MODEL,
+        system=system,
+        user=user,
+        timeout=timeout,
+        opener=opener,
+    )
+
+
+def call_deepseek_api(
+    system: str,
+    user: str,
+    model: str = DEFAULT_DEEPSEEK_MODEL,
+    timeout: int = 120,
+    *,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    opener=None,
+) -> dict:
+    """Call DeepSeek OpenAI-compatible Chat Completions API via HTTPS."""
+    return _call_openai_compat(
+        url=(base_url or DEEPSEEK_URL).strip(),
+        api_key=api_key or _env_key(DEEPSEEK_KEY_ENVS),
+        missing_key_msg="DEEPSEEK_API_KEY / DESK_DEEPSEEK_API_KEY is not set",
+        model=model,
+        default_model=DEFAULT_DEEPSEEK_MODEL,
+        system=system,
+        user=user,
+        timeout=timeout,
+        opener=opener,
+    )
+
+
+def call_qwen_api(
+    system: str,
+    user: str,
+    model: str = DEFAULT_QWEN_MODEL,
+    timeout: int = 120,
+    *,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    opener=None,
+) -> dict:
+    """Call Qwen (Alibaba DashScope) OpenAI-compatible Chat Completions API via HTTPS."""
+    return _call_openai_compat(
+        url=(base_url or QWEN_URL).strip(),
+        api_key=api_key or _env_key(QWEN_KEY_ENVS),
+        missing_key_msg="QWEN_API_KEY / DASHSCOPE_API_KEY / DESK_QWEN_API_KEY is not set",
+        model=model,
+        default_model=DEFAULT_QWEN_MODEL,
+        system=system,
+        user=user,
+        timeout=timeout,
+        opener=opener,
+    )
+
+
+def select_model(
+    cfg: dict | None = None,
+    *,
+    trigger_type: str = "",
+    market_session: str = "",
+    trigger_source: str = "",
+) -> str:
+    """Route routine media news to fast_model (Haiku) and MTF/K-line/exits/official macro to Sonnet."""
+    lcfg = (cfg or {}).get("llm", {})
+    explicit = str(lcfg.get("model") or "").strip()
+    if explicit:
+        return explicit
+    info = active_provider_info(cfg)
+    eff = info["effective_provider"]
+    trig = str(trigger_type or "").upper()
+    sess = str(market_session or "").upper()
+    src = str(trigger_source or "").strip().lower()
+    high_impact = {
+        str(s).strip().lower()
+        for s in (lcfg.get("high_impact_sources") or ["fed_press", "bls_news", "sec_press", "sec_edgar_8k", "fda_press", "eia_today"])
+    }
+    is_high_impact_news = trig in ("NEWS", "REVALIDATE_RTH") and src in high_impact
+    is_fast_task = trig in ("NEWS", "REVALIDATE_RTH") and not is_high_impact_news
+    is_intraday = trig in ("MTF_SETUP", "KLINE_WATCH") or is_high_impact_news or (trig in ("NEWS", "REVALIDATE_RTH") and sess == "RTH")
+
+    if eff == "anthropic_api":
+        if is_fast_task and str(lcfg.get("anthropic_fast_model") or "").strip():
+            return str(lcfg["anthropic_fast_model"]).strip()
+        key = "anthropic_intraday_model" if is_intraday else "anthropic_postclose_model"
+        return str(lcfg.get(key) or lcfg.get("anthropic_model") or DEFAULT_ANTHROPIC_MODEL)
+    if eff == "poe_api":
+        if is_fast_task and str(lcfg.get("poe_fast_model") or "").strip():
+            return str(lcfg["poe_fast_model"]).strip()
+        key = "poe_intraday_model" if is_intraday else "poe_postclose_model"
+        return str(lcfg.get(key) or lcfg.get("poe_model") or DEFAULT_POE_MODEL)
+    if eff == "deepseek_api":
+        if is_fast_task and str(lcfg.get("deepseek_fast_model") or "").strip():
+            return str(lcfg["deepseek_fast_model"]).strip()
+        return str(lcfg.get("deepseek_model") or DEFAULT_DEEPSEEK_MODEL)
+    if eff == "qwen_api":
+        if is_fast_task and str(lcfg.get("qwen_fast_model") or "").strip():
+            return str(lcfg["qwen_fast_model"]).strip()
+        return str(lcfg.get("qwen_model") or DEFAULT_QWEN_MODEL)
+    if is_fast_task and str(lcfg.get("fast_model") or "").strip():
+        return str(lcfg["fast_model"]).strip()
+    key = "intraday_model" if is_intraday else "postclose_model"
+    return str(lcfg.get(key) or "")
+
+
+def _provider_available(name: str) -> bool:
+    if name == "anthropic_api":
+        return bool(_env_key(ANTHROPIC_KEY_ENVS))
+    if name == "poe_api":
+        return bool(_env_key(POE_KEY_ENVS))
+    if name == "deepseek_api":
+        return bool(_env_key(DEEPSEEK_KEY_ENVS))
+    if name == "qwen_api":
+        return bool(_env_key(QWEN_KEY_ENVS))
+    if name == "claude_cli":
+        return bool(shutil.which("claude"))
+    return False
+
+
+def active_provider_info(cfg: dict | None = None) -> dict:
+    """Resolve effective LLM provider and configured fallback chain without exposing API keys."""
+    lcfg = (cfg or {}).get("llm", {})
+    pref = str(lcfg.get("provider") or "api").strip().lower()
+    has_anthropic = bool(_env_key(ANTHROPIC_KEY_ENVS))
+    has_poe = bool(_env_key(POE_KEY_ENVS))
+    has_deepseek = bool(_env_key(DEEPSEEK_KEY_ENVS))
+    has_qwen = bool(_env_key(QWEN_KEY_ENVS))
+    has_cli = bool(shutil.which("claude"))
+
+    if pref == "api":
+        if has_anthropic:
+            eff = "anthropic_api"
+        elif has_poe:
+            eff = "poe_api"
+        elif has_deepseek:
+            eff = "deepseek_api"
+        elif has_qwen:
+            eff = "qwen_api"
+        else:
+            eff = "unconfigured"
+    elif pref == "auto":
+        if has_anthropic:
+            eff = "anthropic_api"
+        elif has_poe:
+            eff = "poe_api"
+        elif has_deepseek:
+            eff = "deepseek_api"
+        elif has_qwen:
+            eff = "qwen_api"
+        else:
+            eff = "claude_cli"
+    else:
+        eff = pref
+
+    if eff == "anthropic_api":
+        mdl = str(lcfg.get("model") or lcfg.get("anthropic_model") or DEFAULT_ANTHROPIC_MODEL)
+        intra_m = str(lcfg.get("model") or lcfg.get("anthropic_intraday_model") or mdl)
+        post_m = str(lcfg.get("model") or lcfg.get("anthropic_postclose_model") or mdl)
+        fast_m = str(lcfg.get("model") or lcfg.get("anthropic_fast_model") or intra_m)
+        configured = has_anthropic
+    elif eff == "poe_api":
+        mdl = str(lcfg.get("model") or lcfg.get("poe_model") or DEFAULT_POE_MODEL)
+        intra_m = str(lcfg.get("model") or lcfg.get("poe_intraday_model") or mdl)
+        post_m = str(lcfg.get("model") or lcfg.get("poe_postclose_model") or mdl)
+        fast_m = str(lcfg.get("model") or lcfg.get("poe_fast_model") or intra_m)
+        configured = has_poe
+    elif eff == "deepseek_api":
+        mdl = str(lcfg.get("model") or lcfg.get("deepseek_model") or DEFAULT_DEEPSEEK_MODEL)
+        intra_m = mdl
+        post_m = mdl
+        fast_m = str(lcfg.get("model") or lcfg.get("deepseek_fast_model") or mdl)
+        configured = has_deepseek
+    elif eff == "qwen_api":
+        mdl = str(lcfg.get("model") or lcfg.get("qwen_model") or DEFAULT_QWEN_MODEL)
+        intra_m = mdl
+        post_m = mdl
+        fast_m = str(lcfg.get("model") or lcfg.get("qwen_fast_model") or mdl)
+        configured = has_qwen
+    elif eff == "unconfigured":
+        mdl = f"{DEFAULT_ANTHROPIC_MODEL} | {DEFAULT_POE_MODEL} | {DEFAULT_DEEPSEEK_MODEL} | {DEFAULT_QWEN_MODEL}"
+        fast_m, intra_m, post_m = mdl, mdl, mdl
+        configured = False
+    else:
+        mdl = str(lcfg.get("model") or "claude-cli-default")
+        intra_m = str(lcfg.get("model") or lcfg.get("intraday_model") or mdl)
+        post_m = str(lcfg.get("model") or lcfg.get("postclose_model") or mdl)
+        fast_m = str(lcfg.get("model") or lcfg.get("fast_model") or intra_m)
+        configured = has_cli
+
+    raw_fbs = lcfg.get("fallback_providers")
+    fb_list = list(DEFAULT_FALLBACK_PROVIDERS) if raw_fbs is None else [str(x).strip().lower() for x in raw_fbs]
+    configured_fallbacks: list[str] = []
+    for p in fb_list:
+        if p and p != eff and p not in configured_fallbacks and _provider_available(p):
+            configured_fallbacks.append(p)
+
+    return {
+        "configured_mode": pref,
+        "effective_provider": eff,
+        "model": mdl,
+        "routing": {"fast_model": fast_m, "intraday_model": intra_m, "postclose_model": post_m},
+        "key_or_cli_present": configured,
+        "available_keys": {
+            "anthropic_api": has_anthropic,
+            "poe_api": has_poe,
+            "deepseek_api": has_deepseek,
+            "qwen_api": has_qwen,
+            "claude_cli": has_cli,
+        },
+        "configured_fallbacks": configured_fallbacks,
+    }
+
+
+def _build_single_caller(provider: str, cfg: dict, timeout: int, *, model_override: str = ""):
+    lcfg = (cfg or {}).get("llm", {})
+    override = model_override.strip()
+    if provider == "anthropic_api":
+        mdl = override or str(lcfg.get("model") or lcfg.get("anthropic_model") or DEFAULT_ANTHROPIC_MODEL)
+        return lambda s, u: call_anthropic_api(s, u, mdl, timeout)
+    if provider == "poe_api":
+        mdl = override or str(lcfg.get("model") or lcfg.get("poe_model") or DEFAULT_POE_MODEL)
+        url = str(lcfg.get("poe_base_url") or POE_URL)
+        return lambda s, u: call_poe_api(s, u, mdl, timeout, base_url=url)
+    if provider == "deepseek_api":
+        mdl = override or str(lcfg.get("deepseek_model") or DEFAULT_DEEPSEEK_MODEL)
+        url = str(lcfg.get("deepseek_base_url") or DEEPSEEK_URL)
+        return lambda s, u: call_deepseek_api(s, u, mdl, timeout, base_url=url)
+    if provider == "qwen_api":
+        mdl = override or str(lcfg.get("qwen_model") or DEFAULT_QWEN_MODEL)
+        url = str(lcfg.get("qwen_base_url") or QWEN_URL)
+        return lambda s, u: call_qwen_api(s, u, mdl, timeout, base_url=url)
+    if provider == "claude_cli":
+        mdl = override or str(lcfg.get("model") or "")
+        return lambda s, u: call_claude_cli(s, u, mdl, timeout)
+    raise ValueError(f"unknown llm.provider {provider!r}")
+
+
+def make_caller(cfg: dict, *, model_override: str | None = None, clock=time.monotonic):
+    """Build the stateless `(system, user) -> dict` caller with automatic quota/rate-limit fallbacks."""
+    info = active_provider_info(cfg)
+    lcfg = (cfg or {}).get("llm", {})
+    timeout = int(lcfg.get("timeout_seconds", 120))
+    eff = info["effective_provider"]
+    override = (model_override or "").strip()
+    if eff == "unconfigured":
+        raise RuntimeError(
+            "No LLM API key configured (claude_cli disabled). "
+            "Set ANTHROPIC_API_KEY, POE_API_KEY, DEEPSEEK_API_KEY, or QWEN_API_KEY in environment or data/desk/.env."
+        )
+
+    primary_fn = _build_single_caller(eff, cfg, timeout, model_override=override)
+    fallbacks = list(info.get("configured_fallbacks") or [])
+    if not fallbacks:
+        return primary_fn
+
+    cooldown_s = max(0.0, float(lcfg.get("fallback_cooldown_seconds", 300)))
+    chain: list[tuple[str, object]] = [(eff, primary_fn)]
+    for fb_name in fallbacks:
+        chain.append((fb_name, _build_single_caller(fb_name, cfg, timeout, model_override="")))
+
+    def resilient_caller(system: str, user: str) -> dict:
+        now = clock()
+        active: list[tuple[str, object]] = []
+        skipped: list[tuple[str, object]] = []
+        with _COOLDOWN_LOCK:
+            for pname, fn in chain:
+                until = _COOLDOWN_UNTIL.get(pname, 0.0)
+                if now < until:
+                    skipped.append((pname, fn))
+                else:
+                    active.append((pname, fn))
+        ordered = active + skipped
+        last_exc: Exception | None = None
+        for idx, (pname, fn) in enumerate(ordered):
+            try:
+                res = fn(system, user)
+                with _COOLDOWN_LOCK:
+                    _COOLDOWN_UNTIL.pop(pname, None)
+                return res
+            except Exception as exc:
+                last_exc = exc
+                if not is_quota_or_rate_error(exc) or idx == len(ordered) - 1:
+                    raise
+                if cooldown_s > 0:
+                    with _COOLDOWN_LOCK:
+                        _COOLDOWN_UNTIL[pname] = clock() + cooldown_s
+                logger.warning("LLM provider %s hit token/rate limit (%s); falling back", pname, exc)
+        assert last_exc is not None
+        raise last_exc
+
+    return resilient_caller

@@ -1,0 +1,413 @@
+# desk: event-driven leveraged-ETF watch desk & IBKR paper auto-trading system.
+# IBKR PAPER account only (port 4002, DU... account). No code path reaches a live account.
+
+[prices]
+history_calendar_days = 420   # about 290 daily bars; the Massive Basic plan serves two years
+spacing_seconds = 13          # Basic plan: 5 requests per minute
+
+[trigger]
+min_alerts = 1                # call the LLM when at least this many alerts fired on the universe
+min_new_news = 5              # legacy batch trigger threshold (event worker triggers immediately per matched news)
+news_lookback_hours = 48
+
+[llm]
+provider = "claude_cli"       # "claude_cli" (use local Claude CLI first), "api" (ANTHROPIC_API_KEY > POE_API_KEY),
+                              # "auto", "anthropic_api", or "poe_api"
+model = ""                    # non-empty overrides fast/intraday/postclose routing below
+fast_model = "claude-haiku-5-5"               # fast screening for routine media NEWS & REVALIDATE_RTH
+intraday_model = "claude-sonnet-5-5"          # MTF_SETUP & official high-impact news (Fed/BLS/SEC 8-K/FDA/EIA)
+postclose_model = "claude-sonnet-5-5"         # KLINE_ALERT & POSITION_EXIT deep review
+high_impact_sources = ["fed_press", "bls_news", "sec_press", "sec_edgar_8k", "fda_press", "eia_today"]
+anthropic_model = "claude-sonnet-5-5"
+anthropic_fast_model = "claude-haiku-5-5"
+anthropic_intraday_model = "claude-sonnet-5-5"
+anthropic_postclose_model = "claude-sonnet-5-5"
+poe_model = "Claude-Sonnet-4.5"
+fallback_providers = ["deepseek_api", "qwen_api", "poe_api"]  # auto-fallback when primary hits token/rate limits
+fallback_cooldown_seconds = 300
+deepseek_model = "deepseek-chat"
+deepseek_base_url = "https://api.deepseek.com/chat/completions"
+qwen_model = "qwen-plus"
+qwen_base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
+timeout_seconds = 120
+max_news_items = 40
+max_position_pct = 25         # cap per symbol, percent of NetLiquidation (includes existing position + in-flight buys)
+max_steps = 8                 # tool calls the agent may make before it must decide
+require_tool_before_trade = true  # prevent 0-tool BUY/SELL hallucinations; HOLD may decide from preloaded context
+
+[holdings]
+source = "ibkr_paper"         # "ibkr_paper" (IB Gateway paper, read-only snapshot) or "csv" (data/desk/holdings.csv)
+
+[execution]
+mode = "paper_submit"         # "paper_submit" or "log_only". Live trading does not exist here.
+port = 4002                   # IB Gateway paper. event_desk/ibkr.py refuses every other port and every non-DU account.
+paper_account = ""            # required for paper_submit unless DESK_PAPER_ACCOUNT env var is set (must start with DU)
+max_drawdown_pct = 30         # no new order once net liquidation is this far below first-seen baseline
+                              # (data/desk/paper_baseline.json; delete it to reset). Kill switch: python -m event_desk kill
+extended_hours_enabled = false
+moo_cutoff_minutes_before_open = 5
+moo_proposal_ttl_hours = 18
+
+[intraday]
+max_spread_bps = 50           # max (ask - bid) / mid in bps allowed for intraday marketable limit orders
+max_quote_age_seconds = 15    # quote older than this is rejected; never falls back to yesterday's close
+proposal_ttl_seconds = 60     # AI decision older than this is expired for intraday execution
+limit_slippage_bps = 25       # collar added to ask (BUY) or subtracted from bid (SELL)
+cancel_after_seconds = 90     # cancel unfilled intraday LMT/DAY order after this many seconds
+revalidate_delay_seconds = 60 # wait after RTH open before revalidating pre/after-hours news
+pre_post_max_news_age_hours = 16
+quote_source = "ibkr_paper"
+quote_fallback = "alpaca_iex" # "" (disabled) or "alpaca_iex" (free IEX live bid/ask when IBKR lacks subscription)
+alpaca_feed = "iex"           # "iex" (free) or "sip" (paid)
+intraday_bars_source = "ibkr_paper"
+
+[worker]
+rss_poll_seconds = 30
+massive_news_poll_seconds = 120
+macro_poll_seconds = 300
+reconcile_interval_seconds = 15
+exits_poll_seconds = 20
+holdings_cache_seconds = 15
+daily_prices_poll_seconds = 1800
+kline_scan_seconds = 300
+watch_poll_seconds = 60
+research_timeout_seconds = 120
+research_concurrency = 3      # parallel AI research workers (risk/broker submission stays serialized)
+api_host = "127.0.0.1"
+api_port = 8003
+
+[macro]
+enabled = true
+symbols = ["^VIX", "^VIX3M", "^TNX", "^IRX", "^FVX", "DX-Y.NYB", "CL=F", "GC=F", "SI=F", "HYG", "TLT", "TIP", "SPY", "SMH", "XLF", "XBI", "IWM", "XLE", "GLD", "SLV", "IBIT", "ETHA"]
+fred_enabled = true
+fred_series = ["DFII10", "T10YIE"]
+
+[calendar]
+enabled = true
+horizon_hours = 72
+high_impact_warning_hours = 24
+
+[intel]
+extended_hours_enabled = true
+options_enabled = true
+cot_enabled = true
+cot_cache_seconds = 21600
+
+[profitability]
+target_daily_risk_pct = 0.75   # volatility-targeted suggested cap per position (never exceeds max_position_pct)
+default_trailing_stop_pct = 6.0
+default_take_profit_pct = 12.0 # 0 disables automatic take-profit exit trigger
+inverse_max_holding_days = 3   # short/inverse 3x ETFs decay rapidly; cap holding horizon
+
+[mtf]
+enabled = true
+scan_enabled = true
+scan_interval_seconds = 300
+ma_window = 20
+pullback_band_pct = 0.45
+max_5m_extension_pct = 1.50
+min_rsi_div_vol_ratio = 0.75
+cooldown_minutes = 60
+allow_yfinance_fallback = true
+
+[news]
+max_trigger_news_age_hours = 6
+max_pending_news_age_hours = 4
+noise_sources = [
+  "the motley fool",
+  "zacks investment research",
+  "globenewswire",
+  "accesswire",
+  "pr newswire",
+  "business wire",
+  "investorplace",
+  "tipranks",
+  "24/7 wall st",
+  "chartmill",
+]
+noise_title_patterns = [
+  "law firm",
+  "class action",
+  "encouraged to contact",
+  "shareholder alert",
+  "investor alert",
+  "market forecast to grow",
+  "market size",
+  "market report",
+  "should you buy",
+  "here's what i'm doing",
+  "better buy",
+  "stocks to buy",
+  "reasons to buy",
+  "motley fool",
+  "yieldmax",
+  "declares $",
+  "on your investing radar",
+  "strong etf right now",
+  "is it a real bargain",
+  "what $500,000",
+  "option income strategy etf",
+]
+massive_tickers = ["SPY", "TLT", "NVDA", "AMD", "SMH", "XLF", "XBI", "IWM", "XLE", "GLD", "SLV", "IBIT", "ETHA"]
+massive_limit = 15
+massive_tickers_per_poll = 3
+
+[news.sec_edgar]
+enabled = true
+user_agent = "DeskEventResearch research@desk-etf-app.org"
+count = 40
+poll_seconds = 90
+
+[news.finnhub]
+enabled = true
+poll_seconds = 60
+company_tickers = ["NVDA", "AMD", "AAPL", "MSFT", "JPM", "XOM", "GLD", "SLV", "COIN", "MSTR", "IBIT", "ETHA"]
+tickers_per_poll = 2
+
+[[news.rss]]
+name = "fed_press"
+url = "https://www.federalreserve.gov/feeds/press_all.xml"
+[[news.rss]]
+name = "bls_news"
+url = "https://www.bls.gov/feed/bls_latest.rss"
+[[news.rss]]
+name = "sec_press"
+url = "https://www.sec.gov/news/pressreleases.rss"
+[[news.rss]]
+name = "fda_press"
+url = "https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/press-releases/rss.xml"
+[[news.rss]]
+name = "eia_today"
+url = "https://www.eia.gov/rss/todayinenergy.xml"
+[[news.rss]]
+name = "cnbc_top"
+url = "https://www.cnbc.com/id/100003114/device/rss/rss.html"
+[[news.rss]]
+name = "cnbc_markets"
+url = "https://www.cnbc.com/id/20910258/device/rss/rss.html"
+[[news.rss]]
+name = "cnbc_tech"
+url = "https://www.cnbc.com/id/19854910/device/rss/rss.html"
+[[news.rss]]
+name = "cnbc_finance"
+url = "https://www.cnbc.com/id/10000664/device/rss/rss.html"
+[[news.rss]]
+name = "cnbc_energy"
+url = "https://www.cnbc.com/id/19836768/device/rss/rss.html"
+[[news.rss]]
+name = "marketwatch_top"
+url = "https://feeds.content.dowjones.io/public/rss/mw_topstories"
+[[news.rss]]
+name = "marketwatch_pulse"
+url = "https://feeds.content.dowjones.io/public/rss/mw_marketpulse"
+[[news.rss]]
+name = "yahoo_finance_top"
+url = "https://finance.yahoo.com/news/rssindex"
+[[news.rss]]
+name = "investing_commodities"
+url = "https://www.investing.com/rss/news_11.rss"
+[[news.rss]]
+name = "investing_markets"
+url = "https://www.investing.com/rss/news_25.rss"
+[[news.rss]]
+name = "investing_economy"
+url = "https://www.investing.com/rss/news_14.rss"
+[[news.rss]]
+name = "seekingalpha_currents"
+url = "https://seekingalpha.com/market_currents.xml"
+[[news.rss]]
+name = "coindesk"
+url = "https://www.coindesk.com/arc/outboundfeeds/rss/"
+
+# Theme associations: map news tickers/keywords to leveraged ETF themes without presetting direction.
+[[taxonomy]]
+theme = "Semiconductors"
+tickers = ["AMD", "NVDA", "AVGO", "TSM", "INTC", "QCOM", "MU", "ASML", "AMAT", "LRCX", "KLAC", "TXN", "MRVL", "ARM", "SMH", "SOXX", "SOXL", "SOXS"]
+keywords = ["semiconductor", "semiconductors", "chipmaker", "chipmakers", "foundry", "wafer", "gpu", "ai chip", "hbm", "dram", "nand"]
+
+[[taxonomy]]
+theme = "S&P 500"
+tickers = ["SPY", "UPRO", "SPXU", "SPX", "IVV", "VOO"]
+keywords = ["s&p 500", "s&p500", "federal reserve", "fomc", "powell", "cpi", "ppi", "inflation", "nonfarm", "payroll", "payrolls", "consumer price", "producer price", "unemployment", "treasury yield", "rate cut", "rate hike", "gdp", "pce"]
+
+[[taxonomy]]
+theme = "Technology"
+tickers = ["XLK", "TECL", "TECS", "CRM", "ORCL", "ADBE", "NOW", "PLTR", "CSCO", "IBM"]
+keywords = ["software", "cloud computing", "cybersecurity", "enterprise tech"]
+
+[[taxonomy]]
+theme = "Financials"
+tickers = ["XLF", "FAS", "FAZ", "JPM", "BAC", "WFC", "GS", "MS", "BLK", "SCHW", "KRE"]
+keywords = ["banking", "banks", "regional bank", "regional banks", "net interest", "fdic", "credit card", "wall street"]
+
+[[taxonomy]]
+theme = "Biotech"
+tickers = ["XBI", "IBB", "LABU", "LABD", "AMGN", "GILD", "VRTX", "REGN", "MRNA", "BIIB"]
+keywords = ["biotech", "biotechnology", "fda", "clinical trial", "phase 3", "phase 2", "drug approval", "gene therapy"]
+
+[[taxonomy]]
+theme = "Small caps"
+tickers = ["IWM", "RUT", "TNA", "TZA", "VTWO"]
+keywords = ["russell 2000", "small cap", "small-cap", "small caps"]
+
+[[taxonomy]]
+theme = "Energy"
+tickers = ["XLE", "ERX", "ERY", "XOM", "CVX", "SLB", "COP", "OXY", "USO"]
+keywords = ["crude oil", "brent", "wti", "opec", "opec+", "natural gas", "oil price", "refinery", "shale", "eia", "petroleum", "gasoline inventories"]
+
+[[taxonomy]]
+theme = "Gold"
+tickers = ["GLD", "IAU", "UGL", "GLL", "GDX", "GDXJ", "NEM", "GOLD", "AEM", "WPM"]
+keywords = ["gold price", "gold prices", "spot gold", "gold futures", "bullion", "gold etf", "gold miners", "central bank gold", "precious metals", "comex gold"]
+
+[[taxonomy]]
+theme = "Silver"
+tickers = ["SLV", "SIVR", "AGQ", "ZSL", "SIL", "PAAS", "HL", "CDE"]
+keywords = ["silver price", "silver prices", "spot silver", "silver futures", "silver etf", "silver miners", "comex silver", "precious metals"]
+
+[[taxonomy]]
+theme = "Treasuries"
+tickers = ["TLT", "TMF", "TMV", "IEF", "SHY", "ZROZ", "EDV"]
+keywords = ["treasury", "treasuries", "treasury yield", "treasury yields", "bond yield", "bond yields", "10-year yield", "20-year", "30-year yield", "long bond", "treasury auction", "fomc", "federal reserve", "powell", "cpi", "pce", "inflation", "nonfarm", "payroll", "payrolls", "rate cut", "rate hike"]
+
+[[taxonomy]]
+theme = "Bitcoin"
+tickers = ["IBIT", "BITU", "SBIT", "FBTC", "BITB", "ARKB", "GBTC", "COIN", "MSTR"]
+keywords = ["bitcoin", "btc", "spot bitcoin", "bitcoin etf", "bitcoin etfs", "crypto etf", "cryptocurrency", "microstrategy", "coinbase"]
+
+[[taxonomy]]
+theme = "Ethereum"
+tickers = ["ETHA", "FETH", "ETHW", "ETHE"]
+keywords = ["ethereum", "ether", "eth", "spot ethereum", "spot ether", "eth etf", "ether etf", "crypto etf", "cryptocurrency"]
+
+# Universe: leveraged pairs. side = LONG (bull fund) or SHORT (inverse fund).
+[[etf]]
+symbol = "UPRO"
+leverage = 3
+side = "LONG"
+theme = "S&P 500"
+[[etf]]
+symbol = "SPXU"
+leverage = 3
+side = "SHORT"
+theme = "S&P 500"
+[[etf]]
+symbol = "SOXL"
+leverage = 3
+side = "LONG"
+theme = "Semiconductors"
+[[etf]]
+symbol = "SOXS"
+leverage = 3
+side = "SHORT"
+theme = "Semiconductors"
+[[etf]]
+symbol = "TECL"
+leverage = 3
+side = "LONG"
+theme = "Technology"
+[[etf]]
+symbol = "TECS"
+leverage = 3
+side = "SHORT"
+theme = "Technology"
+[[etf]]
+symbol = "FAS"
+leverage = 3
+side = "LONG"
+theme = "Financials"
+[[etf]]
+symbol = "FAZ"
+leverage = 3
+side = "SHORT"
+theme = "Financials"
+[[etf]]
+symbol = "LABU"
+leverage = 3
+side = "LONG"
+theme = "Biotech"
+[[etf]]
+symbol = "LABD"
+leverage = 3
+side = "SHORT"
+theme = "Biotech"
+[[etf]]
+symbol = "TNA"
+leverage = 3
+side = "LONG"
+theme = "Small caps"
+[[etf]]
+symbol = "TZA"
+leverage = 3
+side = "SHORT"
+theme = "Small caps"
+[[etf]]
+symbol = "ERX"
+leverage = 2
+side = "LONG"
+theme = "Energy"
+[[etf]]
+symbol = "ERY"
+leverage = 2
+side = "SHORT"
+theme = "Energy"
+[[etf]]
+symbol = "GLD"
+leverage = 1
+side = "LONG"
+theme = "Gold"
+[[etf]]
+symbol = "UGL"
+leverage = 2
+side = "LONG"
+theme = "Gold"
+[[etf]]
+symbol = "GLL"
+leverage = 2
+side = "SHORT"
+theme = "Gold"
+[[etf]]
+symbol = "SLV"
+leverage = 1
+side = "LONG"
+theme = "Silver"
+[[etf]]
+symbol = "AGQ"
+leverage = 2
+side = "LONG"
+theme = "Silver"
+[[etf]]
+symbol = "ZSL"
+leverage = 2
+side = "SHORT"
+theme = "Silver"
+[[etf]]
+symbol = "TMF"
+leverage = 3
+side = "LONG"
+theme = "Treasuries"
+[[etf]]
+symbol = "TMV"
+leverage = 3
+side = "SHORT"
+theme = "Treasuries"
+[[etf]]
+symbol = "IBIT"
+leverage = 1
+side = "LONG"
+theme = "Bitcoin"
+[[etf]]
+symbol = "BITU"
+leverage = 2
+side = "LONG"
+theme = "Bitcoin"
+[[etf]]
+symbol = "SBIT"
+leverage = 2
+side = "SHORT"
+theme = "Bitcoin"
+[[etf]]
+symbol = "ETHA"
+leverage = 1
+side = "LONG"
+theme = "Ethereum"

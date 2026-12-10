@@ -1,0 +1,692 @@
+import { useState } from 'react'
+import useFetch, { formatTaipei, formatTaipeiTime } from '../useFetch.js'
+import { num, signed, pct, tone } from '../format.js'
+
+const show = (v) => (v === null || v === undefined || v === '' ? '—' : String(v))
+
+const ORDER_STATUS_LABELS = {
+  PENDING_SEND: ['待送出', 'cl-waiting'],
+  PRE_SUBMITTED: ['已送出 (PreSubmitted)', 'cl-waiting'],
+  SUBMITTED: ['已送出 (待成交)', 'cl-waiting'],
+  PARTIALLY_FILLED: ['部分成交', 'warn'],
+  FILLED: ['完全成交', 'cl-done'],
+  PENDING_RECONCILE: ['待核對 (斷線不明)', 'cl-blocked'],
+  RECONCILE_NOT_FOUND: ['對帳無委託', 'cl-locked'],
+  CANCELLED: ['已撤單', 'cl-locked'],
+  REJECTED: ['遭拒絕', 'cl-blocked'],
+  BLOCKED: ['風控/開關攔截', 'cl-blocked'],
+}
+
+const CONN_LABELS = {
+  CONNECTED: ['IBKR Paper 已連線', 'on'],
+  CONNECTED_READONLY_ONLY: ['僅唯讀連線 (無法送單)', 'warn'],
+  DISCONNECTED: ['未連線', 'off'],
+  REPLAY: ['回放模式', 'off'],
+}
+
+function StatusBadge({ label, tone }) {
+  return <span className={`badge ${tone}`}>{label}</span>
+}
+
+function DailyPnlChart({ items }) {
+  if (!items || items.length === 0) return null
+  const ordered = [...items].reverse()
+  const maxAbs = Math.max(1, ...ordered.map((r) => Math.abs(Number(r.daily_pnl_usd || 0))))
+  const W = 680
+  const H = 110
+  const midY = H / 2
+  const barW = Math.max(8, Math.min(36, (W - 24) / ordered.length - 6))
+  const step = (W - 24) / ordered.length
+
+  return (
+    <div className="pnl-chart-wrap">
+      <svg viewBox={`0 0 ${W} ${H}`} className="pnl-svg">
+        <line x1="8" x2={W - 8} y1={midY} y2={midY} style={{ stroke: 'var(--grid)' }} strokeDasharray="3,3" />
+        {ordered.map((r, i) => {
+          const v = Number(r.daily_pnl_usd || 0)
+          const barH = Math.max(2, (Math.abs(v) / maxAbs) * (midY - 14))
+          const x = 12 + i * step + (step - barW) / 2
+          const y = v >= 0 ? midY - barH : midY
+          const col = v > 0 ? 'var(--up)' : v < 0 ? 'var(--down)' : 'var(--text-faint)'
+          return (
+            <g key={r.trade_date}>
+              <title>{`${r.trade_date}: USD ${r.daily_pnl_usd} (${r.daily_pnl_pct}%)`}</title>
+              <rect x={x} y={y} width={barW} height={barH} rx="1" style={{ fill: col }} />
+            </g>
+          )
+        })}
+      </svg>
+    </div>
+  )
+}
+
+export default function PositionsView({ onOpenDecision, onLocateChart, autoRefresh = true }) {
+  const [showSignals, setShowSignals] = useState(false)
+  const overview = useFetch('/api/desk/overview', { pollMs: 10000, enabled: autoRefresh })
+  const universe = useFetch('/api/desk/universe', { pollMs: 30000, enabled: autoRefresh })
+  const dailyPnl = useFetch('/api/desk/daily-pnl?limit=90', { pollMs: 30000, enabled: autoRefresh })
+  const regime = useFetch('/api/desk/regime', { pollMs: 30000, enabled: autoRefresh })
+  const watches = useFetch('/api/desk/watches?status=ACTIVE', { pollMs: 10000, enabled: autoRefresh })
+  const d = overview.data
+  const u = universe.data
+  const pnl = dailyPnl.data
+  const reg = regime.data
+  const activeWatches = watches.data?.items || []
+
+  const handleRefresh = () => {
+    overview.reload('/api/desk/overview?refresh=1')
+    universe.reload()
+    watches.reload()
+    setTimeout(() => dailyPnl.reload(), 250)
+  }
+
+  const handleCancelWatch = (watchId) => {
+    fetch(`/api/desk/watches/${encodeURIComponent(watchId)}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+      .then(() => watches.reload())
+      .catch(() => {})
+  }
+
+  const handleRefreshRegime = () => {
+    regime.reload('/api/desk/regime?refresh=1')
+  }
+
+  const connInfo = d ? (CONN_LABELS[d.connection_status] || [show(d.connection_status), 'off']) : ['—', 'off']
+
+  return (
+    <>
+      <section className="card">
+        <div className="card-head">
+          <h2>IBKR Paper 持倉與帳戶總覽</h2>
+          <div className="controls">
+            {overview.lastUpdated && (
+              <span className="muted">
+                同步 {formatTaipeiTime(overview.lastUpdated)}{autoRefresh ? ' (10s)' : ''}
+              </span>
+            )}
+            <button onClick={handleRefresh} disabled={overview.loading}>
+              重新整理
+            </button>
+          </div>
+        </div>
+
+        {overview.loading && !d && <p className="muted">載入中…</p>}
+        {overview.error && <p className="error">載入失敗：{overview.error}</p>}
+
+        {d && (
+          <>
+            <div className="desk-status-row">
+              <StatusBadge label={connInfo[0]} tone={connInfo[1]} />
+              <StatusBadge
+                label={d.kill_switch ? '停止開關：已啟動 (STOP_ORDERS)' : '停止開關：關閉'}
+                tone={d.kill_switch ? 'danger' : 'on'}
+              />
+              <StatusBadge
+                label={`執行模式：${d.execution_mode === 'paper_submit' ? 'Paper 自動送單' : '僅記錄'}`}
+                tone={d.execution_mode === 'paper_submit' ? 'on' : 'off'}
+              />
+              {d.drawdown?.stopped && <StatusBadge label="淨值回撤 30% 停單觸發" tone="danger" />}
+              <span className="muted">
+                帳號：{show(d.account)} (Port {show(d.port)}) · 市場時段：{show(d.market_session?.session)} ·
+                快照時間：{formatTaipei(d.snapshot_taken_utc)} · 檢查：{formatTaipei(d.checked_utc)}
+              </span>
+            </div>
+
+            {d.readonly_only && (
+              <div className="notice strong">
+                缺少具送單權限的 paper 連線：{d.connection_note || '目前僅為唯讀連線，無法自動送出 paper 訂單。'}
+              </div>
+            )}
+            {!d.readonly_only && d.connection_note && (
+              <div className="notice">{d.connection_note}</div>
+            )}
+            {d.currency_info?.base_currency && d.currency_info.base_currency !== 'USD' && (
+              <p className="muted">
+                帳戶基準幣別：<b>{d.currency_info.base_currency}</b>
+                （1 USD = {Number(d.currency_info.fx_base_per_usd).toFixed(4)} {d.currency_info.base_currency}），
+                下列金額已依 IBKR 匯率換算為 USD（原幣淨值：{d.currency_info.base_currency} {num(d.currency_info.native_values?.NetLiquidation)}）。
+              </p>
+            )}
+
+            <div className="desk-kpi-grid">
+              <div className="desk-kpi">
+                <span className="muted">淨清算價值 (NLV)</span>
+                <b>USD {num(d.account_values?.NetLiquidation)}</b>
+              </div>
+              <div className="desk-kpi">
+                <span className="muted">可用資金 (AvailableFunds)</span>
+                <b>USD {num(d.account_values?.AvailableFunds)}</b>
+              </div>
+              <div className="desk-kpi">
+                <span className="muted">在途預留資金 (Reserved)</span>
+                <b>USD {num(d.account_values?.ReservedBuyNotional)}</b>
+              </div>
+              <div className="desk-kpi">
+                <span className="muted">可分配餘額 (Effective)</span>
+                <b>USD {num(d.account_values?.EffectiveAvailableFunds)}</b>
+              </div>
+              <div className="desk-kpi">
+                <span className="muted">現金 (TotalCashValue)</span>
+                <b>USD {num(d.account_values?.TotalCashValue)}</b>
+              </div>
+              <div className="desk-kpi">
+                <span className="muted">回撤基準 / 幅度</span>
+                <b>
+                  {d.drawdown?.baseline ? `${num(d.drawdown.baseline)} (${pct(d.drawdown.drawdown_pct)})` : '尚未建立'}
+                </b>
+              </div>
+            </div>
+
+            <h3>持倉明細 (點擊代號查看 K 線圖)</h3>
+            {d.positions.length === 0 ? (
+              <p className="muted">目前無 ETF 持倉。</p>
+            ) : (
+              <div className="scroll">
+                <table className="wl">
+                  <thead>
+                    <tr>
+                      <th>ETF</th>
+                      <th>主題</th>
+                      <th className="num">數量</th>
+                      <th className="num">平均成本</th>
+                      <th className="num">最新收盤</th>
+                      <th className="num">市值 (USD)</th>
+                      <th className="num">權重 %</th>
+                      <th className="num">未實現損益</th>
+                      <th className="num">報酬率 %</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {d.positions.map((p) => {
+                      const pnlNum = Number(p.unrealized_pnl || 0)
+                      return (
+                        <tr key={p.symbol}>
+                          <td>
+                            <button className="link-btn" onClick={() => onLocateChart({ symbol: p.symbol })}>
+                              <b>{p.symbol}</b>
+                            </button>
+                            <small className="muted"> {p.leverage}x {p.side}</small>
+                          </td>
+                          <td>{show(p.theme)}</td>
+                          <td className="num">{num(p.quantity)}</td>
+                          <td className="num">{num(p.avg_cost)}</td>
+                          <td className="num">{num(p.market_price)}</td>
+                          <td className="num">{num(p.market_value)}</td>
+                          <td className="num">{p.weight_pct != null ? pct(p.weight_pct) : '—'}</td>
+                          <td className={`num ${tone(pnlNum)}`}>
+                            {signed(p.unrealized_pnl)}
+                          </td>
+                          <td className={`num ${tone(pnlNum)}`}>
+                            {p.unrealized_pnl_pct != null ? pct(p.unrealized_pnl_pct, { sign: true }) : '—'}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <h3>AI K 線價格／形態追蹤器 ({activeWatches.length})</h3>
+            {activeWatches.length === 0 ? (
+              <p className="muted">目前無進行中的 AI K 線追蹤條件（AI 觀望時可自動掛單追蹤關鍵價位或突破形態）。</p>
+            ) : (
+              <div className="scroll">
+                <table className="wl">
+                  <thead>
+                    <tr>
+                      <th>ETF</th>
+                      <th>週期</th>
+                      <th>條件</th>
+                      <th className="num">目標價 / 幅度</th>
+                      <th className="num">最小量比</th>
+                      <th>AI 觀察原因</th>
+                      <th>到期 (台北)</th>
+                      <th className="center">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeWatches.map((w) => (
+                      <tr key={w.watch_id}>
+                        <td>
+                          <button
+                            className="link-btn"
+                            onClick={() => onLocateChart({ symbol: w.symbol, timeframe: w.timeframe })}
+                          >
+                            <b>{w.symbol}</b>
+                          </button>
+                        </td>
+                        <td><code>{w.timeframe}</code></td>
+                        <td><span className="chip cl-waiting">{w.condition}</span></td>
+                        <td className="num">
+                          {w.target_price != null ? num(w.target_price) : w.target_pct != null ? `${w.target_pct}%` : '—'}
+                        </td>
+                        <td className="num">{Number(w.min_vol_ratio || 0) > 0 ? `${w.min_vol_ratio}x` : '—'}</td>
+                        <td>{show(w.note)}</td>
+                        <td className="nowrap">{formatTaipei(w.expires_utc)}</td>
+                        <td className="center">
+                          <button type="button" className="link-btn" onClick={() => handleCancelWatch(w.watch_id)}>
+                            取消
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <h3>待成交與最近訂單 (明確區分「已送出」與「已成交」)</h3>
+            {d.recent_orders.length === 0 ? (
+              <p className="muted">尚無 paper 訂單紀錄。</p>
+            ) : (
+              <div className="scroll">
+                <table className="wl">
+                  <thead>
+                    <tr>
+                      <th>建立時間 (台北)</th>
+                      <th>代號</th>
+                      <th>方向</th>
+                      <th>單別</th>
+                      <th className="num">數量</th>
+                      <th className="num">已成/剩餘</th>
+                      <th className="num">參考價 / 限價</th>
+                      <th className="num">成交均價</th>
+                      <th>狀態</th>
+                      <th>追蹤</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {d.recent_orders.map((o) => {
+                      const st = ORDER_STATUS_LABELS[o.status] || [o.status, 'cl-locked']
+                      return (
+                        <tr key={o.order_ref}>
+                          <td className="nowrap">{formatTaipei(o.created_utc)}</td>
+                          <td>
+                            <button className="link-btn" onClick={() => onLocateChart({ symbol: o.symbol, focusTimeUtc: o.sent_utc || o.created_utc, researchId: o.research_id })}>
+                              <b>{o.symbol}</b>
+                            </button>
+                          </td>
+                          <td>{o.action}</td>
+                          <td>{o.order_type}/{o.tif}</td>
+                          <td className="num">{num(o.quantity)}</td>
+                          <td className="num">{num(o.filled_qty)} / {num(o.remaining_qty)}</td>
+                          <td className="num">
+                            {num(o.decision_ref_price)}
+                            {o.limit_price ? ` / LMT ${num(o.limit_price)}` : ''}
+                          </td>
+                          <td className="num">{num(o.avg_fill_price)}</td>
+                          <td><span className={`chip ${st[1]}`}>{st[0]}</span></td>
+                          <td>
+                            <button className="link-btn" onClick={() => onOpenDecision(o.research_id)}>
+                              決策詳情
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <h2>每日損益更新 (Daily P&amp;L)</h2>
+          <div className="controls">
+            <button onClick={dailyPnl.reload} disabled={dailyPnl.loading}>更新每日損益</button>
+          </div>
+        </div>
+        {dailyPnl.loading && !pnl && <p className="muted">載入每日損益中…</p>}
+        {dailyPnl.error && <p className="error">載入失敗：{dailyPnl.error}</p>}
+        {pnl && (
+          <>
+            {pnl.latest ? (
+              <>
+                <div className="desk-kpi-grid">
+                  <div className="desk-kpi">
+                    <span className="muted">最新交易日 ({pnl.latest.trade_date} 美東)</span>
+                    <b>USD {num(pnl.latest.nlv_usd)}</b>
+                  </div>
+                  <div className="desk-kpi">
+                    <span className="muted">當日損益</span>
+                    <b className={tone(pnl.latest.daily_pnl_usd)}>
+                      USD {signed(pnl.latest.daily_pnl_usd)} ({pct(pnl.latest.daily_pnl_pct, { sign: true })})
+                    </b>
+                  </div>
+                  <div className="desk-kpi">
+                    <span className="muted">累計損益 (相對首日)</span>
+                    <b className={tone(pnl.latest.cum_pnl_usd)}>
+                      USD {signed(pnl.latest.cum_pnl_usd)} ({pct(pnl.latest.cum_pnl_pct, { sign: true })})
+                    </b>
+                  </div>
+                  <div className="desk-kpi">
+                    <span className="muted">已記錄交易日數</span>
+                    <b>{pnl.count} 天</b>
+                  </div>
+                </div>
+                <DailyPnlChart items={pnl.items} />
+                <div className="scroll">
+                  <table className="wl">
+                    <thead>
+                      <tr>
+                        <th>日期 (美東)</th>
+                        <th className="num">淨清算價值 (USD)</th>
+                        <th className="num">當日損益 (USD)</th>
+                        <th className="num">當日 %</th>
+                        <th className="num">累計損益 (USD)</th>
+                        <th className="num">累計 %</th>
+                        <th className="num">成交筆數</th>
+                        <th className="num">原幣淨值</th>
+                        <th>更新時間 (台北)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(pnl.items || []).map((r) => {
+                        const dNum = Number(r.daily_pnl_usd || 0)
+                        const cNum = Number(r.cum_pnl_usd || 0)
+                        return (
+                          <tr key={r.trade_date}>
+                            <td className="nowrap"><b>{r.trade_date}</b></td>
+                            <td className="num">{num(r.nlv_usd)}</td>
+                            <td className={`num ${tone(dNum)}`}>
+                              {signed(r.daily_pnl_usd)}
+                            </td>
+                            <td className={`num ${tone(dNum)}`}>
+                              {pct(r.daily_pnl_pct, { sign: true })}
+                            </td>
+                            <td className={`num ${tone(cNum)}`}>
+                              {signed(r.cum_pnl_usd)}
+                            </td>
+                            <td className={`num ${tone(cNum)}`}>
+                              {pct(r.cum_pnl_pct, { sign: true })}
+                            </td>
+                            <td className="num">{num(r.fills_count)}</td>
+                            <td className="num">
+                              {r.native_nlv ? `${r.base_currency} ${num(r.native_nlv)}` : '—'}
+                            </td>
+                            <td className="nowrap">{formatTaipei(r.updated_utc)}</td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              <p className="muted">尚無每日損益紀錄；連線 IBKR Paper 並取得快照後將自動依美東交易日更新。</p>
+            )}
+          </>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <h2>市場環境與波動度風控參考 (Market Regime &amp; Signal Edge)</h2>
+          <div className="controls">
+            <button onClick={() => setShowSignals((v) => !v)}>
+              {showSignals ? '收合訊號期望值' : '展開 K 線訊號期望值'}
+            </button>
+            <button onClick={handleRefreshRegime} disabled={regime.loading}>更新市場環境</button>
+          </div>
+        </div>
+        {regime.loading && !reg && <p className="muted">載入市場環境中…</p>}
+        {regime.error && <p className="error">載入失敗：{regime.error}</p>}
+        {reg && (
+          <>
+            <div className="desk-status-row">
+              <span
+                className={`badge ${
+                  reg.macro?.regime === 'LOW_VOL' || reg.macro?.regime === 'NORMAL'
+                    ? 'on'
+                    : reg.macro?.regime === 'ELEVATED'
+                      ? 'warn'
+                      : reg.macro?.regime === 'STRESS'
+                        ? 'danger'
+                        : 'off'
+                }`}
+              >
+                波動狀態：{show(reg.macro?.regime)}
+              </span>
+              <span className="muted">
+                新聞來源：{reg.data_sources?.rss_count || 0} 個 RSS ＋{' '}
+                {reg.data_sources?.sec_edgar_8k_enabled ? 'SEC 8-K ＋ ' : ''}
+                {reg.data_sources?.fred_enabled ? 'FRED 實質利率 ＋ ' : ''}
+                {reg.data_sources?.cot_enabled ? 'CFTC COT ＋ ' : ''}
+                {reg.data_sources?.options_enabled ? '選擇權情緒/IV ＋ ' : ''}
+                {reg.data_sources?.extended_hours_enabled ? '盤前盤後跳空 ＋ ' : ''}
+                {(reg.data_sources?.massive_tickers || []).length} 檔 Massive
+                {reg.data_sources?.finnhub_configured ? ' ＋ Finnhub' : ''}
+                {reg.data_sources?.alpaca_configured ? ' ＋ Alpaca IEX 即時報價' : ''} ·
+                更新時間：{formatTaipei(reg.macro?.taken_utc || reg.checked_utc)}
+              </span>
+            </div>
+            <p>{show(reg.macro?.guidance)}</p>
+            {reg.llm && (
+              <div className="desk-status-row" style={{ marginBottom: 10 }}>
+                <span className="chip cl-locked">
+                  主力 AI：{reg.llm.effective_provider} ({reg.llm.routing?.fast_model || reg.llm.model} / {reg.llm.routing?.intraday_model || reg.llm.model})
+                </span>
+                <span className={`chip ${(reg.llm.configured_fallbacks || []).length > 0 ? 'cl-done' : 'cl-waiting'}`}>
+                  額度備援：{(reg.llm.configured_fallbacks || []).length > 0
+                    ? reg.llm.configured_fallbacks.join(' → ')
+                    : '未設定備援 Key'}
+                </span>
+              </div>
+            )}
+            <div className="desk-kpi-grid">
+              <div className="desk-kpi">
+                <span className="muted">VIX / VIX3M 期限結構</span>
+                <b>
+                  {num(reg.macro?.vix)} / {num(reg.macro?.vix_term_ratio)}
+                </b>
+                <span className="muted">{show(reg.macro?.vix_term_state)}</span>
+              </div>
+              <div className="desk-kpi">
+                <span className="muted">10Y 實質利率 / 通膨預期 (FRED)</span>
+                <b>
+                  {reg.macro?.real_yield_10y != null ? `${reg.macro.real_yield_10y}%` : '—'} /{' '}
+                  {reg.macro?.breakeven_10y != null ? `${reg.macro.breakeven_10y}%` : '—'}
+                </b>
+                <span className="muted">10Y 名目殖利率 (^TNX): {num(reg.macro?.tnx_yield)}</span>
+              </div>
+              <div className="desk-kpi">
+                <span className="muted">美元指數 (DXY) / 金銀比</span>
+                <b>
+                  {num(reg.macro?.dxy)} / {num(reg.macro?.gold_silver_ratio)}
+                </b>
+                <span className="muted">
+                  Au {num(reg.macro?.gold_price)} · Ag {num(reg.macro?.silver_price)}
+                </span>
+              </div>
+              <div className="desk-kpi">
+                <span className="muted">WTI 原油 / HYG 高收益債日變動</span>
+                <b>
+                  {num(reg.macro?.wti_crude)} / {pct(reg.macro?.hyg_chg_1d, { sign: true })}
+                </b>
+                <span className="muted">
+                  TLT {pct(reg.macro?.tlt_chg_1d, { sign: true })} · TIP {pct(reg.macro?.tip_chg_1d, { sign: true })}
+                </span>
+              </div>
+            </div>
+
+            {reg.calendar && (
+              <div className={`notice ${reg.calendar.high_impact_imminent ? 'strong' : ''}`} style={{ marginBottom: 12 }}>
+                <b>重大總經日曆：</b>{reg.calendar.warning_zh}
+                {(reg.calendar.events || []).length > 0 && (
+                  <div className="desk-status-row" style={{ marginTop: 6, marginBottom: 0 }}>
+                    {reg.calendar.events.slice(0, 4).map((ev) => (
+                      <span
+                        key={`${ev.event}-${ev.time_utc}`}
+                        className={`chip ${ev.impact === 'HIGH' ? 'cl-waiting' : 'cl-locked'}`}
+                      >
+                        {ev.event} · {ev.time_taipei} ({ev.hours_until}h)
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {reg.sector_rs?.available && (
+              <div className="notice" style={{ marginBottom: 12 }}>
+                <b>板塊相對強弱 (RS vs S&amp;P 500，20D / 5D，1x 還原)：</b>
+                <div className="desk-status-row" style={{ marginTop: 6, marginBottom: 0 }}>
+                  {(reg.sector_rs.leaders || []).slice(0, 3).map((r) => (
+                    <span key={`rs-lead-${r.theme}`} className="chip cl-done">
+                      領漲 {r.theme} ({r.symbol}) · 20D {pct(r.rs_20d_pct, { sign: true })} / 5D {pct(r.rs_5d_pct, { sign: true })}
+                    </span>
+                  ))}
+                  {(reg.sector_rs.laggards || []).slice(-3).map((r) => (
+                    <span key={`rs-lag-${r.theme}`} className="chip cl-blocked">
+                      落後 {r.theme} ({r.symbol}) · 20D {pct(r.rs_20d_pct, { sign: true })} / 5D {pct(r.rs_5d_pct, { sign: true })}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {reg.cftc_cot?.available && (
+              <div className="desk-kpi-grid" style={{ marginBottom: 12 }}>
+                {(['gold', 'silver']).map((k) => {
+                  const m = reg.cftc_cot[k]
+                  if (!m) return null
+                  const crowdMap = {
+                    CROWDED_LONG: ['過度擁擠', 'cl-blocked'],
+                    ELEVATED_LONG: ['偏高', 'cl-waiting'],
+                    WASHED_OUT: ['籌碼洗清', 'cl-done'],
+                    LIGHT_LONG: ['偏輕', 'cl-done'],
+                    NEUTRAL: ['中性', 'cl-locked'],
+                  }
+                  const [cLab, cCls] = crowdMap[m.crowding_state] || [m.crowding_state, 'cl-locked']
+                  return (
+                    <div key={k} className="desk-kpi">
+                      <span className="muted">
+                        CFTC {k === 'gold' ? '黃金' : '白銀'}基金淨多單 ({m.report_date})
+                      </span>
+                      <b>
+                        {num(m.mm_net_long)} 口{' '}
+                        <span className={`chip ${cCls}`} style={{ marginLeft: 4 }}>
+                          {cLab} (52W {m.percentile_52w}%)
+                        </span>
+                      </b>
+                      <span className="muted">
+                        週變動：{signed(m.wow_change)} 口 · 佔 OI {m.net_pct_oi != null ? `${m.net_pct_oi}%` : '—'}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            {showSignals && (
+              <>
+                <h3>K 線形態 3 日前瞻報酬統計 (Point-in-Time，僅計歷史已收盤資料)</h3>
+                <div className="scroll">
+                  <table className="wl">
+                    <thead>
+                      <tr>
+                        <th>形態代碼</th>
+                        <th>方向</th>
+                        <th className="num">樣本數</th>
+                        <th className="num">1 日平均 %</th>
+                        <th className="num">3 日平均 %</th>
+                        <th className="num">3 日勝率 %</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(reg.diagnostics?.signal_expectancy_3d || []).map((s) => (
+                        <tr key={`${s.code}-${s.bias}`}>
+                          <td><code>{s.code}</code></td>
+                          <td>{s.bias}</td>
+                          <td className="num">{num(s.samples)}</td>
+                          <td className={`num ${tone(s.avg_1d_pct)}`}>
+                            {pct(s.avg_1d_pct, { sign: true })}
+                          </td>
+                          <td className={`num ${tone(s.avg_horizon_pct)}`}>
+                            {pct(s.avg_horizon_pct, { sign: true })}
+                          </td>
+                          <td className="num">{pct(s.win_rate_pct)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <h2>{u?.count || 22} 檔 ETF 觀察池</h2>
+        </div>
+        {u && (
+          <div className="scroll">
+            <table className="wl">
+              <thead>
+                <tr>
+                  <th>ETF</th>
+                  <th className="center">槓桿</th>
+                  <th>主題</th>
+                  <th>日線日期</th>
+                  <th className="num">收盤價</th>
+                  <th className="num">日漲跌 %</th>
+                  <th className="num">年化波動 / 週耗損</th>
+                  <th className="num">波動建議上限</th>
+                  <th className="center">趨勢</th>
+                  <th>最新形態警示</th>
+                  <th className="center">盤中 1 分 K</th>
+                </tr>
+              </thead>
+              <tbody>
+                {u.etfs.map((e) => (
+                  <tr key={e.symbol}>
+                    <td>
+                      <button className="link-btn" onClick={() => onLocateChart({ symbol: e.symbol })}>
+                        <b>{e.symbol}</b>
+                      </button>
+                    </td>
+                    <td className="center">{e.leverage}x {e.side}</td>
+                    <td>{e.theme}</td>
+                    <td>{show(e.asof)}</td>
+                    <td className="num">{num(e.close)}</td>
+                    <td className={`num ${tone(e.chg_1d_pct)}`}>
+                      {e.chg_1d_pct != null ? pct(e.chg_1d_pct, { sign: true }) : '—'}
+                    </td>
+                    <td className="num">
+                      {e.ann_vol_pct != null ? `${pct(e.ann_vol_pct)} / ~${pct(e.est_weekly_decay_pct)}` : '—'}
+                    </td>
+                    <td className="num">
+                      {e.vol_suggested_pct != null ? <b>{pct(e.vol_suggested_pct)}</b> : '—'}
+                    </td>
+                    <td className="center">{show(e.trend)}</td>
+                    <td>
+                      {e.alerts?.length
+                        ? e.alerts.map((c) => <span className="chip" key={c}>{c}</span>)
+                        : '—'}
+                    </td>
+                    <td className="center">
+                      {e.intraday_1m_available
+                        ? <span className="chip cl-done">可用</span>
+                        : e.intraday_1m_checked
+                          ? <span className="chip cl-blocked" title={e.intraday_reason}>不可用 (僅日K)</span>
+                          : <span className="chip cl-locked" title={e.intraday_reason}>尚未查詢</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </>
+  )
+}

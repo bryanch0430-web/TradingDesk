@@ -1,0 +1,2636 @@
+"""Durable SQLite event, research, risk, order, fill, and market-data store for desk."""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import sqlite3
+import threading
+import uuid
+from decimal import ROUND_DOWN, Decimal
+from pathlib import Path
+
+from event_desk import release_guard, settings
+
+ACTIVE_ORDER_STATUSES = ("PENDING_SEND", "PRE_SUBMITTED", "SUBMITTED", "PARTIALLY_FILLED", "PENDING_RECONCILE")
+TERMINAL_ORDER_STATUSES = ("FILLED", "CANCELLED", "REJECTED", "RECONCILE_NOT_FOUND", "BLOCKED", "EXPIRED")
+
+_SCHEMA = """
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS events (
+    event_id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    source TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL UNIQUE,
+    published_utc TEXT,
+    received_utc TEXT NOT NULL,
+    market_session TEXT NOT NULL,
+    symbols_json TEXT NOT NULL,
+    headline TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    deferred_until_utc TEXT,
+    replay_mode INTEGER NOT NULL DEFAULT 0,
+    created_utc TEXT NOT NULL,
+    updated_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_status ON events(status, received_utc);
+
+CREATE TABLE IF NOT EXISTS news_items (
+    news_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    transport TEXT NOT NULL DEFAULT 'poll',
+    published_utc TEXT,
+    received_utc TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    url TEXT NOT NULL,
+    raw_tickers_json TEXT NOT NULL,
+    mapped_etfs_json TEXT NOT NULL,
+    match_reasons_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_news_received ON news_items(received_utc);
+
+CREATE TABLE IF NOT EXISTS research_runs (
+    research_id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    trigger_type TEXT NOT NULL,
+    trigger_source TEXT NOT NULL,
+    as_of_utc TEXT NOT NULL,
+    started_utc TEXT NOT NULL,
+    completed_utc TEXT,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    status TEXT NOT NULL,
+    market_view TEXT NOT NULL DEFAULT '',
+    no_trade_reason TEXT,
+    target_symbols_json TEXT NOT NULL DEFAULT '[]',
+    decisions_json TEXT NOT NULL DEFAULT '[]',
+    errors_json TEXT NOT NULL DEFAULT '[]',
+    trigger_snapshot_json TEXT NOT NULL,
+    holdings_snapshot_json TEXT NOT NULL,
+    is_replay INTEGER NOT NULL DEFAULT 0,
+    parent_research_id TEXT,
+    latency_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_research_started ON research_runs(started_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_research_event ON research_runs(event_id);
+
+CREATE TABLE IF NOT EXISTS tool_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    research_id TEXT NOT NULL,
+    step INTEGER NOT NULL,
+    tool_name TEXT NOT NULL,
+    args_json TEXT NOT NULL,
+    why TEXT NOT NULL DEFAULT '',
+    called_utc TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    result_summary TEXT NOT NULL,
+    result_snapshot_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tool_calls_research ON tool_calls(research_id, step);
+
+CREATE TABLE IF NOT EXISTS risk_checks (
+    risk_id TEXT PRIMARY KEY,
+    research_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    intent_key TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    action TEXT NOT NULL,
+    execution_policy TEXT NOT NULL,
+    checked_utc TEXT NOT NULL,
+    approved INTEGER NOT NULL,
+    decision_status TEXT NOT NULL,
+    reasons_json TEXT NOT NULL,
+    planned_qty INTEGER NOT NULL DEFAULT 0,
+    ref_price TEXT,
+    limit_price TEXT,
+    reserved_notional TEXT NOT NULL DEFAULT '0',
+    reserved_sell_qty INTEGER NOT NULL DEFAULT 0,
+    quote_snapshot_json TEXT,
+    account_snapshot_json TEXT,
+    expires_utc TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_risk_research ON risk_checks(research_id);
+
+CREATE TABLE IF NOT EXISTS orders (
+    order_ref TEXT PRIMARY KEY,
+    intent_key TEXT NOT NULL UNIQUE,
+    risk_id TEXT NOT NULL,
+    research_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    account_masked TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    symbol TEXT NOT NULL,
+    action TEXT NOT NULL,
+    order_type TEXT NOT NULL,
+    tif TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    decision_ref_price TEXT,
+    limit_price TEXT,
+    reserved_notional TEXT NOT NULL DEFAULT '0',
+    broker_order_id INTEGER,
+    status TEXT NOT NULL,
+    filled_qty INTEGER NOT NULL DEFAULT 0,
+    remaining_qty INTEGER NOT NULL,
+    avg_fill_price TEXT,
+    created_utc TEXT NOT NULL,
+    sent_utc TEXT,
+    broker_ack_utc TEXT,
+    first_fill_utc TEXT,
+    completed_utc TEXT,
+    cancel_after_utc TEXT,
+    target_session_date TEXT,
+    messages_json TEXT NOT NULL DEFAULT '[]',
+    is_replay INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, symbol);
+CREATE INDEX IF NOT EXISTS idx_orders_research ON orders(research_id);
+
+CREATE TABLE IF NOT EXISTS order_fills (
+    fill_id TEXT PRIMARY KEY,
+    order_ref TEXT NOT NULL,
+    research_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    action TEXT NOT NULL,
+    filled_qty INTEGER NOT NULL,
+    fill_price TEXT NOT NULL,
+    fill_utc TEXT NOT NULL,
+    cumulative_qty INTEGER NOT NULL,
+    remaining_qty INTEGER NOT NULL,
+    commission TEXT,
+    exchange TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_fills_symbol ON order_fills(symbol, fill_utc);
+CREATE INDEX IF NOT EXISTS idx_fills_order ON order_fills(order_ref);
+
+CREATE TABLE IF NOT EXISTS holdings_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    taken_utc TEXT NOT NULL,
+    source TEXT NOT NULL,
+    account_masked TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    readonly_only INTEGER NOT NULL DEFAULT 0,
+    connection_status TEXT NOT NULL,
+    connection_note TEXT NOT NULL DEFAULT '',
+    values_json TEXT NOT NULL,
+    positions_json TEXT NOT NULL,
+    open_orders_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kline_alerts (
+    alert_id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    bar_date TEXT NOT NULL,
+    detected_utc TEXT NOT NULL,
+    code TEXT NOT NULL,
+    bias TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    close_price TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_kline_symbol ON kline_alerts(symbol, bar_date);
+
+CREATE TABLE IF NOT EXISTS intraday_bars (
+    symbol TEXT NOT NULL,
+    bar_utc TEXT NOT NULL,
+    open TEXT NOT NULL,
+    high TEXT NOT NULL,
+    low TEXT NOT NULL,
+    close TEXT NOT NULL,
+    volume TEXT NOT NULL,
+    source TEXT NOT NULL,
+    delayed INTEGER NOT NULL DEFAULT 0,
+    updated_utc TEXT NOT NULL,
+    PRIMARY KEY (symbol, bar_utc)
+);
+
+CREATE TABLE IF NOT EXISTS market_data_status (
+    symbol TEXT PRIMARY KEY,
+    timeframe TEXT NOT NULL,
+    available INTEGER NOT NULL,
+    delayed INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    updated_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daily_pnl (
+    trade_date TEXT PRIMARY KEY,
+    account_masked TEXT NOT NULL,
+    base_currency TEXT NOT NULL DEFAULT 'USD',
+    nlv_usd TEXT NOT NULL,
+    cash_usd TEXT NOT NULL,
+    positions_value_usd TEXT NOT NULL,
+    prev_nlv_usd TEXT,
+    daily_pnl_usd TEXT NOT NULL,
+    daily_pnl_pct TEXT NOT NULL,
+    cum_pnl_usd TEXT NOT NULL,
+    cum_pnl_pct TEXT NOT NULL,
+    realized_pnl_usd TEXT,
+    unrealized_pnl_usd TEXT,
+    fills_count INTEGER NOT NULL DEFAULT 0,
+    native_nlv TEXT,
+    fx_base_per_usd TEXT,
+    updated_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS macro_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    taken_utc TEXT NOT NULL,
+    source TEXT NOT NULL,
+    regime TEXT NOT NULL,
+    vix TEXT,
+    tnx_yield TEXT,
+    dxy TEXT,
+    wti_crude TEXT,
+    payload_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_macro_taken ON macro_snapshots(taken_utc DESC);
+
+CREATE TABLE IF NOT EXISTS mtf_bars (
+    symbol TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    bar_utc TEXT NOT NULL,
+    open TEXT NOT NULL,
+    high TEXT NOT NULL,
+    low TEXT NOT NULL,
+    close TEXT NOT NULL,
+    volume TEXT NOT NULL,
+    source TEXT NOT NULL,
+    delayed INTEGER NOT NULL DEFAULT 0,
+    updated_utc TEXT NOT NULL,
+    PRIMARY KEY (symbol, timeframe, bar_utc)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mtf_bars_sym_tf ON mtf_bars(symbol, timeframe, bar_utc);
+
+CREATE TABLE IF NOT EXISTS position_watermarks (
+    symbol TEXT NOT NULL,
+    entry_key TEXT NOT NULL,
+    high_price TEXT NOT NULL,
+    updated_utc TEXT NOT NULL,
+    PRIMARY KEY (symbol, entry_key)
+);
+
+CREATE TABLE IF NOT EXISTS kline_watches (
+    watch_id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    condition TEXT NOT NULL,
+    target_price TEXT,
+    target_pct TEXT,
+    min_vol_ratio TEXT NOT NULL DEFAULT '0',
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    source_research_id TEXT,
+    created_utc TEXT NOT NULL,
+    updated_utc TEXT NOT NULL,
+    expires_utc TEXT NOT NULL,
+    triggered_utc TEXT,
+    trigger_price TEXT,
+    trigger_event_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_kline_watches_status ON kline_watches(status, symbol);
+"""
+
+
+def _jdump(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False, default=str)
+
+
+def _jload(raw: str | None, default=None):
+    if not raw:
+        return default
+    return json.loads(raw)
+
+
+def _iso(val: dt.datetime | str | None) -> str | None:
+    if val is None:
+        return None
+    if isinstance(val, str):
+        return val
+    if val.tzinfo is None:
+        val = val.replace(tzinfo=dt.timezone.utc)
+    return val.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+class DeskStore:
+    def __init__(self, db_path: Path = settings.DB_PATH):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, isolation_level=None)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.executescript(_SCHEMA)
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(events)").fetchall()}
+        if "error" not in cols:
+            self._conn.execute("ALTER TABLE events ADD COLUMN error TEXT")
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def __enter__(self) -> DeskStore:
+        return self
+
+    def __exit__(self, *args) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------ news & events
+
+    def ingest_news_item(
+        self,
+        item: dict,
+        mapped_etfs: list[str],
+        match_reasons: list[str],
+        now_utc: dt.datetime,
+        market_session: str,
+        replay_mode: bool = False,
+        max_trigger_age_hours: float | None = None,
+        skip_trigger: bool = False,
+    ) -> tuple[bool, str | None]:
+        now_s = _iso(now_utc) or ""
+        recv_s = _iso(item.get("received_utc") or item.get("fetched_utc")) or now_s
+        pub_s = _iso(item.get("published_utc"))
+        news_id = str(item["id"])
+        is_stale_trigger = False
+        if pub_s and max_trigger_age_hours is not None and max_trigger_age_hours > 0:
+            try:
+                age_h = (now_utc - settings.parse_utc(pub_s)).total_seconds() / 3600.0
+                if age_h > float(max_trigger_age_hours):
+                    is_stale_trigger = True
+            except Exception:
+                is_stale_trigger = False
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO news_items (
+                        news_id, source, transport, published_utc, received_utc,
+                        title, summary, url, raw_tickers_json, mapped_etfs_json, match_reasons_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        news_id,
+                        str(item.get("source") or ""),
+                        str(item.get("transport") or "poll"),
+                        pub_s,
+                        recv_s,
+                        str(item.get("title") or ""),
+                        str(item.get("summary") or ""),
+                        str(item.get("url") or ""),
+                        _jdump(item.get("tickers") or []),
+                        _jdump(mapped_etfs),
+                        _jdump(match_reasons),
+                    ),
+                )
+                news_inserted = cur.rowcount == 1
+                event_id: str | None = None
+                if mapped_etfs and not is_stale_trigger and not skip_trigger:
+                    dedupe = f"news:{news_id}"
+                    existing = self._conn.execute(
+                        "SELECT event_id FROM events WHERE dedupe_key = ?", (dedupe,)
+                    ).fetchone()
+                    if existing:
+                        event_id = existing["event_id"]
+                    else:
+                        event_id = f"ev_news_{news_id}"
+                        payload = {
+                            "news_id": news_id,
+                            "source": item.get("source"),
+                            "transport": item.get("transport") or "poll",
+                            "published_utc": pub_s,
+                            "received_utc": recv_s,
+                            "title": item.get("title"),
+                            "summary": item.get("summary"),
+                            "url": item.get("url"),
+                            "raw_tickers": item.get("tickers") or [],
+                            "mapped_etfs": mapped_etfs,
+                            "match_reasons": match_reasons,
+                        }
+                        self._conn.execute(
+                            """
+                            INSERT INTO events (
+                                event_id, event_type, source, dedupe_key, published_utc, received_utc,
+                                market_session, symbols_json, headline, payload_json, status,
+                                deferred_until_utc, replay_mode, created_utc, updated_utc
+                            ) VALUES (?, 'NEWS', ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?, ?, ?)
+                            """,
+                            (
+                                event_id,
+                                str(item.get("source") or ""),
+                                dedupe,
+                                pub_s,
+                                recv_s,
+                                market_session,
+                                _jdump(mapped_etfs),
+                                str(item.get("title") or "")[:300],
+                                _jdump(payload),
+                                1 if replay_mode else 0,
+                                now_s,
+                                now_s,
+                            ),
+                        )
+                self._conn.execute("COMMIT")
+                return news_inserted, event_id
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def ingest_kline_alert_event(
+        self,
+        symbol: str,
+        bar_date: str,
+        alerts: list[dict],
+        features: dict,
+        now_utc: dt.datetime,
+        market_session: str,
+        replay_mode: bool = False,
+    ) -> tuple[bool, str | None]:
+        if not alerts:
+            return False, None
+        now_s = _iso(now_utc) or ""
+        codes = sorted(str(a["code"]) for a in alerts)
+        sig = hashlib.sha1(",".join(codes).encode("utf-8")).hexdigest()[:8]
+        dedupe = f"kline:{symbol}:{bar_date}:{sig}"
+        event_id = f"ev_kline_{symbol}_{bar_date}_{sig}"
+        payload = {
+            "symbol": symbol,
+            "bar_date": bar_date,
+            "alerts": alerts,
+            "features": features,
+            "close_price": features.get("close"),
+        }
+        headline = f"{symbol} {bar_date}: {', '.join(codes)}"
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._conn.execute(
+                    "SELECT event_id FROM events WHERE dedupe_key = ?", (dedupe,)
+                ).fetchone()
+                if existing:
+                    self._conn.execute("COMMIT")
+                    return False, existing["event_id"]
+                self._conn.execute(
+                    """
+                    INSERT INTO events (
+                        event_id, event_type, source, dedupe_key, published_utc, received_utc,
+                        market_session, symbols_json, headline, payload_json, status,
+                        deferred_until_utc, replay_mode, created_utc, updated_utc
+                    ) VALUES (?, 'KLINE_ALERT', 'kline', ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        dedupe,
+                        now_s,
+                        now_s,
+                        market_session,
+                        _jdump([symbol]),
+                        headline[:300],
+                        _jdump(payload),
+                        1 if replay_mode else 0,
+                        now_s,
+                        now_s,
+                    ),
+                )
+                for a in alerts:
+                    alert_id = f"al_{symbol}_{bar_date}_{a['code']}"
+                    self._conn.execute(
+                        """
+                        INSERT OR IGNORE INTO kline_alerts (
+                            alert_id, event_id, symbol, bar_date, detected_utc, code, bias, detail, close_price
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            alert_id,
+                            event_id,
+                            symbol,
+                            bar_date,
+                            now_s,
+                            str(a["code"]),
+                            str(a["bias"]),
+                            str(a["detail"]),
+                            str(features.get("close") or ""),
+                        ),
+                    )
+                self._conn.execute("COMMIT")
+                return True, event_id
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def enqueue_revalidation_event(
+        self,
+        parent_event_id: str,
+        parent_research_id: str,
+        symbols: list[str],
+        scheduled_utc: dt.datetime,
+        original_payload: dict,
+        now_utc: dt.datetime,
+        replay_mode: bool = False,
+    ) -> tuple[bool, str]:
+        sched_s = _iso(scheduled_utc) or ""
+        now_s = _iso(now_utc) or ""
+        dedupe = f"revalidate:{parent_event_id}:{sched_s[:10]}"
+        event_id = f"ev_reval_{hashlib.sha1(dedupe.encode('utf-8')).hexdigest()[:12]}"
+        payload = {
+            **original_payload,
+            "parent_event_id": parent_event_id,
+            "parent_research_id": parent_research_id,
+            "scheduled_rth_utc": sched_s,
+        }
+        headline = f"[RTH Re-validate] {original_payload.get('title') or ', '.join(symbols)}"
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._conn.execute(
+                    "SELECT event_id FROM events WHERE dedupe_key = ?", (dedupe,)
+                ).fetchone()
+                if existing:
+                    self._conn.execute("COMMIT")
+                    return False, existing["event_id"]
+                self._conn.execute(
+                    """
+                    INSERT INTO events (
+                        event_id, event_type, source, dedupe_key, published_utc, received_utc,
+                        market_session, symbols_json, headline, payload_json, status,
+                        deferred_until_utc, replay_mode, created_utc, updated_utc
+                    ) VALUES (?, 'REVALIDATE_RTH', ?, ?, ?, ?, 'PRE_MARKET', ?, ?, ?, 'DEFERRED_TO_RTH', ?, ?, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        str(original_payload.get("source") or "revalidation"),
+                        dedupe,
+                        original_payload.get("published_utc"),
+                        original_payload.get("received_utc") or now_s,
+                        _jdump(symbols),
+                        headline[:300],
+                        _jdump(payload),
+                        sched_s,
+                        1 if replay_mode else 0,
+                        now_s,
+                        now_s,
+                    ),
+                )
+                self._conn.execute("COMMIT")
+                return True, event_id
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def ingest_exit_event(
+        self,
+        *,
+        symbol: str,
+        reason_code: str,
+        detail: str,
+        payload: dict,
+        now_utc: dt.datetime,
+        market_session: str,
+        replay_mode: bool = False,
+    ) -> tuple[bool, str | None]:
+        """Enqueue an idempotent daily POSITION_EXIT event (STOP_LOSS / TIME_STOP)."""
+        sym = symbol.upper()
+        ny_date = now_utc.astimezone(settings.NY).date().isoformat()
+        now_s = _iso(now_utc) or ""
+        dedupe = f"exit:{sym}:{reason_code}:{ny_date}"
+        event_id = f"ev_exit_{sym}_{reason_code}_{ny_date}"
+        headline = f"[風控出場 {reason_code}] {sym}: {detail}"
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._conn.execute(
+                    "SELECT event_id FROM events WHERE dedupe_key = ?", (dedupe,)
+                ).fetchone()
+                if existing:
+                    self._conn.execute("COMMIT")
+                    return False, existing["event_id"]
+                self._conn.execute(
+                    """
+                    INSERT INTO events (
+                        event_id, event_type, source, dedupe_key, published_utc, received_utc,
+                        market_session, symbols_json, headline, payload_json, status,
+                        deferred_until_utc, replay_mode, created_utc, updated_utc
+                    ) VALUES (?, 'POSITION_EXIT', 'exit_monitor', ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        dedupe,
+                        now_s,
+                        now_s,
+                        market_session,
+                        _jdump([sym]),
+                        headline[:300],
+                        _jdump(payload),
+                        1 if replay_mode else 0,
+                        now_s,
+                        now_s,
+                    ),
+                )
+                self._conn.execute("COMMIT")
+                return True, event_id
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def ingest_mtf_setup_event(
+        self,
+        *,
+        symbol: str,
+        setup_code: str,
+        bar_utc: str,
+        summary: str,
+        payload: dict,
+        now_utc: dt.datetime,
+        market_session: str,
+        cooldown_minutes: int = 60,
+        replay_mode: bool = False,
+    ) -> tuple[bool, str | None]:
+        """Enqueue an MTF_SETUP event with per-symbol/setup cooldown deduplication."""
+        sym = symbol.upper()
+        now_s = _iso(now_utc) or ""
+        cutoff_s = _iso(now_utc - dt.timedelta(minutes=max(1, int(cooldown_minutes)))) or ""
+        dedupe = f"mtf:{sym}:{setup_code}:{bar_utc}"
+        event_id = new_id("ev_mtf")
+        headline = f"[多週期共振 {setup_code}] {sym}: {summary}"
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                exact = self._conn.execute(
+                    "SELECT event_id FROM events WHERE dedupe_key = ?", (dedupe,)
+                ).fetchone()
+                if exact:
+                    self._conn.execute("COMMIT")
+                    return False, exact["event_id"]
+                recent = self._conn.execute(
+                    """
+                    SELECT event_id, symbols_json, payload_json FROM events
+                    WHERE event_type = 'MTF_SETUP' AND received_utc >= ?
+                    ORDER BY received_utc DESC
+                    """,
+                    (cutoff_s,),
+                ).fetchall()
+                for row in recent:
+                    syms = _jload(row["symbols_json"], [])
+                    pl = _jload(row["payload_json"], {})
+                    if sym in syms and pl.get("setup_code") == setup_code:
+                        self._conn.execute("COMMIT")
+                        return False, row["event_id"]
+                self._conn.execute(
+                    """
+                    INSERT INTO events (
+                        event_id, event_type, source, dedupe_key, published_utc, received_utc,
+                        market_session, symbols_json, headline, payload_json, status,
+                        deferred_until_utc, replay_mode, created_utc, updated_utc
+                    ) VALUES (?, 'MTF_SETUP', 'mtf_20ma_scanner', ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        dedupe,
+                        bar_utc or now_s,
+                        now_s,
+                        market_session,
+                        _jdump([sym]),
+                        headline[:300],
+                        _jdump(payload),
+                        1 if replay_mode else 0,
+                        now_s,
+                        now_s,
+                    ),
+                )
+                self._conn.execute("COMMIT")
+                return True, event_id
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def save_macro_snapshot(self, snap: dict) -> int:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            cur = self._conn.execute(
+                """
+                INSERT INTO macro_snapshots (
+                    taken_utc, source, regime, vix, tnx_yield, dxy, wti_crude, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    _iso(snap.get("taken_utc")) or "",
+                    str(snap.get("source") or "yfinance"),
+                    str(snap.get("regime") or "UNKNOWN"),
+                    snap.get("vix"),
+                    snap.get("tnx_yield"),
+                    snap.get("dxy"),
+                    snap.get("wti_crude"),
+                    _jdump(snap),
+                ),
+            )
+            self._conn.execute("COMMIT")
+            return int(cur.lastrowid)
+
+    def get_macro_snapshot_pit(self, as_of_utc: dt.datetime | None = None) -> dict | None:
+        with self._lock:
+            if as_of_utc is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM macro_snapshots WHERE taken_utc <= ? ORDER BY taken_utc DESC, id DESC LIMIT 1",
+                    (_iso(as_of_utc),),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM macro_snapshots ORDER BY taken_utc DESC, id DESC LIMIT 1"
+                ).fetchone()
+        if row is None:
+            return None
+        return release_guard.scrub(_jload(row["payload_json"], None))
+
+    def _row_to_event(self, row: sqlite3.Row | None) -> dict | None:
+        if row is None:
+            return None
+        d = dict(row)
+        d["symbols"] = _jload(d.pop("symbols_json"), [])
+        d["payload"] = _jload(d.pop("payload_json"), {})
+        d["replay_mode"] = bool(d["replay_mode"])
+        return d
+
+    def get_event(self, event_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM events WHERE event_id = ?", (event_id,)).fetchone()
+            return self._row_to_event(row)
+
+    def claim_next_pending_event(self, now_utc: dt.datetime) -> dict | None:
+        now_s = _iso(now_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    """
+                    SELECT * FROM events
+                    WHERE status = 'PENDING'
+                       OR (status = 'DEFERRED_TO_RTH' AND deferred_until_utc IS NOT NULL AND deferred_until_utc <= ?)
+                    ORDER BY
+                        CASE event_type
+                            WHEN 'POSITION_EXIT' THEN 0
+                            WHEN 'MTF_SETUP' THEN 1
+                            WHEN 'KLINE_ALERT' THEN 2
+                            WHEN 'REVALIDATE_RTH' THEN 3
+                            WHEN 'NEWS' THEN 4
+                            ELSE 5
+                        END ASC,
+                        received_utc ASC,
+                        created_utc ASC
+                    LIMIT 1
+                    """,
+                    (now_s,),
+                ).fetchone()
+                if row is None:
+                    self._conn.execute("COMMIT")
+                    return None
+                self._conn.execute(
+                    "UPDATE events SET status = 'PROCESSING', updated_utc = ? WHERE event_id = ?",
+                    (now_s, row["event_id"]),
+                )
+                self._conn.execute("COMMIT")
+                ev = self._row_to_event(row)
+                if ev:
+                    ev["status"] = "PROCESSING"
+                return ev
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def expire_stale_pending_news(self, now_utc: dt.datetime, max_age_hours: float = 4.0) -> int:
+        """Expire queued non-replay NEWS events older than max_age_hours so fresh/K-line events never starve."""
+        if max_age_hours <= 0:
+            return 0
+        now_s = _iso(now_utc) or ""
+        cutoff_s = _iso(now_utc - dt.timedelta(hours=float(max_age_hours))) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self._conn.execute(
+                    """
+                    UPDATE events
+                    SET status = 'EXPIRED_BACKLOG', updated_utc = ?
+                    WHERE status = 'PENDING'
+                      AND event_type = 'NEWS'
+                      AND replay_mode = 0
+                      AND COALESCE(NULLIF(published_utc, ''), received_utc) < ?
+                    """,
+                    (now_s, cutoff_s),
+                )
+                self._conn.execute("COMMIT")
+                return int(cur.rowcount)
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def mark_event_status(
+        self,
+        event_id: str,
+        status: str,
+        now_utc: dt.datetime,
+        *,
+        error: str | None = None,
+    ) -> None:
+        now_s = _iso(now_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            if error is not None:
+                self._conn.execute(
+                    "UPDATE events SET status = ?, updated_utc = ?, error = ? WHERE event_id = ?",
+                    (status, now_s, error, event_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE events SET status = ?, updated_utc = ? WHERE event_id = ?",
+                    (status, now_s, event_id),
+                )
+            self._conn.execute("COMMIT")
+
+    def query_news_pit(
+        self,
+        as_of_utc: dt.datetime,
+        query: str = "",
+        symbol: str = "",
+        hours: int = 48,
+        limit: int = 25,
+    ) -> list[dict]:
+        as_of_s = _iso(as_of_utc) or ""
+        cut_s = _iso(as_of_utc - dt.timedelta(hours=hours)) or ""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM news_items
+                WHERE received_utc <= ?
+                  AND (published_utc IS NULL OR published_utc <= ?)
+                  AND COALESCE(published_utc, received_utc) >= ?
+                ORDER BY COALESCE(published_utc, received_utc) DESC
+                """,
+                (as_of_s, as_of_s, cut_s),
+            ).fetchall()
+        words = [w.lower() for w in query.split() if w.strip()][:8]
+        sym_up = symbol.strip().upper()
+        out = []
+        for r in rows:
+            mapped = release_guard.filter_allowed(_jload(r["mapped_etfs_json"], []))
+            raw_t = release_guard.filter_allowed(_jload(r["raw_tickers_json"], []))
+            if sym_up and (release_guard.is_excluded(sym_up) or (sym_up not in mapped and sym_up not in [t.upper() for t in raw_t])):
+                continue
+            hay = f"{r['title']} {r['summary']}".lower()
+            if words and not any(w in hay for w in words):
+                continue
+            out.append(
+                {
+                    "id": r["news_id"],
+                    "source": r["source"],
+                    "transport": r["transport"],
+                    "published_utc": r["published_utc"],
+                    "received_utc": r["received_utc"],
+                    "title": r["title"],
+                    "summary": r["summary"][:300],
+                    "url": r["url"],
+                    "raw_tickers": raw_t,
+                    "mapped_etfs": mapped,
+                    "match_reasons": _jload(r["match_reasons_json"], []),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+    # ------------------------------------------------------------------ research & tool calls
+
+    def create_research_run(
+        self,
+        research_id: str,
+        event_id: str,
+        trigger_type: str,
+        trigger_source: str,
+        as_of_utc: dt.datetime,
+        started_utc: dt.datetime,
+        provider: str,
+        model: str,
+        prompt_version: str,
+        target_symbols: list[str],
+        trigger_snapshot: dict,
+        holdings_snapshot: dict,
+        is_replay: bool = False,
+        parent_research_id: str | None = None,
+        latency: dict | None = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(
+                """
+                INSERT INTO research_runs (
+                    research_id, event_id, trigger_type, trigger_source, as_of_utc, started_utc,
+                    provider, model, prompt_version, status, target_symbols_json,
+                    trigger_snapshot_json, holdings_snapshot_json, is_replay, parent_research_id, latency_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'RUNNING', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    research_id,
+                    event_id,
+                    trigger_type,
+                    trigger_source,
+                    _iso(as_of_utc),
+                    _iso(started_utc),
+                    provider,
+                    model,
+                    prompt_version,
+                    _jdump(target_symbols),
+                    _jdump(trigger_snapshot),
+                    _jdump(holdings_snapshot),
+                    1 if is_replay else 0,
+                    parent_research_id,
+                    _jdump(latency or {}),
+                ),
+            )
+            self._conn.execute("COMMIT")
+
+    def add_tool_call(
+        self,
+        research_id: str,
+        step: int,
+        tool_name: str,
+        args: dict,
+        why: str,
+        called_utc: dt.datetime,
+        duration_ms: int,
+        status: str,
+        result_summary: str,
+        result_snapshot: object,
+    ) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(
+                """
+                INSERT INTO tool_calls (
+                    research_id, step, tool_name, args_json, why, called_utc,
+                    duration_ms, status, result_summary, result_snapshot_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    research_id,
+                    step,
+                    tool_name,
+                    _jdump(args),
+                    why[:240],
+                    _iso(called_utc),
+                    int(duration_ms),
+                    status,
+                    result_summary[:400],
+                    _jdump(result_snapshot),
+                ),
+            )
+            self._conn.execute("COMMIT")
+
+    def complete_research_run(
+        self,
+        research_id: str,
+        completed_utc: dt.datetime,
+        status: str,
+        model: str,
+        market_view: str,
+        no_trade_reason: str | None,
+        decisions: list[dict],
+        errors: list[str],
+        latency: dict,
+    ) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(
+                """
+                UPDATE research_runs
+                SET completed_utc = ?, status = ?, model = ?, market_view = ?,
+                    no_trade_reason = ?, decisions_json = ?, errors_json = ?, latency_json = ?
+                WHERE research_id = ?
+                """,
+                (
+                    _iso(completed_utc),
+                    status,
+                    model,
+                    market_view,
+                    no_trade_reason,
+                    _jdump(decisions),
+                    _jdump(errors),
+                    _jdump(latency),
+                    research_id,
+                ),
+            )
+            self._conn.execute("COMMIT")
+
+    def update_research_latency(self, research_id: str, updates: dict) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT latency_json FROM research_runs WHERE research_id = ?", (research_id,)
+                ).fetchone()
+                lat = _jload(row["latency_json"], {}) if row else {}
+                lat.update({k: v for k, v in updates.items() if v is not None})
+                self._conn.execute(
+                    "UPDATE research_runs SET latency_json = ? WHERE research_id = ?",
+                    (_jdump(lat), research_id),
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def get_past_research_pit(self, before_utc: dt.datetime, exclude_id: str = "", limit: int = 10) -> list[dict]:
+        before_s = _iso(before_utc) or ""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM research_runs
+                WHERE started_utc < ? AND research_id != ?
+                ORDER BY started_utc DESC
+                LIMIT ?
+                """,
+                (before_s, exclude_id, limit),
+            ).fetchall()
+            out = []
+            for r in rows:
+                orows = self._conn.execute(
+                    "SELECT order_ref, symbol, action, quantity, status, avg_fill_price FROM orders WHERE research_id = ?",
+                    (r["research_id"],),
+                ).fetchall()
+                out.append(
+                    {
+                        "research_id": r["research_id"],
+                        "started_utc": r["started_utc"],
+                        "trigger_type": r["trigger_type"],
+                        "trigger_source": r["trigger_source"],
+                        "status": r["status"],
+                        "market_view": r["market_view"],
+                        "decisions": _jload(r["decisions_json"], []),
+                        "no_trade_reason": r["no_trade_reason"],
+                        "orders": [dict(o) for o in orows],
+                    }
+                )
+            return out
+
+    def recover_stale_running_runs(self, now_utc: dt.datetime, stale_seconds: int = 300) -> dict:
+        """Mark abandoned RUNNING research runs as INTERRUPTED and orphaned PROCESSING events as FAILED."""
+        now_s = _iso(now_utc) or ""
+        cutoff_s = _iso(now_utc - dt.timedelta(seconds=max(60, int(stale_seconds)))) or ""
+        reason = "研究逾時或 worker 中斷，系統自動回收"
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur_runs = self._conn.execute(
+                    """
+                    UPDATE research_runs
+                    SET status = 'INTERRUPTED',
+                        completed_utc = COALESCE(completed_utc, ?),
+                        no_trade_reason = COALESCE(no_trade_reason, ?)
+                    WHERE status = 'RUNNING' AND started_utc < ?
+                    """,
+                    (now_s, reason, cutoff_s),
+                )
+                cur_ev = self._conn.execute(
+                    """
+                    UPDATE events
+                    SET status = 'FAILED', updated_utc = ?
+                    WHERE status = 'PROCESSING'
+                      AND updated_utc < ?
+                      AND event_id NOT IN (SELECT event_id FROM research_runs WHERE status = 'RUNNING')
+                    """,
+                    (now_s, cutoff_s),
+                )
+                self._conn.execute("COMMIT")
+                return {
+                    "recovered_runs": cur_runs.rowcount,
+                    "recovered_events": cur_ev.rowcount,
+                    "cutoff_utc": cutoff_s,
+                }
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    # ------------------------------------------------------------------ holdings & reservations & orders
+
+    def save_holdings_snapshot(self, snap: dict) -> int:
+        vals = dict(snap.get("values") or snap.get("account_values") or {})
+        if snap.get("currency_info"):
+            vals["_currency_info"] = snap["currency_info"]
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            cur = self._conn.execute(
+                """
+                INSERT INTO holdings_snapshots (
+                    taken_utc, source, account_masked, port, readonly_only,
+                    connection_status, connection_note, values_json, positions_json, open_orders_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    _iso(snap.get("taken_utc")) or "",
+                    str(snap.get("source") or "unavailable"),
+                    str(snap.get("account") or ""),
+                    int(snap.get("port") or 0),
+                    1 if snap.get("readonly_only") else 0,
+                    str(snap.get("connection_status") or "DISCONNECTED"),
+                    str(snap.get("connection_note") or snap.get("note") or ""),
+                    _jdump(vals),
+                    _jdump(snap.get("positions") or []),
+                    _jdump(snap.get("open_orders") or []),
+                ),
+            )
+            self._conn.execute("COMMIT")
+            snap_id = int(cur.lastrowid)
+        self.upsert_daily_pnl_from_snapshot(snap)
+        return snap_id
+
+    def upsert_daily_pnl_from_snapshot(self, snap: dict) -> dict | None:
+        """Record or update the NY trading-date daily profit row from an ibkr_paper snapshot."""
+        if snap.get("source") != "ibkr_paper":
+            return None
+        raw_vals = snap.get("values") or snap.get("account_values") or {}
+        if not raw_vals or "NetLiquidation" not in raw_vals:
+            return None
+        try:
+            nlv = Decimal(str(raw_vals["NetLiquidation"]))
+        except Exception:
+            return None
+        if nlv <= 0:
+            return None
+
+        taken_raw = snap.get("taken_utc") or settings.utcnow()
+        taken_dt = settings.parse_utc(taken_raw)
+        trade_date = taken_dt.astimezone(settings.NY).date().isoformat()
+        cash = Decimal(str(raw_vals.get("TotalCashValue") or 0))
+        gross_pos = Decimal(str(raw_vals.get("GrossPositionValue") or max(Decimal(0), nlv - cash)))
+        realized = str(Decimal(str(raw_vals["RealizedPnL"])).quantize(Decimal("0.01"))) if "RealizedPnL" in raw_vals else None
+        unrealized = str(Decimal(str(raw_vals["UnrealizedPnL"])).quantize(Decimal("0.01"))) if "UnrealizedPnL" in raw_vals else None
+
+        ccy_info = snap.get("currency_info") or {}
+        base_ccy = str(ccy_info.get("base_currency") or "USD")
+        fx = str(ccy_info.get("fx_base_per_usd") or "1")
+        native_nlv = (ccy_info.get("native_values") or {}).get("NetLiquidation")
+        q2 = Decimal("0.01")
+
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                prev_row = self._conn.execute(
+                    "SELECT nlv_usd FROM daily_pnl WHERE trade_date < ? ORDER BY trade_date DESC LIMIT 1",
+                    (trade_date,),
+                ).fetchone()
+                base_row = self._conn.execute(
+                    "SELECT trade_date, nlv_usd FROM daily_pnl ORDER BY trade_date ASC LIMIT 1"
+                ).fetchone()
+
+                prev_nlv = Decimal(prev_row["nlv_usd"]) if prev_row else nlv
+                if base_row and base_row["trade_date"] < trade_date:
+                    baseline_nlv = Decimal(base_row["nlv_usd"])
+                else:
+                    baseline_nlv = nlv
+
+                daily_pnl = (nlv - prev_nlv).quantize(q2)
+                daily_pct = ((daily_pnl / prev_nlv) * Decimal(100)).quantize(q2) if prev_nlv > 0 else Decimal("0.00")
+                cum_pnl = (nlv - baseline_nlv).quantize(q2)
+                cum_pct = ((cum_pnl / baseline_nlv) * Decimal(100)).quantize(q2) if baseline_nlv > 0 else Decimal("0.00")
+
+                # Count fills on this NY trade date
+                fills_rows = self._conn.execute("SELECT fill_utc FROM order_fills").fetchall()
+                fills_count = sum(
+                    1
+                    for fr in fills_rows
+                    if settings.parse_utc(fr["fill_utc"]).astimezone(settings.NY).date().isoformat() == trade_date
+                )
+
+                row_data = {
+                    "trade_date": trade_date,
+                    "account_masked": str(snap.get("account") or ""),
+                    "base_currency": base_ccy,
+                    "nlv_usd": str(nlv.quantize(q2)),
+                    "cash_usd": str(cash.quantize(q2)),
+                    "positions_value_usd": str(gross_pos.quantize(q2)),
+                    "prev_nlv_usd": str(prev_nlv.quantize(q2)),
+                    "daily_pnl_usd": str(daily_pnl),
+                    "daily_pnl_pct": str(daily_pct),
+                    "cum_pnl_usd": str(cum_pnl),
+                    "cum_pnl_pct": str(cum_pct),
+                    "realized_pnl_usd": realized,
+                    "unrealized_pnl_usd": unrealized,
+                    "fills_count": fills_count,
+                    "native_nlv": str(native_nlv) if native_nlv is not None else None,
+                    "fx_base_per_usd": fx,
+                    "updated_utc": _iso(taken_dt) or "",
+                }
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO daily_pnl (
+                        trade_date, account_masked, base_currency, nlv_usd, cash_usd, positions_value_usd,
+                        prev_nlv_usd, daily_pnl_usd, daily_pnl_pct, cum_pnl_usd, cum_pnl_pct,
+                        realized_pnl_usd, unrealized_pnl_usd, fills_count, native_nlv, fx_base_per_usd, updated_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row_data["trade_date"],
+                        row_data["account_masked"],
+                        row_data["base_currency"],
+                        row_data["nlv_usd"],
+                        row_data["cash_usd"],
+                        row_data["positions_value_usd"],
+                        row_data["prev_nlv_usd"],
+                        row_data["daily_pnl_usd"],
+                        row_data["daily_pnl_pct"],
+                        row_data["cum_pnl_usd"],
+                        row_data["cum_pnl_pct"],
+                        row_data["realized_pnl_usd"],
+                        row_data["unrealized_pnl_usd"],
+                        row_data["fills_count"],
+                        row_data["native_nlv"],
+                        row_data["fx_base_per_usd"],
+                        row_data["updated_utc"],
+                    ),
+                )
+                self._conn.execute("COMMIT")
+                return row_data
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def backfill_daily_pnl_from_snapshots(self) -> None:
+        with self._lock:
+            n = self._conn.execute("SELECT COUNT(*) FROM daily_pnl").fetchone()[0]
+            if n > 0:
+                return
+            rows = self._conn.execute(
+                "SELECT * FROM holdings_snapshots WHERE source = 'ibkr_paper' ORDER BY taken_utc ASC, id ASC"
+            ).fetchall()
+        for r in rows:
+            vals = _jload(r["values_json"], {})
+            ccy_info = vals.pop("_currency_info", None) if isinstance(vals, dict) else None
+            self.upsert_daily_pnl_from_snapshot(
+                {
+                    "source": r["source"],
+                    "account": r["account_masked"],
+                    "taken_utc": r["taken_utc"],
+                    "currency_info": ccy_info or {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
+                    "values": vals,
+                }
+            )
+
+    def list_daily_pnl(self, limit: int = 90) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM daily_pnl ORDER BY trade_date DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def latest_holdings_snapshot(self) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM holdings_snapshots ORDER BY id DESC LIMIT 1").fetchone()
+            if row is None:
+                return None
+            vals = _jload(row["values_json"], {})
+            ccy_info = vals.pop("_currency_info", None) if isinstance(vals, dict) else None
+            return {
+                "id": row["id"],
+                "taken_utc": row["taken_utc"],
+                "source": row["source"],
+                "account": row["account_masked"],
+                "port": row["port"],
+                "readonly_only": bool(row["readonly_only"]),
+                "connection_status": row["connection_status"],
+                "connection_note": row["connection_note"],
+                "currency_info": ccy_info or {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
+                "values": vals,
+                "positions": _jload(row["positions_json"], []),
+                "open_orders": _jload(row["open_orders_json"], []),
+            }
+
+    def update_position_watermark(
+        self,
+        symbol: str,
+        entry_key: str,
+        mark_price: Decimal,
+        avg_cost: Decimal,
+        now_utc: dt.datetime,
+    ) -> Decimal:
+        """Persist and return the highest seen price for an open position (high watermark)."""
+        sym = symbol.upper()
+        key = str(entry_key or f"cost:{avg_cost}")
+        now_s = _iso(now_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT high_price FROM position_watermarks WHERE symbol = ? AND entry_key = ?",
+                    (sym, key),
+                ).fetchone()
+                prev = Decimal(str(row["high_price"])) if row and row["high_price"] else Decimal("0")
+                peak = max(prev, avg_cost, mark_price)
+                self._conn.execute(
+                    """
+                    INSERT INTO position_watermarks (symbol, entry_key, high_price, updated_utc)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(symbol, entry_key) DO UPDATE SET
+                        high_price = excluded.high_price,
+                        updated_utc = excluded.updated_utc
+                    """,
+                    (sym, key, str(peak), now_s),
+                )
+                self._conn.execute("COMMIT")
+                return peak
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def record_risk_check(self, row: dict) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(
+                """
+                INSERT INTO risk_checks (
+                    risk_id, research_id, event_id, intent_key, symbol, action, execution_policy,
+                    checked_utc, approved, decision_status, reasons_json, planned_qty,
+                    ref_price, limit_price, reserved_notional, reserved_sell_qty,
+                    quote_snapshot_json, account_snapshot_json, expires_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["risk_id"],
+                    row["research_id"],
+                    row["event_id"],
+                    row["intent_key"],
+                    row["symbol"],
+                    row["action"],
+                    row["execution_policy"],
+                    _iso(row["checked_utc"]),
+                    1 if row["approved"] else 0,
+                    row["decision_status"],
+                    _jdump(row.get("reasons") or []),
+                    int(row.get("planned_qty") or 0),
+                    row.get("ref_price"),
+                    row.get("limit_price"),
+                    str(row.get("reserved_notional") or "0"),
+                    int(row.get("reserved_sell_qty") or 0),
+                    _jdump(row.get("quote_snapshot")),
+                    _jdump(row.get("account_snapshot")),
+                    _iso(row.get("expires_utc")),
+                ),
+            )
+            self._conn.execute("COMMIT")
+
+    def reserve_and_create_order(
+        self,
+        risk_row: dict,
+        intent_key: str,
+        order_ref: str,
+        account_masked: str,
+        port: int,
+        symbol: str,
+        action: str,
+        order_type: str,
+        tif: str,
+        sizing_price: Decimal,
+        decision_ref_price: Decimal | None,
+        limit_price: Decimal | None,
+        nlv: Decimal,
+        available_funds: Decimal,
+        held_qty: Decimal,
+        broker_open_orders: list[dict],
+        requested_size_pct: Decimal,
+        proposed_qty: int | None,
+        max_symbol_pct: int,
+        max_total_buy_pct: int,
+        now_utc: dt.datetime,
+        cancel_after_utc: dt.datetime | None,
+        target_session_date: str | None,
+        is_replay: bool = False,
+    ) -> dict:
+        """Atomically evaluate active reservations and reserve BUY cash or SELL qty."""
+        now_s = _iso(now_utc) or ""
+        placeholders = ",".join("?" for _ in ACTIVE_ORDER_STATUSES)
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing_intent = self._conn.execute(
+                    "SELECT order_ref, status FROM orders WHERE intent_key = ?", (intent_key,)
+                ).fetchone()
+                if existing_intent:
+                    res = {
+                        **risk_row,
+                        "approved": False,
+                        "decision_status": "REJECTED_DUPLICATE_INTENT",
+                        "reasons": [f"duplicate intent {intent_key} (existing {existing_intent['order_ref']}: {existing_intent['status']})"],
+                        "planned_qty": 0,
+                    }
+                    self._insert_risk_tx(res)
+                    self._conn.execute("COMMIT")
+                    return {"approved": False, "risk": res, "order": None}
+
+                active_rows = self._conn.execute(
+                    f"SELECT * FROM orders WHERE status IN ({placeholders})", ACTIVE_ORDER_STATUSES
+                ).fetchall()
+
+                # Sum active DB reservations (using remaining ratio for partial fills)
+                reserved_buy_total = Decimal("0")
+                reserved_buy_sym = Decimal("0")
+                reserved_sell_sym = Decimal("0")
+                active_refs = set()
+                for r in active_rows:
+                    active_refs.add(r["order_ref"])
+                    rem_ratio = (
+                        Decimal(r["remaining_qty"]) / Decimal(r["quantity"])
+                        if r["quantity"] > 0
+                        else Decimal("0")
+                    )
+                    if r["action"] == "BUY":
+                        res_amt = Decimal(str(r["reserved_notional"] or "0")) * rem_ratio
+                        reserved_buy_total += res_amt
+                        if r["symbol"] == symbol:
+                            reserved_buy_sym += res_amt
+                    elif r["action"] == "SELL" and r["symbol"] == symbol:
+                        reserved_sell_sym += Decimal(r["remaining_qty"])
+
+                # Also account for unmanaged external broker open orders not tracked in our DB
+                for bo in broker_open_orders:
+                    bo_ref = str(bo.get("order_ref") or "")
+                    if bo_ref and bo_ref in active_refs:
+                        continue
+                    bo_qty = Decimal(str(bo.get("quantity") or "0"))
+                    bo_px = Decimal(str(bo.get("limit_price") or sizing_price or "0"))
+                    if bo.get("action") == "BUY":
+                        est = bo_qty * bo_px
+                        reserved_buy_total += est
+                        if bo.get("symbol") == symbol:
+                            reserved_buy_sym += est
+                    elif bo.get("action") == "SELL" and bo.get("symbol") == symbol:
+                        reserved_sell_sym += bo_qty
+
+                qty = 0
+                reserved_notional = Decimal("0")
+                reserved_sell_qty = 0
+                reject_reasons: list[str] = []
+
+                if action == "BUY":
+                    budget_cap = min(available_funds, nlv * Decimal(max_total_buy_pct) / Decimal(100))
+                    avail_budget = max(Decimal("0"), budget_cap - reserved_buy_total)
+                    sym_cap = nlv * Decimal(max_symbol_pct) / Decimal(100)
+                    held_val = max(held_qty, Decimal("0")) * sizing_price
+                    sym_room = max(Decimal("0"), sym_cap - held_val - reserved_buy_sym)
+                    req_notional = nlv * requested_size_pct / Decimal(100)
+                    if proposed_qty is not None and proposed_qty > 0:
+                        req_notional = min(req_notional, Decimal(proposed_qty) * sizing_price)
+                    notional = min(req_notional, avail_budget, sym_room)
+                    if sizing_price <= 0:
+                        reject_reasons.append("定價價格無效 (<= 0)")
+                    else:
+                        qty = int((notional / sizing_price).to_integral_value(rounding=ROUND_DOWN))
+                    if qty < 1 and not reject_reasons:
+                        reject_reasons.append(
+                            f"可用資金或單檔 25% 上限不足 (剩餘預算 USD {avail_budget.quantize(Decimal('0.01'))}, "
+                            f"單檔餘額 USD {sym_room.quantize(Decimal('0.01'))})"
+                        )
+                    else:
+                        reserved_notional = (Decimal(qty) * sizing_price).quantize(Decimal("0.01"))
+                elif action == "SELL":
+                    sellable = max(Decimal("0"), held_qty - reserved_sell_sym)
+                    target = Decimal(proposed_qty) if (proposed_qty is not None and proposed_qty > 0) else sellable
+                    qty = int(min(target, sellable).to_integral_value(rounding=ROUND_DOWN))
+                    if qty < 1:
+                        reject_reasons.append(f"無可賣出持倉 (持有 {held_qty}, 在途賣單 {reserved_sell_sym})")
+                    else:
+                        reserved_sell_qty = qty
+                else:
+                    reject_reasons.append(f"不支援的行動 {action}")
+
+                if reject_reasons or is_replay:
+                    if is_replay and "歷史回放模式禁止送單" not in reject_reasons:
+                        reject_reasons.append("歷史回放模式禁止送單")
+                    res = {
+                        **risk_row,
+                        "approved": False,
+                        "decision_status": "REJECTED",
+                        "reasons": reject_reasons,
+                        "planned_qty": 0,
+                        "reserved_notional": "0",
+                        "reserved_sell_qty": 0,
+                    }
+                    self._insert_risk_tx(res)
+                    self._conn.execute("COMMIT")
+                    return {"approved": False, "risk": res, "order": None}
+
+                res = {
+                    **risk_row,
+                    "approved": True,
+                    "decision_status": "APPROVED",
+                    "reasons": risk_row.get("reasons") or ["passed independent risk checks"],
+                    "planned_qty": qty,
+                    "reserved_notional": str(reserved_notional),
+                    "reserved_sell_qty": reserved_sell_qty,
+                }
+                self._insert_risk_tx(res)
+
+                order_row = {
+                    "order_ref": order_ref,
+                    "intent_key": intent_key,
+                    "risk_id": res["risk_id"],
+                    "research_id": res["research_id"],
+                    "event_id": res["event_id"],
+                    "account_masked": account_masked,
+                    "port": port,
+                    "symbol": symbol,
+                    "action": action,
+                    "order_type": order_type,
+                    "tif": tif,
+                    "quantity": qty,
+                    "decision_ref_price": str(decision_ref_price) if decision_ref_price is not None else None,
+                    "limit_price": str(limit_price) if limit_price is not None else None,
+                    "reserved_notional": str(reserved_notional),
+                    "broker_order_id": None,
+                    "status": "PENDING_SEND",
+                    "filled_qty": 0,
+                    "remaining_qty": qty,
+                    "avg_fill_price": None,
+                    "created_utc": now_s,
+                    "sent_utc": None,
+                    "broker_ack_utc": None,
+                    "first_fill_utc": None,
+                    "completed_utc": None,
+                    "cancel_after_utc": _iso(cancel_after_utc),
+                    "target_session_date": target_session_date,
+                    "messages": [],
+                    "is_replay": False,
+                }
+                self._conn.execute(
+                    """
+                    INSERT INTO orders (
+                        order_ref, intent_key, risk_id, research_id, event_id, account_masked, port,
+                        symbol, action, order_type, tif, quantity, decision_ref_price, limit_price,
+                        reserved_notional, broker_order_id, status, filled_qty, remaining_qty,
+                        avg_fill_price, created_utc, sent_utc, broker_ack_utc, first_fill_utc,
+                        completed_utc, cancel_after_utc, target_session_date, messages_json, is_replay
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'PENDING_SEND', 0, ?, NULL, ?, NULL, NULL, NULL, NULL, ?, ?, '[]', 0)
+                    """,
+                    (
+                        order_row["order_ref"],
+                        order_row["intent_key"],
+                        order_row["risk_id"],
+                        order_row["research_id"],
+                        order_row["event_id"],
+                        order_row["account_masked"],
+                        order_row["port"],
+                        order_row["symbol"],
+                        order_row["action"],
+                        order_row["order_type"],
+                        order_row["tif"],
+                        order_row["quantity"],
+                        order_row["decision_ref_price"],
+                        order_row["limit_price"],
+                        order_row["reserved_notional"],
+                        order_row["remaining_qty"],
+                        order_row["created_utc"],
+                        order_row["cancel_after_utc"],
+                        order_row["target_session_date"],
+                    ),
+                )
+                self._conn.execute("COMMIT")
+                return {"approved": True, "risk": res, "order": order_row}
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def _insert_risk_tx(self, row: dict) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO risk_checks (
+                risk_id, research_id, event_id, intent_key, symbol, action, execution_policy,
+                checked_utc, approved, decision_status, reasons_json, planned_qty,
+                ref_price, limit_price, reserved_notional, reserved_sell_qty,
+                quote_snapshot_json, account_snapshot_json, expires_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["risk_id"],
+                row["research_id"],
+                row["event_id"],
+                row["intent_key"],
+                row["symbol"],
+                row["action"],
+                row["execution_policy"],
+                _iso(row["checked_utc"]),
+                1 if row["approved"] else 0,
+                row["decision_status"],
+                _jdump(row.get("reasons") or []),
+                int(row.get("planned_qty") or 0),
+                row.get("ref_price"),
+                row.get("limit_price"),
+                str(row.get("reserved_notional") or "0"),
+                int(row.get("reserved_sell_qty") or 0),
+                _jdump(row.get("quote_snapshot")),
+                _jdump(row.get("account_snapshot")),
+                _iso(row.get("expires_utc")),
+            ),
+        )
+
+    def update_order_state(
+        self,
+        order_ref: str,
+        *,
+        status: str | None = None,
+        broker_order_id: int | None = None,
+        sent_utc: dt.datetime | str | None = None,
+        broker_ack_utc: dt.datetime | str | None = None,
+        completed_utc: dt.datetime | str | None = None,
+        filled_qty: int | None = None,
+        remaining_qty: int | None = None,
+        avg_fill_price: str | None = None,
+        messages: list[str] | None = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute("SELECT * FROM orders WHERE order_ref = ?", (order_ref,)).fetchone()
+                if row is None:
+                    self._conn.execute("COMMIT")
+                    return
+                new_messages = messages if messages is not None else _jload(row["messages_json"], [])
+                self._conn.execute(
+                    """
+                    UPDATE orders
+                    SET status = ?,
+                        broker_order_id = COALESCE(?, broker_order_id),
+                        sent_utc = COALESCE(?, sent_utc),
+                        broker_ack_utc = COALESCE(?, broker_ack_utc),
+                        completed_utc = COALESCE(?, completed_utc),
+                        filled_qty = COALESCE(?, filled_qty),
+                        remaining_qty = COALESCE(?, remaining_qty),
+                        avg_fill_price = COALESCE(?, avg_fill_price),
+                        messages_json = ?
+                    WHERE order_ref = ?
+                    """,
+                    (
+                        status or row["status"],
+                        broker_order_id,
+                        _iso(sent_utc),
+                        _iso(broker_ack_utc),
+                        _iso(completed_utc),
+                        filled_qty,
+                        remaining_qty,
+                        avg_fill_price,
+                        _jdump(new_messages),
+                        order_ref,
+                    ),
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def record_fill(
+        self,
+        *,
+        fill_id: str,
+        order_ref: str,
+        filled_qty: int,
+        fill_price: Decimal | str,
+        fill_utc: dt.datetime | str,
+        commission: str | None = None,
+        exchange: str = "",
+    ) -> bool:
+        """Idempotently record an execution fill and recompute parent order fill metrics."""
+        fill_s = _iso(fill_utc) or ""
+        px_str = str(fill_price)
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                order = self._conn.execute("SELECT * FROM orders WHERE order_ref = ?", (order_ref,)).fetchone()
+                if order is None:
+                    self._conn.execute("COMMIT")
+                    return False
+                existing = self._conn.execute(
+                    "SELECT fill_id FROM order_fills WHERE fill_id = ?", (fill_id,)
+                ).fetchone()
+                if existing:
+                    self._conn.execute("COMMIT")
+                    return False
+                self._conn.execute(
+                    """
+                    INSERT INTO order_fills (
+                        fill_id, order_ref, research_id, symbol, action, filled_qty,
+                        fill_price, fill_utc, cumulative_qty, remaining_qty, commission, exchange
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+                    """,
+                    (
+                        fill_id,
+                        order_ref,
+                        order["research_id"],
+                        order["symbol"],
+                        order["action"],
+                        int(filled_qty),
+                        px_str,
+                        fill_s,
+                        commission,
+                        exchange,
+                    ),
+                )
+                fills = self._conn.execute(
+                    "SELECT * FROM order_fills WHERE order_ref = ? ORDER BY fill_utc ASC, rowid ASC",
+                    (order_ref,),
+                ).fetchall()
+                cum_qty = 0
+                total_cost = Decimal("0")
+                first_fill = None
+                for fl in fills:
+                    q = int(fl["filled_qty"])
+                    cum_qty += q
+                    total_cost += Decimal(q) * Decimal(str(fl["fill_price"]))
+                    rem = max(0, int(order["quantity"]) - cum_qty)
+                    if first_fill is None:
+                        first_fill = fl["fill_utc"]
+                    self._conn.execute(
+                        "UPDATE order_fills SET cumulative_qty = ?, remaining_qty = ? WHERE fill_id = ?",
+                        (cum_qty, rem, fl["fill_id"]),
+                    )
+                rem_total = max(0, int(order["quantity"]) - cum_qty)
+                avg_px = str((total_cost / Decimal(cum_qty)).quantize(Decimal("0.0001"))) if cum_qty > 0 else None
+                new_status = "FILLED" if rem_total == 0 and cum_qty > 0 else ("PARTIALLY_FILLED" if cum_qty > 0 else order["status"])
+                completed_s = fill_s if new_status == "FILLED" else order["completed_utc"]
+                self._conn.execute(
+                    """
+                    UPDATE orders
+                    SET filled_qty = ?, remaining_qty = ?, avg_fill_price = ?,
+                        status = ?, first_fill_utc = COALESCE(first_fill_utc, ?),
+                        completed_utc = ?
+                    WHERE order_ref = ?
+                    """,
+                    (cum_qty, rem_total, avg_px, new_status, first_fill, completed_s, order_ref),
+                )
+                self._conn.execute("COMMIT")
+                return True
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def get_order(self, order_ref: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM orders WHERE order_ref = ?", (order_ref,)).fetchone()
+            return self._row_to_order(row) if row else None
+
+    def list_orders(self, statuses: tuple[str, ...] | None = None, symbol: str | None = None, limit: int = 200) -> list[dict]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if statuses:
+            ph = ",".join("?" for _ in statuses)
+            clauses.append(f"status IN ({ph})")
+            params.extend(statuses)
+        if symbol:
+            clauses.append("symbol = ?")
+            params.append(symbol.upper())
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM orders {where} ORDER BY created_utc DESC LIMIT ?", tuple(params)
+            ).fetchall()
+            return [self._row_to_order(r) for r in rows]
+
+    def _row_to_order(self, row: sqlite3.Row) -> dict:
+        d = dict(row)
+        d["messages"] = _jload(d.pop("messages_json"), [])
+        d["is_replay"] = bool(d["is_replay"])
+        return d
+
+    def list_open_or_reconcile_orders(self) -> list[dict]:
+        return self.list_orders(statuses=ACTIVE_ORDER_STATUSES, limit=500)
+
+    def active_reserved_notional(self) -> Decimal:
+        placeholders = ",".join("?" for _ in ACTIVE_ORDER_STATUSES)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT action, quantity, remaining_qty, reserved_notional FROM orders WHERE status IN ({placeholders})",
+                ACTIVE_ORDER_STATUSES,
+            ).fetchall()
+        total = Decimal("0")
+        for r in rows:
+            if r["action"] == "BUY" and r["quantity"] > 0:
+                ratio = Decimal(r["remaining_qty"]) / Decimal(r["quantity"])
+                total += Decimal(str(r["reserved_notional"] or "0")) * ratio
+        return total.quantize(Decimal("0.01"))
+
+    # ------------------------------------------------------------------ intraday bars & market data status
+
+    def upsert_intraday_bars(
+        self, symbol: str, bars: list[dict], source: str, delayed: bool, updated_utc: dt.datetime
+    ) -> None:
+        upd_s = _iso(updated_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            for b in bars:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO intraday_bars (
+                        symbol, bar_utc, open, high, low, close, volume, source, delayed, updated_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        symbol.upper(),
+                        _iso(b["bar_utc"]),
+                        str(b["open"]),
+                        str(b["high"]),
+                        str(b["low"]),
+                        str(b["close"]),
+                        str(b["volume"]),
+                        source,
+                        1 if delayed else 0,
+                        upd_s,
+                    ),
+                )
+            self._conn.execute("COMMIT")
+
+    def get_intraday_bars(self, symbol: str, as_of_utc: dt.datetime | None = None, limit: int = 240) -> list[dict]:
+        with self._lock:
+            if as_of_utc is not None:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM (
+                        SELECT * FROM intraday_bars WHERE symbol = ? AND bar_utc <= ?
+                        ORDER BY bar_utc DESC LIMIT ?
+                    ) ORDER BY bar_utc ASC
+                    """,
+                    (symbol.upper(), _iso(as_of_utc), limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM (
+                        SELECT * FROM intraday_bars WHERE symbol = ?
+                        ORDER BY bar_utc DESC LIMIT ?
+                    ) ORDER BY bar_utc ASC
+                    """,
+                    (symbol.upper(), limit),
+                ).fetchall()
+        return [
+            {
+                "bar_utc": r["bar_utc"],
+                "open": r["open"],
+                "high": r["high"],
+                "low": r["low"],
+                "close": r["close"],
+                "volume": r["volume"],
+                "source": r["source"],
+                "delayed": bool(r["delayed"]),
+                "updated_utc": r["updated_utc"],
+            }
+            for r in rows
+        ]
+
+    def upsert_mtf_bars(
+        self, symbol: str, timeframe: str, bars: list[dict], source: str, delayed: bool, updated_utc: dt.datetime
+    ) -> None:
+        upd_s = _iso(updated_utc) or ""
+        sym = symbol.upper()
+        tf = timeframe.lower()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            for b in bars:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO mtf_bars (
+                        symbol, timeframe, bar_utc, open, high, low, close, volume, source, delayed, updated_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sym,
+                        tf,
+                        _iso(b["bar_utc"]),
+                        str(b["open"]),
+                        str(b["high"]),
+                        str(b["low"]),
+                        str(b["close"]),
+                        str(b["volume"]),
+                        source,
+                        1 if delayed else 0,
+                        upd_s,
+                    ),
+                )
+            self._conn.execute("COMMIT")
+
+    def get_mtf_bars(
+        self, symbol: str, timeframe: str, as_of_utc: dt.datetime | None = None, limit: int = 160
+    ) -> list[dict]:
+        sym = symbol.upper()
+        tf = timeframe.lower()
+        with self._lock:
+            if as_of_utc is not None:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM (
+                        SELECT * FROM mtf_bars WHERE symbol = ? AND timeframe = ? AND bar_utc <= ?
+                        ORDER BY bar_utc DESC LIMIT ?
+                    ) ORDER BY bar_utc ASC
+                    """,
+                    (sym, tf, _iso(as_of_utc), limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM (
+                        SELECT * FROM mtf_bars WHERE symbol = ? AND timeframe = ?
+                        ORDER BY bar_utc DESC LIMIT ?
+                    ) ORDER BY bar_utc ASC
+                    """,
+                    (sym, tf, limit),
+                ).fetchall()
+        return [
+            {
+                "bar_utc": r["bar_utc"],
+                "open": r["open"],
+                "high": r["high"],
+                "low": r["low"],
+                "close": r["close"],
+                "volume": r["volume"],
+                "source": r["source"],
+                "delayed": bool(r["delayed"]),
+                "updated_utc": r["updated_utc"],
+            }
+            for r in rows
+        ]
+
+    def set_market_data_status(
+        self,
+        symbol: str,
+        timeframe: str,
+        available: bool,
+        delayed: bool,
+        source: str,
+        reason: str,
+        updated_utc: dt.datetime,
+    ) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO market_data_status (
+                    symbol, timeframe, available, delayed, source, reason, updated_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (symbol.upper(), timeframe, 1 if available else 0, 1 if delayed else 0, source, reason, _iso(updated_utc)),
+            )
+            self._conn.execute("COMMIT")
+
+    def get_market_data_status(self, symbol: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM market_data_status WHERE symbol = ?", (symbol.upper(),)).fetchone()
+            if row is None:
+                return None
+            d = dict(row)
+            d["available"] = bool(d["available"])
+            d["delayed"] = bool(d["delayed"])
+            return d
+
+    # ------------------------------------------------------------------ AI K-line watches
+
+    def upsert_kline_watch(
+        self,
+        *,
+        symbol: str,
+        timeframe: str,
+        condition: str,
+        target_price: str | None = None,
+        target_pct: str | None = None,
+        min_vol_ratio: str = "0",
+        note: str = "",
+        ttl_hours: int = 6,
+        created_utc: dt.datetime,
+        expires_utc: dt.datetime,
+        source_research_id: str | None = None,
+    ) -> dict:
+        sym = release_guard.assert_allowed(symbol, context="store.upsert_kline_watch")
+        tf = str(timeframe).strip().lower()
+        cond = str(condition).strip().upper()
+        c_iso = _iso(created_utc) or ""
+        e_iso = _iso(expires_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._conn.execute(
+                    """
+                    SELECT watch_id FROM kline_watches
+                    WHERE symbol = ? AND timeframe = ? AND condition = ? AND status = 'ACTIVE'
+                    """,
+                    (sym, tf, cond),
+                ).fetchone()
+                if existing:
+                    wid = existing["watch_id"]
+                    self._conn.execute(
+                        """
+                        UPDATE kline_watches
+                        SET target_price = ?, target_pct = ?, min_vol_ratio = ?, note = ?,
+                            updated_utc = ?, expires_utc = ?, source_research_id = COALESCE(?, source_research_id)
+                        WHERE watch_id = ?
+                        """,
+                        (target_price, target_pct, str(min_vol_ratio), note[:240], c_iso, e_iso, source_research_id, wid),
+                    )
+                else:
+                    cnt = self._conn.execute("SELECT COUNT(*) AS c FROM kline_watches WHERE status = 'ACTIVE'").fetchone()["c"]
+                    if cnt >= 12:
+                        raise ValueError("maximum active kline watches reached (12)")
+                    wid = new_id("kw")
+                    self._conn.execute(
+                        """
+                        INSERT INTO kline_watches (
+                            watch_id, symbol, timeframe, condition, target_price, target_pct,
+                            min_vol_ratio, note, status, source_research_id, created_utc, updated_utc, expires_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)
+                        """,
+                        (
+                            wid,
+                            sym,
+                            tf,
+                            cond,
+                            target_price,
+                            target_pct,
+                            str(min_vol_ratio),
+                            note[:240],
+                            source_research_id,
+                            c_iso,
+                            c_iso,
+                            e_iso,
+                        ),
+                    )
+                row = dict(self._conn.execute("SELECT * FROM kline_watches WHERE watch_id = ?", (wid,)).fetchone())
+                self._conn.execute("COMMIT")
+                return row
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def list_kline_watches(
+        self,
+        *,
+        status: str | None = None,
+        symbol: str | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status.upper())
+        if symbol:
+            clauses.append("symbol = ?")
+            params.append(symbol.upper())
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM kline_watches {where} ORDER BY created_utc DESC LIMIT ?"
+        params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+            return [dict(r) for r in rows if not release_guard.is_excluded(str(r["symbol"]))]
+
+    def cancel_kline_watch(self, watch_id: str, *, now_utc: dt.datetime | None = None) -> bool:
+        now_s = _iso(now_utc or settings.utcnow()) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            cur = self._conn.execute(
+                "UPDATE kline_watches SET status = 'CANCELLED', updated_utc = ? WHERE watch_id = ? AND status = 'ACTIVE'",
+                (now_s, watch_id),
+            )
+            self._conn.execute("COMMIT")
+            return cur.rowcount > 0
+
+    def expire_kline_watches(self, now_utc: dt.datetime) -> int:
+        now_s = _iso(now_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            cur = self._conn.execute(
+                "UPDATE kline_watches SET status = 'EXPIRED', updated_utc = ? WHERE status = 'ACTIVE' AND expires_utc <= ?",
+                (now_s, now_s),
+            )
+            self._conn.execute("COMMIT")
+            return cur.rowcount
+
+    def trigger_kline_watch(
+        self,
+        *,
+        watch_id: str,
+        trigger_price: str,
+        bar_utc: str,
+        detail: str,
+        now_utc: dt.datetime,
+        market_session: str,
+    ) -> tuple[bool, str | None]:
+        now_s = _iso(now_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                w = self._conn.execute(
+                    "SELECT * FROM kline_watches WHERE watch_id = ? AND status = 'ACTIVE'",
+                    (watch_id,),
+                ).fetchone()
+                if w is None:
+                    self._conn.execute("COMMIT")
+                    return False, None
+                sym = str(w["symbol"]).upper()
+                if release_guard.is_excluded(sym):
+                    self._conn.execute("COMMIT")
+                    return False, None
+                ev_id = f"ev_watch_{watch_id}"
+                dedupe = f"watch:{watch_id}"
+                note = str(w["note"] or "").strip()
+                tgt_txt = w["target_price"] or (f"{w['target_pct']}%" if w["target_pct"] else "")
+                headline = f"[K線追蹤觸發 {sym} {w['timeframe']} {w['condition']}{' ' + tgt_txt if tgt_txt else ''}] {detail}"
+                if note:
+                    headline = f"{headline} — {note}"
+                payload = {
+                    "watch_id": watch_id,
+                    "symbol": sym,
+                    "timeframe": w["timeframe"],
+                    "condition": w["condition"],
+                    "target_price": w["target_price"],
+                    "target_pct": w["target_pct"],
+                    "min_vol_ratio": w["min_vol_ratio"],
+                    "note": note,
+                    "source_research_id": w["source_research_id"],
+                    "trigger_price": trigger_price,
+                    "bar_utc": bar_utc,
+                    "detail": detail,
+                }
+                self._conn.execute(
+                    """
+                    UPDATE kline_watches
+                    SET status = 'TRIGGERED', updated_utc = ?, triggered_utc = ?, trigger_price = ?, trigger_event_id = ?
+                    WHERE watch_id = ? AND status = 'ACTIVE'
+                    """,
+                    (now_s, now_s, str(trigger_price), ev_id, watch_id),
+                )
+                self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO events (
+                        event_id, event_type, source, dedupe_key, published_utc, received_utc,
+                        market_session, symbols_json, headline, payload_json, status,
+                        deferred_until_utc, replay_mode, created_utc, updated_utc
+                    ) VALUES (?, 'KLINE_WATCH', 'ai_kline_tracker', ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, 0, ?, ?)
+                    """,
+                    (
+                        ev_id,
+                        dedupe,
+                        bar_utc or now_s,
+                        now_s,
+                        market_session,
+                        _jdump([sym]),
+                        headline[:300],
+                        _jdump(payload),
+                        now_s,
+                        now_s,
+                    ),
+                )
+                self._conn.execute("COMMIT")
+                return True, ev_id
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    # ------------------------------------------------------------------ query APIs for frontend / HTTP
+
+    def list_decisions(
+        self,
+        *,
+        date: str | None = None,
+        symbol: str | None = None,
+        trigger_type: str | None = None,
+        trigger_source: str | None = None,
+        outcome: str | None = None,
+        limit: int = 100,
+    ) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM research_runs ORDER BY started_utc DESC LIMIT ?", (max(limit * 4, 200),)
+            ).fetchall()
+            out: list[dict] = []
+            for r in rows:
+                decs = _jload(r["decisions_json"], [])
+                syms = _jload(r["target_symbols_json"], [])
+                dec_syms = {str(d.get("symbol") or "").upper() for d in decs}
+                all_syms = sorted(set(syms) | dec_syms)
+                if date and not str(r["started_utc"]).startswith(date):
+                    continue
+                if symbol and symbol.upper() not in all_syms:
+                    continue
+                if trigger_type and r["trigger_type"] != trigger_type:
+                    continue
+                if trigger_source and r["trigger_source"] != trigger_source:
+                    continue
+                # Determine high-level outcome badge
+                actions = [d.get("action") for d in decs]
+                if r["status"] in ("RUNNING", "FAILED", "TIMEOUT", "INTERRUPTED", "INSUFFICIENT_DATA", "STALE_DATA"):
+                    row_outcome = r["status"]
+                elif any(a in ("BUY", "SELL") for a in actions):
+                    row_outcome = "/".join(sorted({a for a in actions if a in ("BUY", "SELL")}))
+                else:
+                    row_outcome = "HOLD"
+                if outcome and outcome.upper() != row_outcome and outcome.upper() != r["status"]:
+                    continue
+
+                orders = [
+                    self._row_to_order(o)
+                    for o in self._conn.execute(
+                        "SELECT * FROM orders WHERE research_id = ? ORDER BY created_utc ASC", (r["research_id"],)
+                    ).fetchall()
+                ]
+                risks = [
+                    dict(rk)
+                    for rk in self._conn.execute(
+                        """
+                        SELECT risk_id, symbol, action, execution_policy, approved, decision_status,
+                               reasons_json, planned_qty, ref_price, limit_price
+                        FROM risk_checks WHERE research_id = ?
+                        """,
+                        (r["research_id"],),
+                    ).fetchall()
+                ]
+                for rk in risks:
+                    rk["approved"] = bool(rk["approved"])
+                    rk["reasons"] = _jload(rk.pop("reasons_json"), [])
+                ev_row = self._conn.execute("SELECT headline, market_session FROM events WHERE event_id = ?", (r["event_id"],)).fetchone()
+                tc_count = self._conn.execute(
+                    "SELECT COUNT(*) AS c FROM tool_calls WHERE research_id = ?", (r["research_id"],)
+                ).fetchone()["c"]
+                out.append(
+                    {
+                        "research_id": r["research_id"],
+                        "event_id": r["event_id"],
+                        "trigger_type": r["trigger_type"],
+                        "trigger_source": r["trigger_source"],
+                        "headline": ev_row["headline"] if ev_row else "",
+                        "market_session": ev_row["market_session"] if ev_row else "",
+                        "as_of_utc": r["as_of_utc"],
+                        "started_utc": r["started_utc"],
+                        "completed_utc": r["completed_utc"],
+                        "model": r["model"],
+                        "prompt_version": r["prompt_version"],
+                        "status": r["status"],
+                        "outcome": row_outcome,
+                        "target_symbols": syms,
+                        "decisions": decs,
+                        "market_view": r["market_view"],
+                        "no_trade_reason": r["no_trade_reason"],
+                        "errors": _jload(r["errors_json"], []),
+                        "tool_call_count": tc_count,
+                        "risk_checks": risks,
+                        "orders": orders,
+                        "is_replay": bool(r["is_replay"]),
+                        "latency": _jload(r["latency_json"], {}),
+                    }
+                )
+                if len(out) >= limit:
+                    break
+            return out
+
+    def get_research_detail(self, research_id: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM research_runs WHERE research_id = ?", (research_id,)).fetchone()
+            if r is None:
+                return None
+            ev = self._row_to_event(
+                self._conn.execute("SELECT * FROM events WHERE event_id = ?", (r["event_id"],)).fetchone()
+            )
+            tcs = []
+            for tc in self._conn.execute(
+                "SELECT * FROM tool_calls WHERE research_id = ? ORDER BY step ASC, id ASC", (research_id,)
+            ).fetchall():
+                d = dict(tc)
+                d["args"] = _jload(d.pop("args_json"), {})
+                d["result_snapshot"] = _jload(d.pop("result_snapshot_json"), None)
+                tcs.append(d)
+            risks = []
+            for rk in self._conn.execute(
+                "SELECT * FROM risk_checks WHERE research_id = ? ORDER BY checked_utc ASC", (research_id,)
+            ).fetchall():
+                d = dict(rk)
+                d["approved"] = bool(d["approved"])
+                d["reasons"] = _jload(d.pop("reasons_json"), [])
+                d["quote_snapshot"] = _jload(d.pop("quote_snapshot_json"), None)
+                d["account_snapshot"] = _jload(d.pop("account_snapshot_json"), None)
+                risks.append(d)
+            orders = []
+            for o in self._conn.execute(
+                "SELECT * FROM orders WHERE research_id = ? ORDER BY created_utc ASC", (research_id,)
+            ).fetchall():
+                od = self._row_to_order(o)
+                fills = [
+                    dict(fl)
+                    for fl in self._conn.execute(
+                        "SELECT * FROM order_fills WHERE order_ref = ? ORDER BY fill_utc ASC, rowid ASC",
+                        (od["order_ref"],),
+                    ).fetchall()
+                ]
+                od["fills"] = fills
+                orders.append(od)
+            return {
+                "research_id": r["research_id"],
+                "event_id": r["event_id"],
+                "event": ev,
+                "trigger_type": r["trigger_type"],
+                "trigger_source": r["trigger_source"],
+                "as_of_utc": r["as_of_utc"],
+                "started_utc": r["started_utc"],
+                "completed_utc": r["completed_utc"],
+                "provider": r["provider"],
+                "model": r["model"],
+                "prompt_version": r["prompt_version"],
+                "status": r["status"],
+                "market_view": r["market_view"],
+                "no_trade_reason": r["no_trade_reason"],
+                "target_symbols": _jload(r["target_symbols_json"], []),
+                "decisions": _jload(r["decisions_json"], []),
+                "errors": _jload(r["errors_json"], []),
+                "trigger_snapshot": _jload(r["trigger_snapshot_json"], {}),
+                "holdings_snapshot": _jload(r["holdings_snapshot_json"], {}),
+                "is_replay": bool(r["is_replay"]),
+                "parent_research_id": r["parent_research_id"],
+                "latency": _jload(r["latency_json"], {}),
+                "tool_calls": tcs,
+                "risk_checks": risks,
+                "orders": orders,
+            }
+
+    def get_chart_markers(self, symbol: str) -> list[dict]:
+        sym = symbol.upper()
+        markers: list[dict] = []
+        with self._lock:
+            # 1. News arrivals associated with symbol
+            news_rows = self._conn.execute("SELECT * FROM news_items ORDER BY received_utc ASC").fetchall()
+            ev_by_news = {
+                r["dedupe_key"].removeprefix("news:"): r["event_id"]
+                for r in self._conn.execute("SELECT event_id, dedupe_key FROM events WHERE event_type = 'NEWS'").fetchall()
+            }
+            res_by_ev: dict[str, str] = {}
+            for rr in self._conn.execute("SELECT research_id, event_id FROM research_runs ORDER BY started_utc ASC").fetchall():
+                res_by_ev.setdefault(rr["event_id"], rr["research_id"])
+            for n in news_rows:
+                mapped = _jload(n["mapped_etfs_json"], [])
+                if sym in mapped:
+                    ev_id = ev_by_news.get(n["news_id"])
+                    markers.append(
+                        {
+                            "kind": "NEWS_ARRIVAL",
+                            "symbol": sym,
+                            "time_utc": n["received_utc"],
+                            "published_utc": n["published_utc"],
+                            "label": f"新聞: {n['title'][:60]}",
+                            "source": n["source"],
+                            "event_id": ev_id,
+                            "research_id": res_by_ev.get(ev_id or ""),
+                            "decision_ref_price": None,
+                            "fill_price": None,
+                        }
+                    )
+            # 2. K-line alerts
+            for ka in self._conn.execute(
+                "SELECT * FROM kline_alerts WHERE symbol = ? ORDER BY bar_date ASC", (sym,)
+            ).fetchall():
+                markers.append(
+                    {
+                        "kind": "KLINE_ALERT",
+                        "symbol": sym,
+                        "time_utc": ka["detected_utc"],
+                        "bar_date": ka["bar_date"],
+                        "label": f"形態: {ka['code']} ({ka['bias']})",
+                        "detail": ka["detail"],
+                        "event_id": ka["event_id"],
+                        "research_id": res_by_ev.get(ka["event_id"]),
+                        "decision_ref_price": ka["close_price"],
+                        "fill_price": None,
+                    }
+                )
+            # 3. AI decisions targeting symbol
+            for rr in self._conn.execute("SELECT * FROM research_runs ORDER BY started_utc ASC").fetchall():
+                decs = _jload(rr["decisions_json"], [])
+                syms = _jload(rr["target_symbols_json"], [])
+                matched = [d for d in decs if str(d.get("symbol") or "").upper() == sym]
+                if not matched and sym not in syms:
+                    continue
+                t_utc = rr["completed_utc"] or rr["started_utc"]
+                if matched:
+                    d0 = matched[0]
+                    act = d0.get("action", "HOLD")
+                    rk = self._conn.execute(
+                        "SELECT ref_price, limit_price FROM risk_checks WHERE research_id = ? AND symbol = ? LIMIT 1",
+                        (rr["research_id"], sym),
+                    ).fetchone()
+                    markers.append(
+                        {
+                            "kind": "AI_DECISION",
+                            "symbol": sym,
+                            "time_utc": t_utc,
+                            "action": act,
+                            "status": rr["status"],
+                            "label": f"AI {act} ({rr['status']})",
+                            "rationale": d0.get("rationale"),
+                            "event_id": rr["event_id"],
+                            "research_id": rr["research_id"],
+                            "decision_ref_price": rk["ref_price"] if rk else None,
+                            "limit_price": rk["limit_price"] if rk else None,
+                            "fill_price": None,
+                        }
+                    )
+                else:
+                    markers.append(
+                        {
+                            "kind": "AI_DECISION",
+                            "symbol": sym,
+                            "time_utc": t_utc,
+                            "action": "HOLD",
+                            "status": rr["status"],
+                            "label": f"AI {rr['status']} (無下單)",
+                            "rationale": rr["no_trade_reason"] or rr["market_view"],
+                            "event_id": rr["event_id"],
+                            "research_id": rr["research_id"],
+                            "decision_ref_price": None,
+                            "limit_price": None,
+                            "fill_price": None,
+                        }
+                    )
+            # 4. Orders submitted
+            for o in self._conn.execute(
+                "SELECT * FROM orders WHERE symbol = ? ORDER BY created_utc ASC", (sym,)
+            ).fetchall():
+                markers.append(
+                    {
+                        "kind": "ORDER_SUBMITTED",
+                        "symbol": sym,
+                        "time_utc": o["sent_utc"] or o["created_utc"],
+                        "action": o["action"],
+                        "quantity": o["quantity"],
+                        "order_type": f"{o['order_type']}/{o['tif']}",
+                        "status": o["status"],
+                        "label": f"送單 {o['action']} {o['quantity']} ({o['order_type']}/{o['tif']}) [{o['status']}]",
+                        "order_ref": o["order_ref"],
+                        "event_id": o["event_id"],
+                        "research_id": o["research_id"],
+                        "decision_ref_price": o["decision_ref_price"],
+                        "limit_price": o["limit_price"],
+                        "fill_price": o["avg_fill_price"],
+                    }
+                )
+            # 5. Fills (partial and full kept distinct)
+            for fl in self._conn.execute(
+                "SELECT * FROM order_fills WHERE symbol = ? ORDER BY fill_utc ASC, rowid ASC", (sym,)
+            ).fetchall():
+                parent = self._conn.execute(
+                    "SELECT decision_ref_price, limit_price, event_id FROM orders WHERE order_ref = ?",
+                    (fl["order_ref"],),
+                ).fetchone()
+                is_partial = int(fl["remaining_qty"]) > 0
+                markers.append(
+                    {
+                        "kind": "FILL_PARTIAL" if is_partial else "FILL_FULL",
+                        "symbol": sym,
+                        "time_utc": fl["fill_utc"],
+                        "action": fl["action"],
+                        "filled_qty": fl["filled_qty"],
+                        "cumulative_qty": fl["cumulative_qty"],
+                        "remaining_qty": fl["remaining_qty"],
+                        "label": f"{'部分成交' if is_partial else '完全成交'} {fl['action']} {fl['filled_qty']} @ {fl['fill_price']}",
+                        "fill_id": fl["fill_id"],
+                        "order_ref": fl["order_ref"],
+                        "event_id": parent["event_id"] if parent else None,
+                        "research_id": fl["research_id"],
+                        "decision_ref_price": parent["decision_ref_price"] if parent else None,
+                        "limit_price": parent["limit_price"] if parent else None,
+                        "fill_price": fl["fill_price"],
+                    }
+                )
+            # 6. MTF 20MA resonance setups
+            for ev in self._conn.execute(
+                "SELECT * FROM events WHERE event_type = 'MTF_SETUP' ORDER BY received_utc ASC"
+            ).fetchall():
+                syms = _jload(ev["symbols_json"], [])
+                if sym in syms:
+                    markers.append(
+                        {
+                            "kind": "MTF_SETUP",
+                            "symbol": sym,
+                            "time_utc": ev["received_utc"],
+                            "label": ev["headline"],
+                            "event_id": ev["event_id"],
+                            "research_id": res_by_ev.get(ev["event_id"]),
+                            "decision_ref_price": None,
+                            "limit_price": None,
+                            "fill_price": None,
+                        }
+                    )
+        markers.sort(key=lambda m: str(m.get("time_utc") or ""))
+        return markers
+
+    def migrate_legacy_files(self, cfg: dict, data_dir: Path = settings.DATA) -> dict:
+        """Import legacy news.jsonl and decisions.jsonl once if the SQLite tables are empty."""
+        from event_desk import taxonomy
+
+        imported = {"news": 0, "decisions": 0}
+        news_path = data_dir / "news" / "news.jsonl"
+        dec_path = data_dir / "decisions" / "decisions.jsonl"
+        with self._lock:
+            n_news = self._conn.execute("SELECT COUNT(*) FROM news_items").fetchone()[0]
+            n_res = self._conn.execute("SELECT COUNT(*) FROM research_runs").fetchone()[0]
+        if n_news == 0 and news_path.exists():
+            for line in news_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                item = json.loads(line)
+                mapped, reasons = taxonomy.match_news(item, cfg)
+                recv = settings.parse_utc(item.get("fetched_utc") or item.get("published_utc") or settings.utcnow())
+                self._insert_legacy_news_only(item, mapped, reasons, recv)
+                imported["news"] += 1
+        if n_res == 0 and dec_path.exists():
+            for line in dec_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                d = json.loads(line)
+                rid = str(d.get("decision_id") or new_id("legacy"))
+                created = settings.parse_utc(d.get("created_utc") or settings.utcnow())
+                self.create_research_run(
+                    research_id=rid,
+                    event_id=f"ev_legacy_{rid}",
+                    trigger_type="LEGACY_BATCH",
+                    trigger_source="legacy_cli",
+                    as_of_utc=created,
+                    started_utc=created,
+                    provider=str(d.get("provider") or "claude_cli"),
+                    model=",".join(d.get("models") or []) or "unknown",
+                    prompt_version="legacy-v1",
+                    target_symbols=[x.get("symbol") for x in d.get("decisions") or [] if x.get("symbol")],
+                    trigger_snapshot={"as_of": d.get("as_of")},
+                    holdings_snapshot={"source": "legacy"},
+                    is_replay=False,
+                    latency={"research_started_utc": _iso(created), "decision_utc": _iso(created)},
+                )
+                self.complete_research_run(
+                    research_id=rid,
+                    completed_utc=created,
+                    status=str(d.get("status") or "OK"),
+                    model=",".join(d.get("models") or []) or "unknown",
+                    market_view=str(d.get("market_view") or ""),
+                    no_trade_reason=d.get("no_trade_reason"),
+                    decisions=d.get("decisions") or [],
+                    errors=d.get("errors") or [],
+                    latency={"research_started_utc": _iso(created), "decision_utc": _iso(created)},
+                )
+                for tc in d.get("tool_calls") or []:
+                    self.add_tool_call(
+                        research_id=rid,
+                        step=int(tc.get("step") or 0),
+                        tool_name=str(tc.get("tool") or ""),
+                        args={},
+                        why="",
+                        called_utc=created,
+                        duration_ms=0,
+                        status="OK",
+                        result_summary="legacy transcript summary unavailable",
+                        result_snapshot={"legacy": True},
+                    )
+                imported["decisions"] += 1
+        return imported
+
+    def _insert_legacy_news_only(self, item: dict, mapped: list[str], reasons: list[str], recv: dt.datetime) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(
+                """
+                INSERT OR IGNORE INTO news_items (
+                    news_id, source, transport, published_utc, received_utc,
+                    title, summary, url, raw_tickers_json, mapped_etfs_json, match_reasons_json
+                ) VALUES (?, ?, 'legacy', ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(item["id"]),
+                    str(item.get("source") or ""),
+                    _iso(item.get("published_utc")),
+                    _iso(recv),
+                    str(item.get("title") or ""),
+                    str(item.get("summary") or ""),
+                    str(item.get("url") or ""),
+                    _jdump(item.get("tickers") or []),
+                    _jdump(mapped),
+                    _jdump(reasons),
+                ),
+            )
+            self._conn.execute("COMMIT")

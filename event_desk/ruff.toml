@@ -1,0 +1,3 @@
+# desk only: same rules as the root project, wider lines for the HTML report tables.
+extend = "../pyproject.toml"
+line-length = 150

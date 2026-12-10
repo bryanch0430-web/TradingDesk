@@ -1,0 +1,652 @@
+"""Local HTTP JSON API for the Desk frontend (binds to 127.0.0.1 only).
+
+Uses Python stdlib ThreadingHTTPServer so root `.venv` needs no extra web dependencies.
+Also exposes `handle_request(...)` for deterministic in-process testing.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import urllib.parse
+from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from event_desk import (
+    alpaca,
+    analytics,
+    calendar,
+    ibkr,
+    kline,
+    llm,
+    macro,
+    macro_calendar,
+    market_intel,
+    mtf,
+    news,
+    release_guard,
+    settings,
+    taxonomy,
+)
+from event_desk import store as store_mod
+from event_desk.market_data import MarketDataService
+
+Q2 = Decimal("0.01")
+
+
+def _dec(v) -> Decimal:
+    return Decimal(str(v))
+
+
+def _sma_series(closes: list[Decimal], window: int) -> list[str | None]:
+    out: list[str | None] = []
+    for i in range(len(closes)):
+        if i + 1 < window:
+            out.append(None)
+        else:
+            avg = sum(closes[i + 1 - window : i + 1], Decimal(0)) / Decimal(window)
+            out.append(str(avg.quantize(Q2)))
+    return out
+
+
+def _build_overview(
+    store: store_mod.DeskStore,
+    cfg: dict,
+    market_data: MarketDataService,
+    now_utc: dt.datetime,
+    kill_switch_path: Path,
+    baseline_path: Path,
+    executor: ibkr.PaperExecutor | None = None,
+    force_refresh: bool = False,
+) -> dict:
+    snap = store.latest_holdings_snapshot()
+    if executor is not None and (snap is None or force_refresh):
+        try:
+            fresh_snap = executor.fetch_snapshot(probe_writable=False)
+            store.save_holdings_snapshot(fresh_snap)
+            snap = store.latest_holdings_snapshot() or fresh_snap
+        except Exception:
+            pass
+    if snap is None:
+        snap = {
+            "taken_utc": None,
+            "source": "unavailable",
+            "account": "",
+            "port": int(cfg.get("execution", {}).get("port", ibkr.PAPER_PORT)),
+            "readonly_only": True,
+            "connection_status": "DISCONNECTED",
+            "connection_note": "尚未取得持倉快照；請啟動 worker 或檢查 IBKR Paper Gateway",
+            "values": {},
+            "positions": [],
+            "open_orders": [],
+        }
+
+    vals = snap.get("values") or {}
+    nlv = _dec(vals.get("NetLiquidation") or 0)
+    avail = _dec(vals.get("AvailableFunds") or 0)
+    cash = _dec(vals.get("TotalCashValue") or 0)
+    reserved_buy = store.active_reserved_notional()
+
+    etf_meta = {e.symbol: e for e in cfg.get("etfs") or []}
+    pos_rows = []
+    for p in snap.get("positions") or []:
+        sym = str(p.get("symbol") or "").upper()
+        qty = _dec(p.get("quantity") or 0)
+        avg_cost = _dec(p["avg_cost"]) if p.get("avg_cost") is not None else None
+        bars = [] if release_guard.is_excluded(sym) else market_data.get_daily_bars(sym)
+        last_px = bars[-1].c if bars else None
+        last_date = bars[-1].d.isoformat() if bars else None
+        mv = (qty * last_px).quantize(Q2) if last_px is not None else None
+        weight_pct = ((mv / nlv) * Decimal(100)).quantize(Q2) if (mv is not None and nlv > 0) else None
+        unr_pnl = (
+            ((last_px - avg_cost) * qty).quantize(Q2)
+            if (last_px is not None and avg_cost is not None and avg_cost > 0)
+            else None
+        )
+        unr_pnl_pct = (
+            ((last_px / avg_cost - 1) * Decimal(100)).quantize(Q2)
+            if (last_px is not None and avg_cost is not None and avg_cost > 0)
+            else None
+        )
+        meta = etf_meta.get(sym)
+        pos_rows.append(
+            {
+                "symbol": sym,
+                "theme": meta.theme if meta else "",
+                "leverage": meta.leverage if meta else None,
+                "side": meta.side if meta else "",
+                "quantity": str(qty),
+                "avg_cost": str(avg_cost) if avg_cost is not None else None,
+                "market_price": str(last_px) if last_px is not None else None,
+                "price_date": last_date,
+                "market_value": str(mv) if mv is not None else None,
+                "weight_pct": str(weight_pct) if weight_pct is not None else None,
+                "unrealized_pnl": str(unr_pnl) if unr_pnl is not None else None,
+                "unrealized_pnl_pct": str(unr_pnl_pct) if unr_pnl_pct is not None else None,
+            }
+        )
+
+    drawdown = {"baseline": None, "current": str(nlv) if nlv else None, "drawdown_pct": None, "stopped": False}
+    if baseline_path.exists():
+        try:
+            base = _dec(json.loads(baseline_path.read_text(encoding="utf-8"))["net_liquidation"])
+            max_dd = int(cfg.get("execution", {}).get("max_drawdown_pct", 30))
+            dd_pct = ((base - nlv) / base * Decimal(100)).quantize(Q2) if (base > 0 and nlv > 0) else None
+            stopped = bool(base > 0 and nlv > 0 and nlv < base * (Decimal(1) - Decimal(max_dd) / Decimal(100)))
+            drawdown = {
+                "baseline": str(base),
+                "current": str(nlv) if nlv else None,
+                "drawdown_pct": str(dd_pct) if dd_pct is not None else None,
+                "stopped": stopped,
+            }
+        except Exception:
+            pass
+
+    active_orders = store.list_open_or_reconcile_orders()
+    recent_orders = store.list_orders(limit=25)
+    sess = calendar.session_info(now_utc, moo_cutoff_minutes=int(cfg.get("execution", {}).get("moo_cutoff_minutes_before_open", 5)))
+    acct_cfg = settings.configured_paper_account(cfg)
+
+    return {
+        "checked_utc": now_utc.isoformat(timespec="seconds"),
+        "snapshot_taken_utc": snap.get("taken_utc"),
+        "source": snap.get("source"),
+        "account": snap.get("account") or (ibkr.mask(acct_cfg) if acct_cfg else ""),
+        "configured_account": ibkr.mask(acct_cfg) if acct_cfg else "",
+        "port": snap.get("port"),
+        "execution_mode": cfg.get("execution", {}).get("mode", "log_only"),
+        "connection_status": snap.get("connection_status"),
+        "readonly_only": bool(snap.get("readonly_only")),
+        "connection_note": snap.get("connection_note") or "",
+        "kill_switch": kill_switch_path.exists(),
+        "drawdown": drawdown,
+        "market_session": sess,
+        "currency_info": snap.get("currency_info") or {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
+        "account_values": {
+            "NetLiquidation": str(nlv),
+            "TotalCashValue": str(cash),
+            "AvailableFunds": str(avail),
+            "ReservedBuyNotional": str(reserved_buy),
+            "EffectiveAvailableFunds": str(max(Decimal("0"), avail - reserved_buy).quantize(Q2)),
+        },
+        "positions": pos_rows,
+        "pending_orders": active_orders,
+        "recent_orders": recent_orders,
+    }
+
+
+def _build_universe(store: store_mod.DeskStore, cfg: dict, market_data: MarketDataService) -> dict:
+    prof_cfg = cfg.get("profitability", {})
+    max_pct = int(cfg.get("llm", {}).get("max_position_pct", 25))
+    target_risk = float(prof_cfg.get("target_daily_risk_pct", 0.75))
+    items = []
+    for e in cfg.get("etfs") or []:
+        bars = market_data.get_daily_bars(e.symbol)
+        a = kline.analyze(bars)
+        m_status = store.get_market_data_status(e.symbol)
+        vp = analytics.symbol_vol_profile(
+            bars, e.leverage, e.side, max_position_pct=max_pct, target_daily_risk_pct=target_risk
+        )
+        items.append(
+            {
+                "symbol": e.symbol,
+                "leverage": e.leverage,
+                "side": e.side,
+                "theme": e.theme,
+                "asof": a["asof"] if a else (bars[-1].d.isoformat() if bars else None),
+                "close": a["features"]["close"] if a else (str(bars[-1].c) if bars else None),
+                "chg_1d_pct": a["features"].get("chg_1d_pct") if a else None,
+                "trend": a["features"].get("trend") if a else None,
+                "alerts": [al["code"] for al in (a["alerts"] if a else [])],
+                "ann_vol_pct": vp["ann_vol_pct"],
+                "est_weekly_decay_pct": vp["est_weekly_decay_pct"],
+                "vol_suggested_pct": vp["suggested_max_pct"],
+                "intraday_1m_checked": m_status is not None,
+                "intraday_1m_available": bool(m_status["available"]) if m_status else False,
+                "intraday_reason": m_status["reason"] if m_status else "尚未查詢（切換至 K 線圖 1 分 K 時檢查）",
+            }
+        )
+    return {"count": len(items), "etfs": items}
+
+
+def _compute_mtf_for_symbol(
+    sym: str,
+    store: store_mod.DeskStore,
+    cfg: dict,
+    market_data: MarketDataService,
+    now_utc: dt.datetime,
+) -> dict:
+    as_of_d = now_utc.astimezone(settings.NY).date()
+    daily_bars = market_data.get_daily_bars(sym, as_of_date=as_of_d)
+    h1_res = market_data.get_timeframe_bars(sym, "1h", now_utc, limit=80, as_of_utc=now_utc)
+    m5_res = market_data.get_timeframe_bars(sym, "5m", now_utc, limit=80, as_of_utc=now_utc)
+    return mtf.analyze_mtf(
+        sym,
+        daily_bars,
+        h1_res.bars,
+        m5_res.bars,
+        cfg=cfg,
+        as_of_utc=now_utc,
+        h1_meta={"source": h1_res.source, "delayed": h1_res.delayed},
+        m5_meta={"source": m5_res.source, "delayed": m5_res.delayed},
+    )
+
+
+def _build_chart(
+    symbol: str,
+    timeframe: str,
+    limit: int,
+    store: store_mod.DeskStore,
+    cfg: dict,
+    market_data: MarketDataService,
+    now_utc: dt.datetime,
+) -> dict:
+    sym = symbol.upper()
+    if release_guard.is_excluded(sym):
+        return {"error": f"excluded symbol {sym}", "_status": 404}
+    etfs = {e.symbol: e for e in cfg.get("etfs") or []}
+    if sym not in etfs:
+        return {"error": f"unknown symbol {sym}", "_status": 404}
+    meta = etfs[sym]
+    markers = store.get_chart_markers(sym)
+    mtf_summary = _compute_mtf_for_symbol(sym, store, cfg, market_data, now_utc)
+
+    if timeframe in ("1m", "5m", "1h"):
+        res = market_data.get_timeframe_bars(sym, timeframe, now_utc, limit=limit + 25, as_of_utc=now_utc)
+        sma20 = mtf.sma_series([_dec(b["close"]) for b in res.bars], 20)
+        vwap_all = mtf.vwap_series(res.bars) if timeframe in ("1m", "5m") else [None] * len(res.bars)
+        bars_tail = res.bars[-limit:]
+        sma_tail = sma20[-limit:]
+        vwap_tail = vwap_all[-limit:]
+        return {
+            "symbol": sym,
+            "theme": meta.theme,
+            "leverage": meta.leverage,
+            "side": meta.side,
+            "timeframe": timeframe,
+            "available": res.available,
+            "delayed": res.delayed,
+            "source": res.source,
+            "timezone": res.timezone,
+            "updated_utc": res.updated_utc,
+            "unavailable_reason": res.reason,
+            "mtf": mtf_summary,
+            "bars": [
+                {
+                    "time": b["bar_utc"],
+                    "open": b["open"],
+                    "high": b["high"],
+                    "low": b["low"],
+                    "close": b["close"],
+                    "volume": b["volume"],
+                    "sma20": s20,
+                    "vwap": vw,
+                }
+                for b, s20, vw in zip(bars_tail, sma_tail, vwap_tail, strict=True)
+            ],
+            "markers": markers,
+            "watches": store.list_kline_watches(status="ACTIVE", symbol=sym),
+        }
+
+    bars = market_data.get_daily_bars(sym)
+    closes = [b.c for b in bars]
+    sma20 = _sma_series(closes, 20)
+    sma50 = _sma_series(closes, 50)
+    if limit > 0:
+        bars = bars[-limit:]
+        sma20 = sma20[-limit:]
+        sma50 = sma50[-limit:]
+    cache_file = settings.PRICES / f"{sym}.json"
+    updated_utc = None
+    if cache_file.exists():
+        try:
+            updated_utc = json.loads(cache_file.read_text(encoding="utf-8")).get("fetched_utc")
+        except Exception:
+            updated_utc = None
+    return {
+        "symbol": sym,
+        "theme": meta.theme,
+        "leverage": meta.leverage,
+        "side": meta.side,
+        "timeframe": "1d",
+        "available": bool(bars),
+        "delayed": False,
+        "source": "massive_daily_cache",
+        "timezone": "America/New_York",
+        "updated_utc": updated_utc or (bars[-1].d.isoformat() if bars else None),
+        "unavailable_reason": "" if bars else f"{sym} 尚無日線資料",
+        "mtf": mtf_summary,
+        "bars": [
+            {
+                "time": b.d.isoformat(),
+                "open": str(b.o),
+                "high": str(b.h),
+                "low": str(b.lo),
+                "close": str(b.c),
+                "volume": str(b.v),
+                "sma20": s20,
+                "sma50": s50,
+            }
+            for b, s20, s50 in zip(bars, sma20, sma50, strict=True)
+        ],
+        "markers": markers,
+        "watches": store.list_kline_watches(status="ACTIVE", symbol=sym),
+    }
+
+
+def handle_request(
+    *,
+    method: str,
+    path: str,
+    query: dict[str, list[str]],
+    body: dict | None,
+    store: store_mod.DeskStore,
+    cfg: dict,
+    market_data: MarketDataService | None = None,
+    executor: ibkr.PaperExecutor | None = None,
+    clock=settings.utcnow,
+    kill_switch_path: Path | None = None,
+    baseline_path: Path | None = None,
+) -> tuple[int, dict]:
+    """Pure request router for /api/desk/* endpoints."""
+    md = market_data or MarketDataService(store=store)
+    now_utc = clock()
+    k_path = kill_switch_path or ibkr.KILL_SWITCH
+    b_path = baseline_path or ibkr.BASELINE
+
+    if method == "GET" and path == "/api/desk/health":
+        return 200, {"status": "ok", "checked_utc": now_utc.isoformat(timespec="seconds")}
+
+    if method == "GET" and path == "/api/desk/overview":
+        force_refresh = (query.get("refresh") or ["0"])[0] == "1"
+        return 200, _build_overview(
+            store, cfg, md, now_utc, k_path, b_path, executor=executor, force_refresh=force_refresh
+        )
+
+    if method == "GET" and path == "/api/desk/universe":
+        return 200, _build_universe(store, cfg, md)
+
+    if method == "GET" and path == "/api/desk/regime":
+        refresh_macro = (query.get("refresh") or ["0"])[0] == "1"
+        snap = store.get_macro_snapshot_pit()
+        if (snap is None or refresh_macro) and cfg.get("macro", {}).get("enabled", True):
+            try:
+                snap = macro.fetch_macro_snapshot(cfg, now_utc=now_utc)
+                store.save_macro_snapshot(snap)
+            except Exception:
+                pass
+        as_of_d = now_utc.astimezone(settings.NY).date()
+        diag = analytics.universe_diagnostics(md, cfg, as_of_date=as_of_d)
+        sector_rs = market_intel.compute_sector_relative_strength(md, cfg, as_of_date=as_of_d)
+        if cfg.get("intel", {}).get("cot_enabled", True) and md.daily_bars_override is None:
+            cftc_cot = market_intel.fetch_cftc_cot(as_of_date=as_of_d, cfg=cfg, force_refresh=refresh_macro)
+        else:
+            cftc_cot = {"available": False, "gold": None, "silver": None}
+        rss_feeds = [f["name"] for f in cfg.get("news", {}).get("rss", [])]
+        massive_tickers = list(cfg.get("news", {}).get("massive_tickers", []))
+        cal_payload = macro_calendar.upcoming_events(now_utc, cfg=cfg)
+        icfg = cfg.get("intel", {})
+        return 200, release_guard.scrub({
+            "checked_utc": now_utc.isoformat(timespec="seconds"),
+            "macro": snap or {"regime": "UNKNOWN", "guidance": "尚未取得總經快照", "benchmarks": {}},
+            "calendar": cal_payload,
+            "sector_rs": sector_rs,
+            "cftc_cot": cftc_cot,
+            "data_sources": {
+                "rss_count": len(rss_feeds),
+                "rss_feeds": rss_feeds,
+                "massive_tickers": massive_tickers,
+                "macro_symbols": list(cfg.get("macro", {}).get("symbols", [])),
+                "sec_edgar_8k_enabled": bool(cfg.get("news", {}).get("sec_edgar", {}).get("enabled", True)),
+                "fred_enabled": bool(cfg.get("macro", {}).get("fred_enabled", True)),
+                "extended_hours_enabled": bool(icfg.get("extended_hours_enabled", True)),
+                "options_enabled": bool(icfg.get("options_enabled", True)),
+                "cot_enabled": bool(icfg.get("cot_enabled", True)),
+                "finnhub_configured": bool(settings.finnhub_key()),
+                "fred_key_configured": bool(settings.fred_key()),
+                "massive_configured": bool(settings.massive_key()),
+                "alpaca_configured": settings.alpaca_configured(),
+                "quote_fallback": str(cfg.get("intraday", {}).get("quote_fallback") or ""),
+            },
+            "llm": llm.active_provider_info(cfg),
+            "diagnostics": diag,
+        })
+
+    if method == "GET" and path == "/api/desk/daily-pnl":
+        store.backfill_daily_pnl_from_snapshots()
+        lim_raw = (query.get("limit") or ["90"])[0]
+        limit = max(1, min(365, int(lim_raw))) if lim_raw.isdigit() else 90
+        items = store.list_daily_pnl(limit=limit)
+        return 200, {"count": len(items), "latest": items[0] if items else None, "items": items}
+
+    if method == "GET" and path == "/api/desk/decisions":
+        q_first = lambda k: (query.get(k) or [None])[0]  # noqa: E731
+        limit_raw = q_first("limit")
+        limit = max(1, min(500, int(limit_raw))) if (limit_raw and limit_raw.isdigit()) else 100
+        items = store.list_decisions(
+            date=q_first("date"),
+            symbol=q_first("symbol"),
+            trigger_type=q_first("trigger_type"),
+            trigger_source=q_first("trigger_source"),
+            outcome=q_first("outcome"),
+            limit=limit,
+        )
+        return 200, {"count": len(items), "items": items}
+
+    if method == "GET" and path.startswith("/api/desk/decisions/"):
+        rid = urllib.parse.unquote(path.removeprefix("/api/desk/decisions/")).strip("/")
+        detail = store.get_research_detail(rid)
+        if detail is None:
+            return 404, {"detail": "decision not found"}
+        return 200, detail
+
+    if method == "GET" and path == "/api/desk/chart":
+        q_first = lambda k, default="": (query.get(k) or [default])[0]  # noqa: E731
+        etfs = cfg.get("etfs") or []
+        default_sym = etfs[0].symbol if etfs else ""
+        sym = q_first("symbol", default_sym)
+        if not sym or release_guard.is_excluded(sym):
+            return 404, {"detail": f"unknown symbol {sym}"}
+        tf = q_first("timeframe", "1d").lower()
+        if tf not in ("1d", "1h", "5m", "1m"):
+            return 422, {"detail": "timeframe must be 1d, 1h, 5m, or 1m"}
+        lim_raw = q_first("limit", "120")
+        limit = max(10, min(1000, int(lim_raw))) if lim_raw.isdigit() else 120
+        res = _build_chart(sym, tf, limit, store, cfg, md, now_utc)
+        if "_status" in res:
+            code = res.pop("_status")
+            return code, {"detail": res.get("error", "error")}
+        return 200, res
+
+    if method == "GET" and path == "/api/desk/mtf":
+        etfs = cfg.get("etfs") or []
+        universe = {e.symbol for e in etfs}
+        sym = ((query.get("symbol") or [""])[0] or "").upper()
+        if sym:
+            if release_guard.is_excluded(sym) or sym not in universe:
+                return 404, {"detail": f"unknown symbol {sym}"}
+            return 200, _compute_mtf_for_symbol(sym, store, cfg, md, now_utc)
+        items = [_compute_mtf_for_symbol(e.symbol, store, cfg, md, now_utc) for e in etfs]
+        return 200, {
+            "checked_utc": now_utc.isoformat(timespec="seconds"),
+            "count": len(items),
+            "items": items,
+        }
+
+    if method == "GET" and path == "/api/desk/intel":
+        universe = {e.symbol for e in (cfg.get("etfs") or [])}
+        sym = ((query.get("symbol") or [""])[0] or "").upper()
+        if not sym or release_guard.is_excluded(sym) or sym not in universe:
+            return 404, {"detail": f"unknown symbol {sym!r}"}
+        return 200, {
+            "checked_utc": now_utc.isoformat(timespec="seconds"),
+            "symbol": sym,
+            "quote": md.get_quote(sym, now_utc, is_replay=False).to_dict(),
+            "extended": market_intel.fetch_extended_session_move(
+                sym, cfg=cfg, as_of_utc=now_utc, is_replay=False, market_data=md
+            ),
+            "options": market_intel.fetch_options_sentiment(
+                sym, cfg=cfg, as_of_utc=now_utc, is_replay=False, market_data=md
+            ),
+        }
+
+    if method == "GET" and path == "/api/desk/watches":
+        store.expire_kline_watches(now_utc)
+        st = ((query.get("status") or [""])[0] or "").strip().upper() or None
+        sym = ((query.get("symbol") or [""])[0] or "").strip().upper() or None
+        if sym and release_guard.is_excluded(sym):
+            return 404, {"detail": f"excluded symbol {sym}"}
+        items = store.list_kline_watches(status=st, symbol=sym, limit=100)
+        return 200, {"count": len(items), "items": items}
+
+    if method == "POST" and path.startswith("/api/desk/watches/") and path.endswith("/cancel"):
+        wid = urllib.parse.unquote(path.removeprefix("/api/desk/watches/").removesuffix("/cancel")).strip("/")
+        if not wid:
+            return 404, {"detail": "watch not found"}
+        cancelled = store.cancel_kline_watch(wid, now_utc=now_utc)
+        return 200, {"watch_id": wid, "cancelled": cancelled}
+
+    if method == "POST" and path == "/api/desk/events/news":
+        if not isinstance(body, dict):
+            return 422, {"detail": "JSON object body required"}
+        try:
+            item = news.normalize_push_news(body, now_utc)
+        except ValueError as exc:
+            return 422, {"detail": str(exc)}
+        mapped, reasons = taxonomy.match_news(item, cfg)
+        sess = calendar.session_info(now_utc)["session"]
+        max_age_h = float(cfg.get("news", {}).get("max_trigger_news_age_hours", 24))
+        inserted, ev_id = store.ingest_news_item(
+            item=item,
+            mapped_etfs=mapped,
+            match_reasons=reasons,
+            now_utc=now_utc,
+            market_session=sess,
+            replay_mode=False,
+            max_trigger_age_hours=max_age_h,
+        )
+        return 201 if inserted else 200, {
+            "news_id": item["id"],
+            "inserted": inserted,
+            "mapped_etfs": mapped,
+            "match_reasons": reasons,
+            "event_id": ev_id,
+        }
+
+    return 404, {"detail": "not found"}
+
+
+_CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)
+
+
+def _write_json(handler: BaseHTTPRequestHandler, code: int, payload: dict) -> None:
+    """Serialize and write a JSON HTTP response, ignoring expected client disconnects."""
+    raw = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+    try:
+        handler.send_response(code)
+        handler.send_header("Content-Type", "application/json; charset=utf-8")
+        handler.send_header("Content-Length", str(len(raw)))
+        handler.end_headers()
+        handler.wfile.write(raw)
+    except _CLIENT_DISCONNECT_ERRORS:
+        return
+
+
+def make_server(
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8003,
+    store: store_mod.DeskStore | None = None,
+    cfg: dict | None = None,
+) -> ThreadingHTTPServer:
+    cfg = cfg or settings.load()
+    db = store or store_mod.DeskStore(settings.DB_PATH)
+    db.migrate_legacy_files(cfg)
+    executor = ibkr.PaperExecutor(
+        port=int(cfg.get("execution", {}).get("port", ibkr.PAPER_PORT)),
+        expected_account=settings.configured_paper_account(cfg),
+    )
+    allow_yf = bool(cfg.get("mtf", {}).get("allow_yfinance_fallback", True))
+    fb_q, fb_1m, fb_tf = alpaca.make_fallbacks(cfg, yf_fallback=mtf.fetch_yf_bars if allow_yf else None)
+    market_data = MarketDataService(
+        store=db,
+        quote_fetcher=executor.fetch_quote,
+        intraday_fetcher=executor.fetch_intraday_bars,
+        timeframe_fetcher=executor.fetch_timeframe_bars,
+        fallback_timeframe_fetcher=fb_tf,
+        fallback_quote_fetcher=fb_q,
+        fallback_intraday_fetcher=fb_1m,
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def _valid_host(self) -> bool:
+            h = (self.headers.get("Host") or "").split(":", 1)[0].lower()
+            return h in ("127.0.0.1", "localhost", "")
+
+        def _send_json(self, code: int, payload: dict) -> None:
+            _write_json(self, code, payload)
+
+        def do_GET(self):  # noqa: N802
+            if not self._valid_host():
+                self._send_json(400, {"detail": "invalid host"})
+                return
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            code, payload = handle_request(
+                method="GET",
+                path=parsed.path,
+                query=qs,
+                body=None,
+                store=db,
+                cfg=cfg,
+                market_data=market_data,
+                executor=executor,
+            )
+            self._send_json(code, payload)
+
+        def do_POST(self):  # noqa: N802
+            if not self._valid_host():
+                self._send_json(400, {"detail": "invalid host"})
+                return
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            length = int(self.headers.get("Content-Length") or 0)
+            body = None
+            if length > 0:
+                try:
+                    raw_body = self.rfile.read(length)
+                except _CLIENT_DISCONNECT_ERRORS:
+                    return
+                try:
+                    body = json.loads(raw_body.decode("utf-8"))
+                except ValueError:
+                    self._send_json(400, {"detail": "invalid JSON"})
+                    return
+            code, payload = handle_request(
+                method="POST",
+                path=parsed.path,
+                query=qs,
+                body=body,
+                store=db,
+                cfg=cfg,
+                market_data=market_data,
+                executor=executor,
+            )
+            self._send_json(code, payload)
+
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def serve(host: str = "127.0.0.1", port: int = 8003) -> None:
+    settings.load_local_env()
+    srv = make_server(host=host, port=port)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()

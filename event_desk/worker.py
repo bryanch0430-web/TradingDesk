@@ -1,0 +1,630 @@
+"""Single-machine event-driven background worker for desk.
+
+Coordinates:
+1. Fast RSS/Massive news polling + push ingestion -> taxonomy association -> SQLite events
+2. Independent daily K-line alert scanning -> SQLite events
+3. Event claiming -> AI tool-using research -> independent risk control -> IBKR paper auto-submit
+4. Broker order & fill reconciliation
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import datetime as dt
+import logging
+import sys
+import threading
+import time
+from pathlib import Path
+
+from event_desk import agent, analytics, calendar, data, exits, ibkr, kline, llm, macro, mtf, news, risk, settings, taxonomy, watches
+from event_desk import store as store_mod
+from event_desk.market_data import MarketDataService
+
+logger = logging.getLogger(__name__)
+
+
+def configure_logging(log_dir: Path | None = None) -> logging.Logger:
+    """Configure desk logger (stderr + logs/desk/worker.log); call from CLI commands only."""
+    target_dir = Path(log_dir) if log_dir is not None else settings.LOGS
+    target_dir.mkdir(parents=True, exist_ok=True)
+    log_path = target_dir / "worker.log"
+    pkg_logger = logging.getLogger("desk")
+    pkg_logger.setLevel(logging.INFO)
+    pkg_logger.propagate = False
+    fmt = logging.Formatter("%(asctime)sZ %(levelname)s %(name)s: %(message)s")
+    fmt.converter = time.gmtime
+
+    has_stream = any(isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler) for h in pkg_logger.handlers)
+    if not has_stream:
+        sh = logging.StreamHandler(sys.stderr)
+        sh.setLevel(logging.WARNING)
+        sh.setFormatter(fmt)
+        pkg_logger.addHandler(sh)
+
+    resolved_target = str(log_path.resolve())
+    has_file = any(
+        isinstance(h, logging.FileHandler) and str(Path(h.baseFilename).resolve()) == resolved_target
+        for h in pkg_logger.handlers
+    )
+    if not has_file:
+        fh = logging.FileHandler(log_path, encoding="utf-8")
+        fh.setLevel(logging.INFO)
+        fh.setFormatter(fmt)
+        pkg_logger.addHandler(fh)
+    return pkg_logger
+
+
+class DeskWorker:
+    def __init__(
+        self,
+        *,
+        cfg: dict,
+        store: store_mod.DeskStore,
+        market_data: MarketDataService,
+        executor: ibkr.PaperExecutor | None = None,
+        llm_caller=None,
+        clock=settings.utcnow,
+        massive_client: data.Massive | None = None,
+        kill_switch_path: Path | None = None,
+        baseline_path: Path | None = None,
+        research_concurrency: int | None = None,
+    ):
+        self.cfg = cfg
+        self.store = store
+        self.market_data = market_data
+        self.executor = executor
+        self._default_caller = None if llm_caller is not None else self._default_llm_caller()
+        self.llm_caller = llm_caller or self._default_caller
+        self.clock = clock
+        self.massive_client = massive_client
+        self.kill_switch_path = kill_switch_path or ibkr.KILL_SWITCH
+        self.baseline_path = baseline_path or ibkr.BASELINE
+        self.research_concurrency = research_concurrency
+        self._exec_lock = threading.RLock()
+        self._snap_lock = threading.RLock()
+        self._last_holdings_snap: dict | None = None
+        self._rss_http_state: dict[str, dict[str, str]] = {}
+        self._sec_http_state: dict[str, dict[str, str]] = {}
+        self._massive_cursor: int = 0
+        self._finnhub_cursor: int = 0
+
+    def _default_llm_caller(self):
+        return llm.make_caller(self.cfg)
+
+    def effective_concurrency(self, max_workers: int | None = None) -> int:
+        if max_workers is not None:
+            return max(1, int(max_workers))
+        if self.research_concurrency is not None:
+            return max(1, int(self.research_concurrency))
+        if self.llm_caller is not self._default_caller:
+            return 1
+        return max(1, int(self.cfg.get("worker", {}).get("research_concurrency", 3)))
+
+    def _current_session(self, now_utc: dt.datetime) -> str:
+        cutoff = int(self.cfg.get("execution", {}).get("moo_cutoff_minutes_before_open", 5))
+        return calendar.session_info(now_utc, moo_cutoff_minutes=cutoff)["session"]
+
+    def receive_news_event(self, raw_item: dict, transport: str = "push", replay_mode: bool = False) -> dict:
+        """Normalize, associate with ETFs (without presetting direction), and persist immediately."""
+        now_utc = self.clock()
+        if transport == "push" and "id" not in raw_item:
+            item = news.normalize_push_news(raw_item, now_utc)
+        else:
+            item = dict(raw_item)
+            item.setdefault("transport", transport)
+            item.setdefault("received_utc", now_utc.isoformat(timespec="seconds"))
+            if not item.get("id"):
+                item["id"] = news.item_id(str(item.get("url") or ""), str(item.get("title") or ""))
+        mapped, reasons = taxonomy.match_news(item, self.cfg)
+        session_name = self._current_session(now_utc)
+        max_age_h = float(self.cfg.get("news", {}).get("max_trigger_news_age_hours", 6))
+        is_noise = False
+        if not replay_mode and transport != "push":
+            is_noise, _ = news.is_noise_news(item, self.cfg)
+        inserted, event_id = self.store.ingest_news_item(
+            item=item,
+            mapped_etfs=mapped,
+            match_reasons=reasons,
+            now_utc=now_utc,
+            market_session=session_name,
+            replay_mode=replay_mode,
+            max_trigger_age_hours=None if replay_mode else max_age_h,
+            skip_trigger=is_noise,
+        )
+        return {
+            "news_id": item["id"],
+            "inserted": inserted,
+            "mapped_etfs": mapped,
+            "match_reasons": reasons,
+            "event_id": event_id,
+        }
+
+    def _ingest_polled_items(self, items: list[dict]) -> tuple[int, list[str]]:
+        created_events: list[str] = []
+        new_items = 0
+        for it in items:
+            res = self.receive_news_event(it, transport="poll", replay_mode=False)
+            if res["inserted"]:
+                new_items += 1
+            if res["event_id"] and res["event_id"] not in created_events:
+                created_events.append(res["event_id"])
+        return new_items, created_events
+
+    def poll_news_once(self, include_massive: bool = True, opener=None) -> dict:
+        """Poll RSS feeds (with conditional GET) and optionally Massive news."""
+        now_utc = self.clock()
+        kw = {"opener": opener} if opener is not None else {}
+        rss_items, rss_status = news.poll_rss(self.cfg, now_utc, self._rss_http_state, **kw)
+        all_items = list(rss_items)
+        massive_status = {}
+        if include_massive and self.massive_client is not None:
+            batch_sz = int(self.cfg.get("news", {}).get("massive_tickers_per_poll", 3))
+            m_items, massive_status = news.poll_massive(
+                self.cfg, self.massive_client, now_utc, cursor=self._massive_cursor, batch_size=batch_sz
+            )
+            tickers_len = max(1, len(self.cfg.get("news", {}).get("massive_tickers", [])))
+            self._massive_cursor = (self._massive_cursor + batch_sz) % tickers_len
+            all_items.extend(m_items)
+        new_items, created_events = self._ingest_polled_items(all_items)
+        return {
+            "fetched": len(all_items),
+            "new_items": new_items,
+            "events": created_events,
+            "sources": {**rss_status, **massive_status},
+        }
+
+    def poll_sec_edgar_once(self, opener=None) -> dict:
+        """Poll official SEC EDGAR 8-K Atom feed and ingest universe constituent filings."""
+        now_utc = self.clock()
+        kw = {"opener": opener} if opener is not None else {}
+        items, status = news.poll_sec_edgar_8k(self.cfg, now_utc, self._sec_http_state, **kw)
+        new_items, created_events = self._ingest_polled_items(items)
+        return {"fetched": len(items), "new_items": new_items, "events": created_events, "sources": status}
+
+    def poll_finnhub_once(self, opener=None) -> dict:
+        """Poll Finnhub general + rotating company news when FINNHUB_API_KEY is configured."""
+        now_utc = self.clock()
+        kw = {"opener": opener} if opener is not None else {}
+        fcfg = self.cfg.get("news", {}).get("finnhub", {})
+        tickers = list(fcfg.get("company_tickers", []))
+        batch_sz = max(1, int(fcfg.get("tickers_per_poll", 2)))
+        items, status = news.poll_finnhub(self.cfg, now_utc, cursor=self._finnhub_cursor, **kw)
+        if tickers:
+            self._finnhub_cursor = (self._finnhub_cursor + batch_sz) % len(tickers)
+        new_items, created_events = self._ingest_polled_items(items)
+        return {"fetched": len(items), "new_items": new_items, "events": created_events, "sources": status}
+
+    def scan_kline_alerts_once(self, symbols: list[str] | None = None, as_of_date: dt.date | None = None) -> dict:
+        """Scan daily K-lines independently of news and enqueue KLINE_ALERT events."""
+        now_utc = self.clock()
+        session_name = self._current_session(now_utc)
+        targets = symbols or [e.symbol for e in self.cfg.get("etfs") or []]
+        created: list[str] = []
+        scanned = 0
+        for sym in targets:
+            bars = self.market_data.get_daily_bars(sym, as_of_date=as_of_date)
+            analysis = kline.analyze(bars)
+            if analysis is None:
+                continue
+            scanned += 1
+            if analysis["alerts"]:
+                ins, ev_id = self.store.ingest_kline_alert_event(
+                    symbol=sym,
+                    bar_date=analysis["asof"],
+                    alerts=analysis["alerts"],
+                    features=analysis["features"],
+                    now_utc=now_utc,
+                    market_session=session_name,
+                    replay_mode=False,
+                )
+                if ins and ev_id:
+                    created.append(ev_id)
+        return {"scanned": scanned, "events_created": created}
+
+    def scan_mtf_setups_once(self, symbols: list[str] | None = None, only_rth: bool = True) -> dict:
+        """Scan 1D + 1H + 5m 20MA resonance during RTH and enqueue MTF_SETUP events."""
+        mcfg = self.cfg.get("mtf", {})
+        if not mcfg.get("enabled", True) or not mcfg.get("scan_enabled", True):
+            return {"scanned": 0, "skipped": True, "reason": "disabled", "events_created": []}
+        now_utc = self.clock()
+        session_name = self._current_session(now_utc)
+        if only_rth and session_name != "RTH":
+            return {"scanned": 0, "skipped": True, "reason": f"session={session_name}", "events_created": []}
+        cooldown = int(mcfg.get("cooldown_minutes", 60))
+        as_of_ny = now_utc.astimezone(settings.NY).date()
+        targets = symbols or [e.symbol for e in self.cfg.get("etfs") or []]
+        scanned = 0
+        created: list[str] = []
+        for sym in targets:
+            daily_bars = self.market_data.get_daily_bars(sym, as_of_date=as_of_ny)
+            h1_res = self.market_data.get_timeframe_bars(sym, "1h", now_utc, limit=80, as_of_utc=now_utc)
+            m5_res = self.market_data.get_timeframe_bars(sym, "5m", now_utc, limit=80, as_of_utc=now_utc)
+            res = mtf.analyze_mtf(
+                sym,
+                daily_bars,
+                h1_res.bars,
+                m5_res.bars,
+                cfg=self.cfg,
+                as_of_utc=now_utc,
+                h1_meta={"source": h1_res.source, "delayed": h1_res.delayed},
+                m5_meta={"source": m5_res.source, "delayed": m5_res.delayed},
+            )
+            scanned += 1
+            setup_code = res.get("setup_code")
+            if setup_code in mtf.TRIGGERABLE_SETUPS:
+                bar_utc = str(res["timeframes"]["5m"].get("asof") or now_utc.isoformat(timespec="seconds"))
+                ins, ev_id = self.store.ingest_mtf_setup_event(
+                    symbol=sym,
+                    setup_code=setup_code,
+                    bar_utc=bar_utc,
+                    summary=res["summary_zh"],
+                    payload={
+                        "setup_code": setup_code,
+                        "active_setups": res.get("active_setups") or [setup_code],
+                        "alignment": res["alignment"],
+                        "timeframes": res["timeframes"],
+                        "sources": res["sources"],
+                    },
+                    now_utc=now_utc,
+                    market_session=session_name,
+                    cooldown_minutes=cooldown,
+                    replay_mode=False,
+                )
+                if ins and ev_id:
+                    created.append(ev_id)
+        return {"scanned": scanned, "skipped": False, "events_created": created}
+
+    def scan_kline_watches_once(self, *, only_rth_intraday: bool = True) -> dict:
+        """Evaluate active AI K-line watches against latest bars and emit one-shot KLINE_WATCH events."""
+        now_utc = self.clock()
+        expired = self.store.expire_kline_watches(now_utc)
+        active = self.store.list_kline_watches(status="ACTIVE", limit=50)
+        if not active:
+            return {"checked": 0, "expired": expired, "events_created": []}
+        session_name = self._current_session(now_utc)
+        as_of_ny = now_utc.astimezone(settings.NY).date()
+        bar_cache: dict[tuple[str, str], list] = {}
+        checked = 0
+        created: list[str] = []
+        for w in active:
+            sym = str(w["symbol"]).upper()
+            tf = str(w["timeframe"]).lower()
+            if tf in ("5m", "1h") and only_rth_intraday and session_name != "RTH":
+                continue
+            key = (sym, tf)
+            if key not in bar_cache:
+                if tf == "1d":
+                    bar_cache[key] = self.market_data.get_daily_bars(sym, as_of_date=as_of_ny)
+                else:
+                    res = self.market_data.get_timeframe_bars(sym, tf, now_utc, limit=80, as_of_utc=now_utc, refresh=True)
+                    bar_cache[key] = res.bars if res.available else []
+            bars = bar_cache[key]
+            checked += 1
+            ev_res = watches.evaluate_watch(w, bars)
+            if ev_res.get("triggered"):
+                ok, ev_id = self.store.trigger_kline_watch(
+                    watch_id=w["watch_id"],
+                    trigger_price=ev_res.get("trigger_price") or "0",
+                    bar_utc=ev_res.get("bar_utc") or now_utc.isoformat(timespec="seconds"),
+                    detail=ev_res.get("detail") or "",
+                    now_utc=now_utc,
+                    market_session=session_name,
+                )
+                if ok and ev_id:
+                    created.append(ev_id)
+        return {"checked": checked, "expired": expired, "events_created": created}
+
+    def refresh_holdings_snapshot(self, probe_writable: bool = False, *, max_age_seconds: float = 0.0) -> dict:
+        with self._snap_lock:
+            now_utc = self.clock()
+            if not probe_writable and max_age_seconds > 0 and self._last_holdings_snap is not None:
+                taken_raw = self._last_holdings_snap.get("taken_utc")
+                if taken_raw:
+                    try:
+                        age = (now_utc - settings.parse_utc(taken_raw)).total_seconds()
+                        if 0 <= age <= max_age_seconds:
+                            return dict(self._last_holdings_snap)
+                    except Exception:
+                        pass
+            if self.executor is not None:
+                snap = self.executor.fetch_snapshot(probe_writable=probe_writable)
+            else:
+                snap = {
+                    "source": "unavailable",
+                    "account": "",
+                    "port": int(self.cfg.get("execution", {}).get("port", ibkr.PAPER_PORT)),
+                    "taken_utc": now_utc.isoformat(timespec="seconds"),
+                    "connection_status": "DISCONNECTED",
+                    "readonly_only": True,
+                    "connection_note": "no IBKR executor configured",
+                    "values": {},
+                    "positions": [],
+                    "open_orders": [],
+                }
+            self.store.save_holdings_snapshot(snap)
+            self._last_holdings_snap = snap
+            return snap
+
+    def process_event(self, event: dict, *, no_submit: bool = False, probe_writable: bool = False) -> dict:
+        event_id = event["event_id"]
+        is_replay = bool(event.get("replay_mode"))
+        pre_ttl = 0.0 if probe_writable else float(self.cfg.get("worker", {}).get("holdings_cache_seconds", 15))
+        snap = self.refresh_holdings_snapshot(probe_writable=probe_writable, max_age_seconds=pre_ttl)
+
+        if self.llm_caller is not self._default_caller:
+            caller = self.llm_caller
+        else:
+            routed_model = llm.select_model(
+                self.cfg,
+                trigger_type=str(event.get("event_type") or ""),
+                market_session=str(event.get("market_session") or ""),
+                trigger_source=str(event.get("source") or ""),
+            )
+            caller = llm.make_caller(self.cfg, model_override=routed_model or None)
+
+        research = agent.run_research(
+            event=event,
+            store=self.store,
+            market_data=self.market_data,
+            holdings_snapshot=snap,
+            cfg=self.cfg,
+            caller=caller,
+            clock=self.clock,
+            is_replay=is_replay,
+        )
+
+        # Serialize post-research snapshot, risk buying-power reservation, and broker submission
+        has_actionable = any(
+            str(d.get("action") or "").upper() in ("BUY", "SELL") for d in (research.get("decisions") or [])
+        )
+        with self._exec_lock:
+            if not is_replay and self.executor is not None and has_actionable:
+                snap = self.refresh_holdings_snapshot(probe_writable=False, max_age_seconds=0.0)
+
+            now_utc = self.clock()
+            risk_out = risk.evaluate_and_reserve(
+                research_run=research,
+                event=event,
+                proposals=research.get("decisions") or [],
+                holdings_snapshot=snap,
+                market_data=self.market_data,
+                store=self.store,
+                cfg=self.cfg,
+                now_utc=now_utc,
+                is_replay=is_replay,
+                kill_switch_path=self.kill_switch_path,
+                baseline_path=self.baseline_path,
+            )
+
+            submitted_orders: list[dict] = []
+            if not is_replay and not no_submit and self.executor is not None:
+                for order_req in risk_out["orders"]:
+                    res = self.executor.submit_order(order_req, self.store)
+                    submitted_orders.append(res)
+                    self.store.update_research_latency(
+                        research["research_id"],
+                        {
+                            "order_sent_utc": res.get("sent_utc"),
+                            "broker_ack_utc": res.get("broker_ack_utc"),
+                        },
+                    )
+            elif no_submit:
+                for order_req in risk_out["orders"]:
+                    self.store.update_order_state(
+                        order_req["order_ref"],
+                        status="BLOCKED",
+                        completed_utc=now_utc.isoformat(timespec="seconds"),
+                        messages=["--no-submit: order blocked before broker"],
+                    )
+            if submitted_orders:
+                with self._snap_lock:
+                    self._last_holdings_snap = None
+
+        final_ev_status = "DONE" if research["status"] in ("OK", "INSUFFICIENT_DATA", "STALE_DATA") else "FAILED"
+        self.store.mark_event_status(event_id, final_ev_status, self.clock())
+        return {
+            "event_id": event_id,
+            "research": research,
+            "risk": risk_out,
+            "orders": submitted_orders,
+        }
+
+    def process_pending_events(
+        self,
+        *,
+        no_submit: bool = False,
+        limit: int = 20,
+        max_workers: int | None = None,
+    ) -> list[dict]:
+        workers = self.effective_concurrency(max_workers)
+        if workers <= 1:
+            processed: list[dict] = []
+            for _ in range(limit):
+                ev = self.store.claim_next_pending_event(self.clock())
+                if ev is None:
+                    break
+                processed.append(self.process_event(ev, no_submit=no_submit))
+            return processed
+
+        processed = []
+        claimed = 0
+        in_flight: dict[concurrent.futures.Future, dict] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            while True:
+                while claimed < limit and len(in_flight) < workers:
+                    ev = self.store.claim_next_pending_event(self.clock())
+                    if ev is None:
+                        break
+                    claimed += 1
+                    fut = pool.submit(self.process_event, ev, no_submit=no_submit)
+                    in_flight[fut] = ev
+                if not in_flight:
+                    break
+                done, _ = concurrent.futures.wait(
+                    list(in_flight.keys()),
+                    return_when=concurrent.futures.FIRST_COMPLETED,
+                )
+                for fut in done:
+                    ev = in_flight.pop(fut)
+                    try:
+                        processed.append(fut.result())
+                    except Exception as exc:
+                        err_msg = f"{type(exc).__name__}: {exc}"
+                        logger.exception("Worker task failed for event %s", ev["event_id"])
+                        self.store.mark_event_status(ev["event_id"], "FAILED", self.clock(), error=err_msg)
+                        processed.append({"event_id": ev["event_id"], "error": err_msg})
+        return processed
+
+    def poll_macro_once(self, fetcher=None) -> dict:
+        if not self.cfg.get("macro", {}).get("enabled", True):
+            return {"status": "DISABLED"}
+        snap = macro.fetch_macro_snapshot(self.cfg, now_utc=self.clock(), fetcher=fetcher)
+        self.store.save_macro_snapshot(snap)
+        return snap
+
+    def check_exits_once(self) -> list[dict]:
+        snap = self.store.latest_holdings_snapshot() or self.refresh_holdings_snapshot(probe_writable=False)
+        return exits.check_position_exits(
+            holdings_snapshot=snap,
+            store=self.store,
+            market_data=self.market_data,
+            cfg=self.cfg,
+            now_utc=self.clock(),
+            is_replay=False,
+        )
+
+    def refresh_daily_prices_once(self, symbols: list[str] | None = None, fetcher=None) -> dict:
+        """Download any stale or missing daily bars up to latest closed XNYS session."""
+        now_utc = self.clock()
+        target = settings.latest_closed_session(now_utc)
+        if self.market_data.daily_bars_override is not None and fetcher is None:
+            return {"target": target.isoformat(), "skipped": True, "updated": [], "report": {}}
+        targets = symbols or [e.symbol for e in self.cfg.get("etfs") or []]
+        stale = [s for s in targets if not (have := data.load(s)) or have[-1].d < target]
+        if not stale:
+            return {"target": target.isoformat(), "skipped": False, "updated": [], "report": {}}
+        hist_days = int(self.cfg.get("prices", {}).get("history_calendar_days", 420))
+        rep = data.update_yfinance(stale, now_utc, hist_days, out=lambda *_a: None, fetcher=fetcher)
+        if self.massive_client is not None:
+            still_stale = [s for s in stale if rep.get(s, {}).get("status") != "downloaded"]
+            if still_stale:
+                m_rep = data.update(self.massive_client, still_stale, now_utc, hist_days, out=lambda *_a: None)
+                rep.update(m_rep)
+        updated = [s for s, info in rep.items() if info.get("status") == "downloaded"]
+        if updated:
+            try:
+                analytics.universe_diagnostics(self.market_data, self.cfg, as_of_date=target)
+            except Exception:
+                pass
+        return {"target": target.isoformat(), "skipped": False, "updated": updated, "report": rep}
+
+    def reconcile_once(self) -> dict:
+        if self.executor is None:
+            return {"status": "NO_EXECUTOR"}
+        res = self.executor.reconcile_orders(self.store)
+        self.refresh_holdings_snapshot(probe_writable=False)
+        return res
+
+    def run_forever(self, *, once: bool = False, no_submit: bool = False, sleep_fn=time.sleep) -> None:
+        wcfg = self.cfg.get("worker", {})
+        rss_every = int(wcfg.get("rss_poll_seconds", 30))
+        sec_every = int(self.cfg.get("news", {}).get("sec_edgar", {}).get("poll_seconds", 90))
+        finnhub_every = int(self.cfg.get("news", {}).get("finnhub", {}).get("poll_seconds", 60))
+        massive_every = int(wcfg.get("massive_news_poll_seconds", 120))
+        macro_every = int(wcfg.get("macro_poll_seconds", 300))
+        prices_every = int(wcfg.get("daily_prices_poll_seconds", 1800))
+        kline_every = int(wcfg.get("kline_scan_seconds", 300))
+        watch_every = int(wcfg.get("watch_poll_seconds", 60))
+        mtf_every = int(self.cfg.get("mtf", {}).get("scan_interval_seconds", 300))
+        reconcile_every = int(wcfg.get("reconcile_interval_seconds", 15))
+        exits_every = int(wcfg.get("exits_poll_seconds", 20))
+        stale_secs = max(300, int(wcfg.get("research_timeout_seconds", 120)) * 2)
+        last_rss: float | None = None
+        last_sec: float | None = None
+        last_finnhub: float | None = None
+        last_massive: float | None = None
+        last_macro: float | None = None
+        last_prices: float | None = None
+        last_kline: float | None = None
+        last_watch: float | None = None
+        last_mtf: float | None = None
+        last_rec: float | None = None
+        last_exits: float | None = None
+        last_recover: float | None = None
+        workers = self.effective_concurrency()
+        pool = (
+            concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+            if (not once and workers > 1)
+            else None
+        )
+        in_flight: dict[concurrent.futures.Future, dict] = {}
+        try:
+            while True:
+                if pool is not None and in_flight:
+                    for fut in [f for f in list(in_flight) if f.done()]:
+                        ev = in_flight.pop(fut)
+                        try:
+                            fut.result()
+                        except Exception as exc:
+                            err_msg = f"{type(exc).__name__}: {exc}"
+                            logger.exception("Background worker task failed for event %s", ev["event_id"])
+                            self.store.mark_event_status(ev["event_id"], "FAILED", self.clock(), error=err_msg)
+
+                mono = time.monotonic()
+                if last_recover is None or (mono - last_recover) >= 300 or once:
+                    self.store.recover_stale_running_runs(self.clock(), stale_seconds=stale_secs)
+                    last_recover = mono
+                prices_updated: list[str] = []
+                if last_prices is None or (mono - last_prices) >= prices_every or once:
+                    pr = self.refresh_daily_prices_once()
+                    prices_updated = list(pr.get("updated") or [])
+                    last_prices = mono
+                do_massive = last_massive is None or (mono - last_massive) >= massive_every or once
+                if last_rss is None or (mono - last_rss) >= rss_every or once:
+                    self.poll_news_once(include_massive=do_massive)
+                    last_rss = mono
+                    if do_massive:
+                        last_massive = mono
+                if last_sec is None or (mono - last_sec) >= sec_every or once:
+                    self.poll_sec_edgar_once()
+                    last_sec = mono
+                if last_finnhub is None or (mono - last_finnhub) >= finnhub_every or once:
+                    self.poll_finnhub_once()
+                    last_finnhub = mono
+                if last_macro is None or (mono - last_macro) >= macro_every or once:
+                    self.poll_macro_once()
+                    last_macro = mono
+                if prices_updated or last_kline is None or (mono - last_kline) >= kline_every or once:
+                    self.scan_kline_alerts_once()
+                    last_kline = mono
+                if last_mtf is None or (mono - last_mtf) >= mtf_every or once:
+                    self.scan_mtf_setups_once()
+                    last_mtf = mono
+                if last_watch is None or (mono - last_watch) >= watch_every or once:
+                    self.scan_kline_watches_once()
+                    last_watch = mono
+                if last_exits is None or (mono - last_exits) >= exits_every or once:
+                    self.check_exits_once()
+                    last_exits = mono
+                max_pend_h = float(self.cfg.get("news", {}).get("max_pending_news_age_hours", 4))
+                if max_pend_h > 0:
+                    self.store.expire_stale_pending_news(self.clock(), max_age_hours=max_pend_h)
+                if pool is not None:
+                    while len(in_flight) < workers:
+                        ev = self.store.claim_next_pending_event(self.clock())
+                        if ev is None:
+                            break
+                        fut = pool.submit(self.process_event, ev, no_submit=no_submit)
+                        in_flight[fut] = ev
+                else:
+                    self.process_pending_events(no_submit=no_submit)
+                if last_rec is None or (mono - last_rec) >= reconcile_every or once:
+                    self.reconcile_once()
+                    last_rec = mono
+                if once:
+                    break
+                sleep_fn(1.0)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
