@@ -228,6 +228,7 @@ def _setup_cfg(tmp_path, monkeypatch, paper_account="DU1234567"):
     cfg["execution"]["mode"] = "paper_submit"
     cfg["execution"]["paper_account"] = paper_account
     cfg["llm"]["require_tool_before_trade"] = False
+    cfg["llm"]["risk_review"] = {"enabled": False}  # these scenarios test other paths; the review: test_risk_review / test_trader_tools_integration
     monkeypatch.setenv("DESK_PAPER_ACCOUNT", paper_account)
     return cfg
 

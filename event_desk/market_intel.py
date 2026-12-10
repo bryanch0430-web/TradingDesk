@@ -315,6 +315,28 @@ def _default_option_chain_fetcher(underlying: str) -> dict:
     return {"spot": spot, "hv20_pct": hv20_pct, "expirations": selected, "chains": chains}
 
 
+def _atm_iv_from_chain(atm_ch: dict, spot, t_years: float) -> float | None:
+    """Median ATM IV (percent, 2dp) of one expiry chain; same selection rules as fetch_options_sentiment."""
+    iv_candidates: list[float] = []
+    for side_key, is_call in (("calls", True), ("puts", False)):
+        all_rows = list(atm_ch.get(side_key) or [])
+        if spot and spot > 0 and all_rows:
+            band = [r for r in all_rows if abs(float(r["strike"]) - spot) / spot <= 0.03]
+            chosen = band if band else sorted(all_rows, key=lambda r: abs(float(r["strike"]) - spot))[:2]
+        else:
+            chosen = all_rows
+        for r in chosen:
+            iv_raw = r.get("impliedVolatility")
+            has_live_nbbo = ("bid" not in r and "ask" not in r) or (float(r.get("bid") or 0) > 0 and float(r.get("ask") or 0) > 0)
+            if has_live_nbbo and iv_raw is not None and 0.05 <= float(iv_raw) < 5.0:
+                iv_candidates.append(float(iv_raw))
+            elif spot and spot > 0 and r.get("lastPrice"):
+                bs_iv = _solve_bs_iv(float(r["lastPrice"]), float(spot), float(r["strike"]), t_years, is_call)
+                if bs_iv is not None and 0.05 <= bs_iv <= 2.5:
+                    iv_candidates.append(bs_iv)
+    return round(statistics.median(iv_candidates) * 100.0, 2) if iv_candidates else None
+
+
 def fetch_options_sentiment(
     symbol: str,
     *,
@@ -426,10 +448,21 @@ def fetch_options_sentiment(
     else:
         sentiment_label = "NEUTRAL"
 
+    term: list[dict] = []
+    for exp in exps[:3]:
+        try:
+            exp_dte = (dt.date.fromisoformat(exp) - today_ny).days
+        except ValueError:
+            continue
+        exp_iv = _atm_iv_from_chain(chains[exp], spot, max(1, exp_dte) / 365.0)
+        if exp_iv is not None:
+            term.append({"expiration": exp, "dte_days": exp_dte, "atm_iv_pct": exp_iv})
+
     return {
         "symbol": sym,
         "underlying": underlying,
         "available": True,
+        "term": term,
         "expirations_used": near_exps,
         "atm_iv_expiration": atm_exp,
         "spot": round(float(spot), 2) if spot is not None else None,

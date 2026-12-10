@@ -45,6 +45,19 @@ SUMMARY_TAGS = (
 )
 SUBSCRIPTION_ERROR_CODES = {354, 10089, 10090, 10167, 10168, 162, 10197}
 READONLY_ERROR_CODES = {321}
+# ETF NAV via generic ticks (TWS API tick types): 576 -> NAV bid/ask (94/95), 577 -> NAV last (96),
+# 578 -> NAV close / prior close (92/93). ib_async maps them to Ticker.etfNav* (wrapper.py PRICE_TICK_MAP).
+NAV_GENERIC_TICKS = "576,577,578"
+NAV_WAIT_SECONDS = 2.0
+NAV_WAIT_MAX_SECONDS = 3.0
+NAV_POLL_STEP_SECONDS = 0.25
+_NAV_ATTRS = (
+    ("nav_last", "etfNavLast"),
+    ("nav_bid", "etfNavBid"),
+    ("nav_ask", "etfNavAsk"),
+    ("nav_close", "etfNavClose"),
+    ("nav_prior_close", "etfNavPriorClose"),
+)
 
 
 class BrokerError(RuntimeError):
@@ -371,6 +384,23 @@ def _attach_error_collector(ib) -> list[dict]:
     return errors
 
 
+def _finite_pos_str(val) -> str | None:
+    """str(Decimal) of a finite value > 0, else None (ib_async uses NaN for unset and -1 for an empty price)."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f) or f <= 0:
+        return None
+    return str(dec(val))
+
+
+def _nav_values(ticker) -> dict:
+    return {key: _finite_pos_str(getattr(ticker, attr, None)) for key, attr in _NAV_ATTRS}
+
+
 def _has_readonly_error(errors: list[dict], log_msgs: list[str]) -> bool:
     if any(e.get("code") in READONLY_ERROR_CODES for e in errors):
         return True
@@ -578,6 +608,8 @@ class PaperExecutor:
             if not _finite_pos(bid) or not _finite_pos(ask):
                 return Quote(sym, None, None, None, None, "ibkr_paper", True, False, "無有效買賣報價 (bid/ask 缺失或非有限值)，不以昨收代替")
             last_dec = dec(last) if _finite_pos(last) else None
+            bid_sz = getattr(ticker, "bidSize", None)
+            ask_sz = getattr(ticker, "askSize", None)
             return Quote(
                 symbol=sym,
                 bid=dec(bid),
@@ -588,10 +620,93 @@ class PaperExecutor:
                 is_delayed=delayed,
                 available=not delayed,
                 unavailable_reason="僅有延遲報價，不允許用於盤中自動送單" if delayed else "",
+                bid_size=dec(bid_sz) if _finite_pos(bid_sz) else None,
+                ask_size=dec(ask_sz) if _finite_pos(ask_sz) else None,
             )
         except Exception as exc:
             return Quote(sym, None, None, None, None, "ibkr_paper", True, False, f"報價讀取失敗: {exc}")
         finally:
+            ib.disconnect()
+
+    def fetch_etf_nav(self, symbol: str, wait_seconds: float = NAV_WAIT_SECONDS) -> dict:
+        with self._lock:
+            return self._fetch_etf_nav_unlocked(symbol, wait_seconds=wait_seconds)
+
+    def _fetch_etf_nav_unlocked(self, symbol: str, wait_seconds: float = NAV_WAIT_SECONDS) -> dict:
+        """Read-only ETF NAV over a short streaming subscription (generic ticks 576/577/578; snapshots cannot carry them).
+
+        Market data only, read-only connection, no order path. The subscription holds a market-data line, so it is
+        cancelled in `finally` whenever reqMktData was called, then the connection closes. Values are str(Decimal).
+        No permission or no NAV ticks within the wait -> available False with the reason; never raises.
+        """
+        sym = release_guard.assert_allowed(symbol, context="ibkr.fetch_etf_nav")
+        out: dict = {
+            "symbol": sym,
+            "available": False,
+            **{key: None for key, _ in _NAV_ATTRS},
+            "bid": None,
+            "ask": None,
+            "is_delayed": False,
+            "nav_utc": None,
+            "source": "ibkr_paper",
+            "reason": "",
+        }
+        try:
+            wait = float(wait_seconds)
+        except (TypeError, ValueError):
+            wait = NAV_WAIT_SECONDS
+        wait = min(max(wait if math.isfinite(wait) else NAV_WAIT_SECONDS, 0.0), NAV_WAIT_MAX_SECONDS)
+        try:
+            ib, _ = connect(self.port, CLIENT_ID_READ, True, self.ib_factory)
+        except BrokerError as exc:
+            return {**out, "reason": str(exc)}
+        errors = _attach_error_collector(ib)
+        contract = None
+        requested = False
+        try:
+            from ib_async import Stock
+
+            contract = Stock(sym, "SMART", "USD")
+            if not ib.qualifyContracts(contract):
+                return {**out, "reason": f"無法驗證合約 {sym}"}
+            requested = True  # set first: if reqMktData fails half-way, finally still cancels
+            ticker = ib.reqMktData(contract, NAV_GENERIC_TICKS, False, False)
+            vals = _nav_values(ticker)
+            for _ in range(max(1, math.ceil(wait / NAV_POLL_STEP_SECONDS))):
+                ib.sleep(min(NAV_POLL_STEP_SECONDS, wait))
+                vals = _nav_values(ticker)
+                if vals["nav_last"] is not None or (vals["nav_bid"] is not None and vals["nav_ask"] is not None):
+                    break
+            res = {
+                **out,
+                **vals,
+                "bid": _finite_pos_str(getattr(ticker, "bid", None)),
+                "ask": _finite_pos_str(getattr(ticker, "ask", None)),
+                "is_delayed": getattr(ticker, "marketDataType", 1) in (3, 4),
+            }
+            if any(v is not None for v in vals.values()):
+                res["available"] = True
+                res["nav_utc"] = self.clock().astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+                if vals["nav_last"] is None and (vals["nav_bid"] is None or vals["nav_ask"] is None):
+                    res["reason"] = "僅收到 NAV 收盤值，無盤中 NAV"
+                return res
+            errs = [e for e in errors if not 2100 <= e.get("code", 0) < 2200]  # 21xx = data-farm status notices
+            msg = "; ".join(f"{e['code']}: {e['msg'][:80]}" for e in errs[:3])
+            if any(e["code"] in SUBSCRIPTION_ERROR_CODES for e in errs):
+                res["reason"] = f"無 ETF NAV 行情權限: {msg}"
+            elif errs:
+                res["reason"] = f"未收到 ETF NAV 報價 ({msg})"
+            else:
+                res["reason"] = f"{wait:.1f}s 內未收到 ETF NAV 報價 (generic ticks {NAV_GENERIC_TICKS})；可能無訂閱或非交易時段"
+            return res
+        except Exception as exc:
+            return {**out, "reason": f"ETF NAV 讀取失敗: {type(exc).__name__}"}
+        finally:
+            if requested and contract is not None:
+                try:
+                    ib.cancelMktData(contract)
+                except Exception:
+                    pass
             ib.disconnect()
 
     def fetch_timeframe_bars(self, symbol: str, timeframe: str = "1m") -> IntradayBarsResult:

@@ -112,7 +112,13 @@ def test_legacy_run_loop_path_also_blocks_ungrounded_buy(tmp_path, monkeypatch):
 
     good = agent.run_loop(
         agent.save_context(_ctx("g2")),
-        _scripted(['{"tool": "get_symbol", "args": {"symbol": "ERX"}}', final(["NR7 on ERX"])]),
+        _scripted(
+            [
+                '{"tool": "get_symbol", "args": {"symbol": "ERX"}}',
+                final(["NR7 on ERX"]),
+                json.dumps({"reviews": [{"symbol": "ERX", "verdict": "APPROVE", "reason": "ok"}]}),  # pre-trade risk review
+            ]
+        ),
         out=lambda *_: None,
     )
     assert good["decisions"][0]["action"] == "BUY"

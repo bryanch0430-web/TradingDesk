@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from event_desk import agent, analytics, calendar, data, exits, ibkr, kline, llm, macro, mtf, news, risk, settings, taxonomy, watches
+from event_desk import agent, analytics, calendar, data, exits, ibkr, kline, llm, macro, mtf, news, risk, risk_review, settings, taxonomy, watches
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
 
@@ -352,6 +352,7 @@ class DeskWorker:
         pre_ttl = 0.0 if probe_writable else float(self.cfg.get("worker", {}).get("holdings_cache_seconds", 15))
         snap = self.refresh_holdings_snapshot(probe_writable=probe_writable, max_age_seconds=pre_ttl)
 
+        review_factory = None  # injected callers (tests) are reused for the risk review; never build a real one for them
         if self.llm_caller is not self._default_caller:
             caller = self.llm_caller
         else:
@@ -363,6 +364,9 @@ class DeskWorker:
             )
             caller = llm.make_caller(self.cfg, model_override=routed_model or None)
 
+            def review_factory(timeout_s: int, _model=routed_model):
+                return risk_review.make_review_caller(self.cfg, model_override=_model or None, timeout_seconds=timeout_s)
+
         research = agent.run_research(
             event=event,
             store=self.store,
@@ -372,6 +376,7 @@ class DeskWorker:
             caller=caller,
             clock=self.clock,
             is_replay=is_replay,
+            review_caller_factory=review_factory,
         )
 
         # Serialize post-research snapshot, risk buying-power reservation, and broker submission

@@ -36,6 +36,25 @@ max_position_pct = 25         # cap per symbol, percent of NetLiquidation (inclu
 max_steps = 8                 # tool calls the agent may make before it must decide
 require_tool_before_trade = true  # prevent 0-tool BUY/SELL hallucinations; HOLD may decide from preloaded context
 
+[llm.risk_review]               # second, skeptical LLM call before any BUY reaches risk checks (never on SELL/HOLD)
+enabled = true
+fail_closed = true            # reviewer error / timeout / no verdict -> the BUY becomes HOLD
+timeout_seconds = 45          # also capped by the time left before the worker's stale-run cutoff
+model = ""                    # "" = the research's routed model
+max_prompt_chars = 6000
+
+[portfolio_risk]                # book-level view preloaded into every research (read-only, local daily cache)
+enabled = true
+lookback_days = 60
+cluster_corr = 0.8            # Spearman correlation that groups funds into one "bet"
+
+[rebalance_flow]                # ESTIMATED end-of-day leveraged-ETF rebalance flow (tool get_rebalance_flow)
+enabled = true
+fetch_aum = false             # Massive ticker-details AUM: ETF coverage NOT verified; it also shares the 5/min key limit
+max_fetch = 4
+
+[rebalance_flow.aum_usd_override]  # fund AUM in USD, e.g. SOXL = 1.2e9; without AUM a fund is reported as missing
+
 [holdings]
 source = "ibkr_paper"         # "ibkr_paper" (IB Gateway paper, read-only snapshot) or "csv" (data/desk/holdings.csv)
 

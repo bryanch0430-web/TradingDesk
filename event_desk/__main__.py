@@ -308,6 +308,7 @@ def _build_worker_deps(cfg: dict, store: store_mod.DeskStore, offline_news: bool
         fallback_quote_fetcher=fb_q,
         fallback_intraday_fetcher=fb_1m,
     )
+    market_data.nav_fetcher = executor.fetch_etf_nav  # read-only NAV ticks for the get_etf_nav research tool
     client = None
     if not offline_news:
         key = settings.massive_key()

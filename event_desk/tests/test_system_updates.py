@@ -59,6 +59,7 @@ def test_worker_holdings_cache_reduces_ibkr_calls_and_refreshes_on_buy(tmp_path)
     cfg["execution"]["mode"] = "paper_submit"
     cfg["execution"]["paper_account"] = "DU1234567"
     cfg["llm"]["require_tool_before_trade"] = False
+    cfg["llm"]["risk_review"] = {"enabled": False}  # this test is about the holdings cache, not the review
     now = [dt.datetime(2026, 12, 8, 15, 0, tzinfo=UTC)]
 
     store = store_mod.DeskStore(tmp_path / "cache.db")

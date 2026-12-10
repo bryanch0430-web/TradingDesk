@@ -65,3 +65,42 @@ This document records the exact risk definitions inherited from `event_desk/ibkr
    - Every trading intent has a deterministic `intent_key` (`<root_event_id>:<symbol>:<action>`) and `order_ref` (`desk:<research_id>:<symbol>:<action>`).
    - Duplicate news, worker restarts, or event replays never create a second order for the same `intent_key`.
    - If a disconnect or timeout occurs after `placeOrder`, the order is marked `PENDING_RECONCILE` and reconciled with IBKR open orders and executions before any further action — never blindly re-sent.
+
+## 4. AI Decision Guards (before the risk engine)
+
+These run inside the research, after the model's final answer and before `event_desk/risk.py`. They can only turn a BUY into a smaller BUY or into HOLD; SELL and HOLD decisions are never changed. They add to the limits in section 1 and replace none of them. A blocked BUY is stored as `action = HOLD`, `size_pct = 0`, with `blocked_reason` and an `errors` line.
+
+1. **Schema validation** (`llm.validate`, unchanged): universe, held symbols, `max_position_pct`.
+2. **Evidence grounding** (v2.9, `llm.ground_buy_evidence`):
+   - A BUY must cite at least one id-shaped value that appears in this run's data (trigger, preloaded context, tool results), or the name of a tool that returned successfully.
+   - Keys, plain tickers, status and verdict words, liquidity flags (`THIN_TOUCH`, `WIDE_SPREAD`, …), source labels (`ibkr_paper`, …), timeframes and the model's own replies do not count.
+   - A tool result that is an error (`{"error": …}`) or has no data (`"available": false`, e.g. `get_rebalance_flow` without AUM) counts neither as data nor as a called tool.
+   - Separate from this gate, `risk.py`'s `require_tool_before_trade` still counts any tool call stored with status `OK` (unchanged), including one that returned `"available": false`.
+3. **Pre-trade risk review** (v3.0, `event_desk/risk_review.py`, `[llm.risk_review]` in `desk.toml`):
+   - A second, skeptical LLM call sees only the proposed BUYs plus a compact risk context (holdings, `portfolio_risk`, stats, macro calendar, regime). It answers per symbol `APPROVE`, `REDUCE` (with a smaller `size_pct`) or `VETO`.
+   - `REDUCE` can only lower the size. A size ≥ the original counts as `APPROVE`; a size ≤ 0 counts as `VETO`.
+   - **Fail-closed** (`fail_closed = true`, the default, also used when the key is missing or unreadable): a reviewer error, a timeout, an unparsable reply, an unknown verdict, a missing review, or a crash while building the prompt all turn that BUY into HOLD.
+   - **Time budget:** the review's timeout is `min(timeout_seconds = 45, time left before the worker's stale-run cutoff − 60 s)`. The cutoff is `max(300, 2 × research_timeout_seconds)`. With less than 10 s left, the review is not called and the BUY becomes HOLD. This keeps a run from being marked `INTERRUPTED` mid-review.
+   - **Proposal age:** `decision_utc` is stamped before the review, so review time counts toward `intraday.proposal_ttl_seconds = 60` (`risk.py:282`). A slow but approving review can make an RTH proposal `EXPIRED`; it is then rejected, never sent late. Watch for `EXPIRED` rejects after the restart.
+   - **Model:** the research's routed model unless `[llm.risk_review].model` is set. An injected caller (tests) is reused and a real one is never built for it.
+   - **Legacy and manual paths:** the legacy `run_loop` path reviews with its own caller. The manual `python -m event_desk step` path has no model caller, so the review is skipped there and an `errors` line says so.
+   - **Cost:** one extra LLM call per research that has at least one BUY. The prompt is about 2.3k characters of system text plus at most 6000 characters of context.
+4. **Model isolation** (v2.9): Claude CLI calls run with `--tools "" --strict-mcp-config` from an empty temporary directory, with secret environment variables removed, so the model cannot reach MCP servers, files or tools outside the desk's own tool list.
+
+## 5. Advisory Research Tools (v3.0)
+
+These are information for the model only. Nothing in `risk.py` enforces them. In particular there is no hard theme or correlation-cluster cap yet; adding one is an open decision for the user.
+
+| Tool | Answers | Data / limits |
+|---|---|---|
+| preloaded `portfolio_risk`, tool `get_portfolio_risk {candidates}` | Book view: position weights, correlated clusters (60-day Spearman ≥ `cluster_corr = 0.8` = one bet), vol-targeted room per candidate (`candidate_room.vol_target_max_pct`), simple stress loss, drawdown room vs `paper_baseline.json` | Local daily-bar cache only. Stress ignores compounding. `data_warnings` flags suspicious bars. |
+| `get_implied_move {symbol, horizon_hours?}` | Options-implied 1σ move of the underlying to the next macro event (or the given horizon), times the ETF's leverage, vs HV20 | Same options source as the existing options-sentiment tool. Leverage compounding ignored. |
+| `get_rebalance_flow {theme_or_symbol}` | ESTIMATED end-of-day rebalance flow of leveraged and inverse funds in a theme: AUM × (L² − L) × today's return; bull and inverse funds trade the same direction | Needs fund AUM. `fetch_aum = false` by default because Massive's ETF AUM coverage is unverified and shares the 5 calls/min key limit. Without AUM in `[rebalance_flow.aum_usd_override]`, funds are listed as missing. |
+| `get_liquidity {symbol, proposed_notional?}` | Spread bps, touch depth in $ (bid/ask size × price), ADV20 in $, minutes to close, order as % of ADV and × touch; flags `WIDE_SPREAD` (threshold `intraday.max_spread_bps`), `THIN_TOUCH`, `LARGE_VS_ADV`, `NO_ADV`, `NO_LIVE_QUOTE` | ADV uses only sessions already closed. Massive daily volume includes the 23/5 overnight session from 2026-12-07, so ADV20 mixes the two definitions for about 20 sessions. Size units assumed to be shares (not verified live). |
+| `get_etf_nav {symbol}` | ETF price vs intraday NAV: premium / discount in bps | `PaperExecutor.fetch_etf_nav`: IBKR generic ticks 576/577/578 on the read-only client 731. It streams for at most 3 s, then cancels and disconnects. It never places or cancels orders. Off in replay. Premium is computed only against intraday NAV, never NAV close. NAV market-data permission on the IBHK paper login is **not verified**; without it the tool returns `available = false`. |
+
+Operational notes:
+
+- **Executor lock:** `get_etf_nav` holds the `PaperExecutor` lock for up to 3 s (longer only if the Gateway connect hangs), which can delay a concurrent quote, holdings snapshot, reconcile or `submit_order`. A delayed intraday proposal older than `proposal_ttl_seconds` is rejected, never sent stale.
+- **Quote sizes:** `Quote` now carries `bid_size` / `ask_size` (shares, `None` when IBKR gives none); they feed only the liquidity tool.
+- **Restart needed:** prompt version `desk-agent-v3.0`. A running worker and API keep the old code until restarted with `start_desk_all.bat`.

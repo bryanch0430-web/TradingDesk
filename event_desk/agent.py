@@ -15,7 +15,25 @@ import time
 import traceback
 from pathlib import Path
 
-from event_desk import analogs, analytics, data, kline, llm, macro_calendar, market_intel, mtf, news, release_guard, settings, watches
+from event_desk import (
+    analogs,
+    analytics,
+    data,
+    implied_move,
+    kline,
+    liquidity,
+    llm,
+    macro_calendar,
+    market_intel,
+    mtf,
+    news,
+    portfolio_risk,
+    rebalance_flow,
+    release_guard,
+    risk_review,
+    settings,
+    watches,
+)
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
 
@@ -23,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v2.9"
+PROMPT_VERSION = "desk-agent-v3.0"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -80,6 +98,27 @@ EVENT_TOOLS = {
     "get_sector_rs_and_cot": (
         "point-in-time 5D/20D sector Relative Strength vs S&P 500 across all themes plus weekly CFTC Gold/Silver "
         "Managed Money COT crowding percentile. args: {}"
+    ),
+    "get_portfolio_risk": (
+        "book-level risk (risk-manager view): leverage-adjusted exposure by theme, correlated clusters (Spearman >= 0.8), "
+        "one-day stress -5/-3/+3/+5% as % of NAV, per-candidate room (cap room, vol-target max size, max corr to book), "
+        "drawdown room. Already preloaded as portfolio_risk; call it for other candidates. args: {candidates?: [symbol]}"
+    ),
+    "get_implied_move": (
+        "options-implied 1-sigma move of the theme's 1x underlying to the next scheduled macro event (or horizon_hours), "
+        "its ETF equivalent (x leverage, compounding ignored) and implied vs recent realized (HV20). args: {symbol, horizon_hours?}"
+    ),
+    "get_rebalance_flow": (
+        "ESTIMATED end-of-day leveraged-ETF rebalance flow in the underlying for a theme (AUM x (L^2-L) x return; bull and "
+        "inverse funds trade the same direction); matters mainly in the last hour; unavailable without AUM. args: {theme_or_symbol}"
+    ),
+    "get_liquidity": (
+        "execution-cost check for one fund: spread bps, touch depth (bid/ask size in $), ADV20 $, minutes to close, order as "
+        "%ADV and x touch; flags are warnings. args: {symbol, proposed_notional?}"
+    ),
+    "get_etf_nav": (
+        "ETF price vs its intraday NAV (premium/discount bps) from IBKR NAV ticks; n/a in replay, outside RTH or without "
+        "market-data permission; can take ~3s. args: {symbol}"
     ),
     "set_kline_watch": (
         "register a persistent K-line trigger to re-run research when a price/candle condition hits. "
@@ -186,6 +225,14 @@ Rules:
 - Use get_extended_session_move for pre/post-market gap context (never as an execution quote), get_options_sentiment
   for Put/Call fear/greed and IV/HV richness, and get_sector_rs_and_cot for sector leadership vs S&P 500 and
   Gold/Silver CFTC COT crowding.
+- Preloaded portfolio_risk is the book-level view: treat a correlated cluster (e.g. SOXL/TECL/UPRO) as ONE position and keep
+  a cluster's combined weight_pct near one position cap; size a BUY within candidate_room.vol_target_max_pct; stress ignores
+  compounding; data_warnings flag possibly bad bars, so distrust stats built on them.
+- get_implied_move: compare underlying_1sigma_pct / etf_1sigma_abs_pct with the realized moves from get_event_analogs before
+  an event trade; a stop tighter than about one implied sigma is likely to be hit by noise.
+- get_rebalance_flow is an ESTIMATE that needs fund AUM; it matters mainly in the last hour before the close.
+- get_liquidity before sizing a BUY: WIDE_SPREAD / THIN_TOUCH / LARGE_VS_ADV mean a smaller size or HOLD; a flag is not
+  evidence for a trade. get_etf_nav: a large premium means you would pay above the fund's value.
 - If data is missing or stale, return outcome="INSUFFICIENT_DATA" or "STALE_DATA" (or action="HOLD") with clear rationale.
 - BUY or HOLD any universe ETF; SELL only held ETFs. No shorting. Max {max_pct}% per ETF.
 - Crypto ETFs (IBIT/BITU/SBIT/ETHA) track 24/7 assets during US hours: weigh overnight/weekend gap risk before holding 2x BITU/SBIT.
@@ -362,7 +409,7 @@ def write_next_prompt(folder: Path) -> Path:
     return p
 
 
-def record(folder: Path, outcome: dict, models: list[str]) -> dict:
+def record(folder: Path, outcome: dict, models: list[str], caller=None) -> dict:
     ctx = load_context(folder)
     tr = load_transcript(folder)
     system = system_prompt(ctx["max_position_pct"], ctx["max_steps"], ctx["execution"])
@@ -394,6 +441,12 @@ def record(folder: Path, outcome: dict, models: list[str]) -> dict:
             raw_final=outcome["final"],
         )
         errors.extend(ground_errors)
+        if caller is not None:
+            context = {"event": {"trigger_reasons": ctx.get("trigger_reasons")}, "as_of_utc": ctx.get("as_of"), "holdings": ctx.get("holdings")}
+            clean, rr_errors, _ = risk_review.run_risk_review(caller, clean, context=context, cfg=settings.load())
+            errors.extend(rr_errors)
+        elif any(d.get("action") == "BUY" for d in clean["decisions"]):
+            errors.append("risk review not run: manual step mode has no model caller")
         rec.update(clean)
         rec["errors"] = errors
     with open(settings.DECISIONS / "decisions.jsonl", "a", encoding="utf-8", newline="\n") as f:
@@ -422,7 +475,7 @@ def run_loop(folder: Path, caller, out=print) -> dict:
             break
     else:
         outcome = {"done": True, "final": None, "error": "loop limit reached"}
-    return record(folder, outcome, sorted(models))
+    return record(folder, outcome, sorted(models), caller=caller)
 
 
 # ---------------------------------------------------------------- event-driven research runner
@@ -483,6 +536,18 @@ def _summarize_tool_result(name: str, res: object) -> str:
         if not res.get("available"):
             return f"{res.get('symbol')} options unavailable: {res.get('reason')}"
         return str(res.get("summary_zh") or f"{res.get('underlying')} P/C={res.get('put_call_vol_ratio')}")
+    if name == "get_portfolio_risk" and isinstance(res, dict):
+        return portfolio_risk.summarize(res)
+    if name == "get_implied_move" and isinstance(res, dict):
+        return implied_move.summarize(res)
+    if name == "get_rebalance_flow" and isinstance(res, dict):
+        return rebalance_flow.summarize(res)
+    if name == "get_liquidity" and isinstance(res, dict):
+        return liquidity.summarize(res)
+    if name == "get_etf_nav" and isinstance(res, dict):
+        if res.get("premium_bps") is None:
+            return f"{res.get('symbol')} NAV n/a: {str(res.get('reason') or res.get('note') or '')[:150]}"
+        return f"{res.get('symbol')} NAV {res.get('nav_last')} mid {res.get('mid')} premium {res.get('premium_bps')}bps ({res.get('basis')})"
     if name == "get_sector_rs_and_cot" and isinstance(res, dict):
         rs = res.get("sector_rs") or {}
         cot = res.get("cftc_cot") or {}
@@ -652,6 +717,62 @@ def _run_event_tool(
         else:
             cot = {"available": False, "reason": "回放或離線模式略過線上 CFTC 查詢", "gold": None, "silver": None}
         return {"sector_rs": rs, "cftc_cot": cot}
+    if name == "get_portfolio_risk":
+        cands = [str(s).upper() for s in (args.get("candidates") or []) if str(s).upper() in universe][:8]
+        return _portfolio_risk_for(holdings_for_model, cands, market_data, cfg, as_of_ny_date)
+    if name == "get_implied_move":
+        sym = str(args.get("symbol") or "").upper()
+        if sym not in universe:
+            raise ValueError(f"unknown symbol {sym!r}")
+        opt = market_intel.fetch_options_sentiment(sym, cfg=cfg, as_of_utc=as_of_utc, is_replay=is_replay, market_data=market_data)
+        if not opt.get("available"):
+            return {"available": False, "symbol": sym, "reason": opt.get("reason")}
+        try:
+            horizon_days = max(float(args.get("horizon_hours") or 0), 0.0) / 24.0
+        except (TypeError, ValueError):
+            horizon_days = 0.0
+        if horizon_days <= 0:
+            cal = macro_calendar.upcoming_events(as_of_utc, horizon_hours=168, cfg=cfg)
+            horizon_days = implied_move.next_event_horizon_days(cal, as_of_utc) or 1.0
+        etf = next(e for e in etfs if e.symbol == sym)
+        res = implied_move.implied_move(opt.get("spot"), opt.get("term") or [], horizon_days, etf.leverage, etf.side, opt.get("hv20_pct"))
+        return {"symbol": sym, "underlying": opt.get("underlying"), **res}
+    if name == "get_rebalance_flow":
+        rcfg = cfg.get("rebalance_flow") or {}
+        if not rcfg.get("enabled", True):
+            return {"available": False, "reason": "rebalance_flow disabled in desk.toml"}
+        target = str(args.get("theme_or_symbol") or args.get("theme") or args.get("symbol") or "").strip()
+        theme = next((e.theme for e in etfs if e.symbol == target.upper()), target)
+        syms = [e.symbol for e in etfs if e.theme.lower() == theme.lower()]
+        if not syms:
+            raise ValueError(f"unknown theme or symbol {target!r}")
+        quotes = {s: market_data.get_quote(s, as_of_utc, is_replay=is_replay) for s in syms}
+        bars = {s: market_data.get_daily_bars(s, as_of_date=as_of_ny_date, limit=10) for s in syms}
+        closes = {s: rebalance_flow.prior_close(bars[s], as_of_ny_date) for s in syms}
+        fetcher = None
+        if rcfg.get("fetch_aum", False) and not is_replay and market_data.daily_bars_override is None:
+            try:
+                fetcher = rebalance_flow.make_massive_fetcher(data.Massive())
+            except Exception as exc:  # noqa: BLE001 - no key / client error: override-only
+                logger.info("rebalance_flow: Massive AUM fetch disabled: %s", exc)
+        aum = rebalance_flow.resolve_aum(
+            syms, closes, as_of_utc, override=rcfg.get("aum_usd_override") or {}, fetcher=fetcher, max_fetch=int(rcfg.get("max_fetch", 4))
+        )
+        return rebalance_flow.estimate_flows(rebalance_flow.funds_for(theme, etfs, quotes, bars, as_of_utc, aum), as_of_utc)
+    if name in ("get_liquidity", "get_etf_nav"):
+        sym = str(args.get("symbol") or "").upper()
+        if sym not in universe:
+            raise ValueError(f"unknown symbol {sym!r}")
+        if name == "get_etf_nav":
+            return liquidity.etf_nav_tool(market_data, sym, as_of_utc, is_replay=is_replay)
+        return liquidity.liquidity_tool(
+            market_data,
+            sym,
+            as_of_utc,
+            proposed_notional=args.get("proposed_notional"),
+            is_replay=is_replay,
+            max_spread_bps=float((cfg.get("intraday") or {}).get("max_spread_bps", 50)),
+        )
     if name == "set_kline_watch":
         if is_replay:
             return {"status": "SKIPPED_REPLAY", "reason": "歷史回放模式不建立即時追蹤"}
@@ -691,6 +812,36 @@ def _run_event_tool(
     raise ValueError(f"unknown tool {name!r}; tools are {', '.join(EVENT_TOOLS)}")
 
 
+def _risk_review_step(
+    clean: dict, *, caller, review_caller_factory, cfg: dict, context: dict, elapsed_s: float, research_timeout_s: int
+) -> tuple[dict, list[str], dict]:
+    """Pre-trade risk review of BUYs (risk_review.py), bounded so the run ends before the worker's stale-run cutoff."""
+    if not any(d.get("action") == "BUY" for d in clean.get("decisions") or []):
+        return clean, [], {}
+    rr = risk_review.review_settings(cfg)
+    if not rr["enabled"]:
+        return clean, [], {}
+    stale_cutoff_s = max(300, int(research_timeout_s) * 2)  # same rule as worker.run_forever's stale_secs
+    budget = int(min(rr["timeout_seconds"], stale_cutoff_s - 60 - elapsed_s))
+    errs: list[str] = []
+    rcaller = caller
+    if budget < 10:
+        rcaller = None
+        errs.append(f"risk review skipped: {max(budget, 0)}s left before the stale-run cutoff")
+    elif review_caller_factory is not None:
+        try:
+            rcaller = review_caller_factory(budget)
+        except Exception as exc:  # noqa: BLE001 - no reviewer: run_risk_review applies fail_closed
+            rcaller = None
+            errs.append(f"risk review caller unavailable: {type(exc).__name__}: {str(exc)[:200]}")
+    try:
+        out, rr_errs, meta = risk_review.run_risk_review(rcaller, clean, context=context, cfg=cfg)
+    except Exception as exc:  # noqa: BLE001 - e.g. an odd context while building the prompt: treat as "no reviewer"
+        errs.append(f"risk review crashed: {type(exc).__name__}: {str(exc)[:200]}")
+        out, rr_errs, meta = risk_review.run_risk_review(None, clean, context={}, cfg=cfg)
+    return out, errs + rr_errs, meta
+
+
 def _grounding_sources(trigger_snapshot, preloaded_txt: str, transcript: list) -> tuple[list[str], set[str]]:
     """Data the model was given this run (trigger, preload, tool results) and the tools it called; its own replies are excluded."""
     texts = [json.dumps(trigger_snapshot, ensure_ascii=False, default=str), preloaded_txt or ""]
@@ -705,13 +856,55 @@ def _grounding_sources(trigger_snapshot, preloaded_txt: str, transcript: list) -
 
 
 def _is_error_result(text: str) -> bool:
-    return str(text or "").lstrip().startswith('{"error"')
+    """A failed or unknown tool, or one that returned no data (`"available": false`): not evidence for a BUY."""
+    s = str(text or "").strip()
+    if s.startswith('{"error"'):
+        return True
+    if '"available": false' not in s:
+        return False
+    try:
+        obj = json.loads(s)
+    except ValueError:  # truncated result: it had data
+        return False
+    return isinstance(obj, dict) and obj.get("available") is False
 
 
 def _ms_between(a_iso: str | None, b_iso: str | None) -> int | None:
     if not a_iso or not b_iso:
         return None
     return int((settings.parse_utc(b_iso) - settings.parse_utc(a_iso)).total_seconds() * 1000)
+
+
+def _portfolio_risk_for(
+    holdings: dict, candidates: list[str], market_data: MarketDataService, cfg: dict, as_of_ny: dt.date, compact: bool = False
+) -> dict:
+    """Book-level risk (portfolio_risk.py) for held + candidate symbols from the local daily cache; never raises."""
+    pr_cfg = cfg.get("portfolio_risk") or {}
+    if not pr_cfg.get("enabled", True):
+        return {"available": False, "reason": "portfolio_risk disabled in desk.toml"}
+    lookback = int(pr_cfg.get("lookback_days", 60))
+    held = [str(p.get("symbol") or "").upper() for p in (holdings.get("positions") or [])]
+    syms = release_guard.filter_allowed(dict.fromkeys(s for s in [*held, *candidates] if s))
+    bars: dict = {}
+    for s in syms:
+        try:
+            bars[s] = market_data.get_daily_bars(s, as_of_date=as_of_ny, limit=lookback + 1)
+        except Exception as exc:  # noqa: BLE001 - missing cache for one symbol becomes a data warning
+            logger.info("portfolio_risk: no daily bars for %s: %s", s, exc)
+    res = portfolio_risk.portfolio_risk(
+        holdings,
+        cfg.get("etfs") or [],
+        bars,
+        [c for c in candidates if c in syms],
+        cfg,
+        baseline_nav=portfolio_risk.load_baseline_nav(settings.DATA / "paper_baseline.json"),
+        lookback=lookback,
+    )
+    if compact and isinstance(res, dict):
+        res.pop("stress_note", None)
+        for c in res.get("clusters") or []:
+            c.pop("held", None)
+    return res
 
 
 def _build_preloaded_context(
@@ -864,6 +1057,7 @@ def _build_preloaded_context(
         },
         "target_mtf": target_mtf,
         "not_preloaded": not_preloaded,
+        "portfolio_risk": _portfolio_risk_for(holdings_for_model, cands, market_data, cfg, as_of_ny, compact=True),
     }
 
 
@@ -877,8 +1071,13 @@ def run_research(
     caller,
     clock=settings.utcnow,
     is_replay: bool = False,
+    review_caller_factory=None,
 ) -> dict:
-    """Execute one event-driven AI research session, persisting every tool call & decision in SQLite."""
+    """Execute one event-driven AI research session, persisting every tool call & decision in SQLite.
+
+    `review_caller_factory(timeout_seconds) -> caller` builds the pre-trade risk reviewer's caller (the worker passes one
+    for real models); without it the review reuses `caller` (tests and injected fakes never build a real caller here).
+    """
     llm_cfg = cfg.get("llm", {})
     worker_cfg = cfg.get("worker", {})
     max_steps = int(llm_cfg.get("max_steps", 8))
@@ -1119,6 +1318,21 @@ def run_research(
             clean, data_texts=g_texts, called_tools=g_tools, universe=set(universe_symbols), raw_final=final_obj
         )
         errors.extend(ground_errors)
+        clean, rr_errors, rr_meta = _risk_review_step(
+            clean,
+            caller=caller,
+            review_caller_factory=review_caller_factory,
+            cfg=cfg,
+            context={**preloaded, "event": trigger_snapshot, "as_of_utc": as_of_utc.isoformat(timespec="seconds"), "research_id": research_id},
+            elapsed_s=time.monotonic() - wall_start,
+            research_timeout_s=timeout_s,
+        )
+        errors.extend(rr_errors)
+        if rr_meta:
+            models_used.update(rr_meta.get("models") or [])
+            model_str = ",".join(sorted(models_used)) or model_str
+            latency["risk_review_ms"] = rr_meta.get("latency_ms")
+            latency["risk_review"] = {k: v for k, v in rr_meta.items() if k not in ("models", "latency_ms")}
         outcome = clean.get("outcome", "OK")
         if outcome in ("INSUFFICIENT_DATA", "STALE_DATA"):
             final_status = outcome

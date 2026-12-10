@@ -32,6 +32,19 @@ def _sanitize_decimal(val: Decimal | None) -> tuple[Decimal | None, bool]:
     return d, False
 
 
+def _sanitize_size(val) -> Decimal | None:
+    """Finite size > 0 as Decimal (whole numbers without a trailing .0), else None. Never raises."""
+    if val is None or isinstance(val, bool):
+        return None
+    d, _ = _sanitize_decimal(val)
+    if d is None or d <= 0:
+        return None
+    try:
+        return Decimal(int(d)) if d == d.to_integral_value() else d
+    except (InvalidOperation, ArithmeticError, ValueError, OverflowError):
+        return None
+
+
 @dataclass(frozen=True)
 class Quote:
     symbol: str
@@ -43,6 +56,10 @@ class Quote:
     is_delayed: bool
     available: bool
     unavailable_reason: str = ""
+    # Top-of-book sizes in shares (IBKR tick types 0/3). Optional, informational only: a missing or bad size never
+    # changes `available` / `unavailable_reason`, which gate orders.
+    bid_size: Decimal | None = None
+    ask_size: Decimal | None = None
 
     def __post_init__(self) -> None:
         bid, bid_bad = _sanitize_decimal(self.bid)
@@ -53,6 +70,8 @@ class Quote:
         object.__setattr__(self, "bid", bid)
         object.__setattr__(self, "ask", ask)
         object.__setattr__(self, "last", last)
+        object.__setattr__(self, "bid_size", _sanitize_size(self.bid_size))
+        object.__setattr__(self, "ask_size", _sanitize_size(self.ask_size))
 
         avail = bool(self.available)
         reason = str(self.unavailable_reason or "")
@@ -119,6 +138,8 @@ class Quote:
             "is_delayed": self.is_delayed,
             "available": self.available,
             "unavailable_reason": self.unavailable_reason,
+            "bid_size": str(self.bid_size) if self.bid_size is not None else None,
+            "ask_size": str(self.ask_size) if self.ask_size is not None else None,
         }
 
 

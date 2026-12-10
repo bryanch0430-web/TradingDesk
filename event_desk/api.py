@@ -578,6 +578,7 @@ def make_server(
         fallback_quote_fetcher=fb_q,
         fallback_intraday_fetcher=fb_1m,
     )
+    market_data.nav_fetcher = executor.fetch_etf_nav  # read-only NAV ticks for the get_etf_nav research tool
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):  # noqa: A002
