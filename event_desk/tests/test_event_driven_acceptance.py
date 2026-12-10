@@ -3145,7 +3145,7 @@ def test_parallel_research_workers_run_concurrently_and_serialize_risk_budget(tm
                                             "holding_days": 1,
                                             "stop_pct": 5,
                                             "conviction": 0.8,
-                                            "evidence": [f"ev_{sym}"],
+                                            "evidence": [{"SOXL": "par_1_SOXL", "TECL": "par_2_TECL", "UPRO": "par_3_UPRO"}[sym]],
                                             "rationale": f"Parallel test buy {sym}",
                                         }
                                     ],

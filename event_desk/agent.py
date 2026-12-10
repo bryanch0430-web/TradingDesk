@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v2.8"
+PROMPT_VERSION = "desk-agent-v2.9"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -159,6 +159,9 @@ Rules:
 - STRICT ANTI-HALLUCINATION: NEVER invent or estimate numbers for any tool you did not call (e.g. COT percentile,
   kline analogs, options P/C, live quote, or news). Cite ONLY exact values from Preloaded PIT context or actual
   tool results from this run.
+- BUY evidence must include at least one exact id from this run's data (a news_id, an alert/setup code such as
+  INSIDE_BAR, or the name of a tool you called this run). A BUY without one is converted to HOLD before risk checks.
+  Put each id in its own short evidence item, e.g. "a1b2c3d4e5f6" or "INSIDE_BAR"; failed tool calls do not count.
 - MANDATORY VERIFICATION BEFORE BUY/SELL: Returning HOLD with 0 tool calls directly from Preloaded PIT context is
   encouraged. Before proposing BUY or SELL, you MUST call at least 1 verification tool (e.g. get_quote during RTH,
   or get_kline_analogs / get_sector_rs_and_cot / get_options_sentiment); 0-tool BUY/SELL proposals are rejected by
@@ -382,6 +385,15 @@ def record(folder: Path, outcome: dict, models: list[str]) -> dict:
         rec.update(status="FAILED", errors=[outcome["error"] or "no final object"])
     else:
         clean, errors = llm.validate(outcome["final"], set(ctx["symbols"]), set(ctx["held"]), ctx["max_position_pct"])
+        tool_rows = [t for t in tr if t.get("role") == "tool" and not _is_error_result(t.get("text"))]
+        clean, ground_errors = llm.ground_buy_evidence(
+            clean,
+            data_texts=[json.dumps(ctx, ensure_ascii=False, default=str), *(str(t.get("text") or "") for t in tool_rows)],
+            called_tools={str(t.get("name") or "") for t in tool_rows},
+            universe=set(ctx["symbols"]),
+            raw_final=outcome["final"],
+        )
+        errors.extend(ground_errors)
         rec.update(clean)
         rec["errors"] = errors
     with open(settings.DECISIONS / "decisions.jsonl", "a", encoding="utf-8", newline="\n") as f:
@@ -677,6 +689,23 @@ def _run_event_tool(
             raise ValueError("watch_id is required")
         return {"watch_id": wid, "cancelled": store.cancel_kline_watch(wid, now_utc=as_of_utc)}
     raise ValueError(f"unknown tool {name!r}; tools are {', '.join(EVENT_TOOLS)}")
+
+
+def _grounding_sources(trigger_snapshot, preloaded_txt: str, transcript: list) -> tuple[list[str], set[str]]:
+    """Data the model was given this run (trigger, preload, tool results) and the tools it called; its own replies are excluded."""
+    texts = [json.dumps(trigger_snapshot, ensure_ascii=False, default=str), preloaded_txt or ""]
+    called: set[str] = set()
+    for t in transcript:
+        if isinstance(t, str) and t.startswith("[tool "):
+            if _is_error_result(t.partition("] ")[2]):
+                continue  # failed / unknown tool: its name and echoed args are not data
+            texts.append(t)
+            called.add(t[len("[tool ") :].split(" ", 1)[0])
+    return texts, called
+
+
+def _is_error_result(text: str) -> bool:
+    return str(text or "").lstrip().startswith('{"error"')
 
 
 def _ms_between(a_iso: str | None, b_iso: str | None) -> int | None:
@@ -1085,6 +1114,11 @@ def run_research(
 
         clean, val_errors = llm.validate(final_obj, universe_symbols, held_symbols, max_pct)
         errors.extend(val_errors)
+        g_texts, g_tools = _grounding_sources(trigger_snapshot, preloaded_txt, transcript)
+        clean, ground_errors = llm.ground_buy_evidence(
+            clean, data_texts=g_texts, called_tools=g_tools, universe=set(universe_symbols), raw_final=final_obj
+        )
+        errors.extend(ground_errors)
         outcome = clean.get("outcome", "OK")
         if outcome in ("INSUFFICIENT_DATA", "STALE_DATA"):
             final_status = outcome

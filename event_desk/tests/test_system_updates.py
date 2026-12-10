@@ -116,7 +116,7 @@ def test_worker_holdings_cache_reduces_ibkr_calls_and_refreshes_on_buy(tmp_path)
                                     "holding_days": 1,
                                     "stop_pct": 5,
                                     "conviction": 0.7,
-                                    "evidence": ["catalyst"],
+                                    "evidence": ["ev_buy_1"],
                                     "rationale": "test",
                                 }
                             ],

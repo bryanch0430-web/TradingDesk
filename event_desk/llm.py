@@ -154,15 +154,87 @@ def validate(obj: dict, universe: set[str], held: set[str], max_pct: int) -> tup
     return clean, errors
 
 
+# A JSON string value (the (?!\s*:) skips object keys such as "news_id"), no spaces, 3-64 chars.
+_ID_VALUE = re.compile(r'(?:[:\[,]\s*)"([^"\s]{3,64})"(?!\s*:)')
+_NUMERIC_OR_TIME = re.compile(r"^[\d.,:+\-TZ%$]+$")
+_TIMEFRAME = re.compile(r"^\d+[a-zA-Z]{1,3}$")
+_EVIDENCE_SPLIT = re.compile(r"[\s,;()=|:/#`]+")
+_ENUM_WORDS = frozenset(
+    {
+        "BULL", "BEAR", "NEUTRAL", "CHOPPY", "NORMAL", "ELEVATED", "CALM", "HIGH", "LOW", "MEDIUM",
+        "BUY", "SELL", "HOLD", "LONG", "SHORT", "TRUE", "FALSE", "NONE", "NULL", "PRE", "POST", "RTH",
+        "NEWS", "KLINE_ALERT", "MTF_SETUP", "KLINE_WATCH", "REVALIDATE_RTH", "POSITION_EXIT", "PAPER_SUBMIT",
+        "BULLISH", "BEARISH", "MIXED", "UNKNOWN", "UNAVAILABLE", "INSUFFICIENT_DATA", "STALE_DATA", "CONNECTED",
+        "DISCONNECTED", "SUBMITTED", "FILLED", "CANCELLED", "PENDING", "FAILED", "TIMEOUT", "DELAYED", "REALTIME",
+    }
+)
+
+
+def known_ids(data_texts: list[str], universe: set[str]) -> set[str]:
+    """Id-shaped JSON string values in the run's data (news ids, event ids, alert/setup codes such as INSIDE_BAR, NR7,
+    HAMMER): no spaces, 3-64 chars, and an underscore, or letters and digits (6+ chars, or upper case), or an upper-case
+    word of 6+ letters. Object keys, universe symbols, plain tickers (<= 5 letters), numbers, times, timeframes and
+    status words are excluded. A heuristic hallucination filter, not a security boundary: risk checks still apply."""
+    out: set[str] = set()
+    for txt in data_texts:
+        for v in _ID_VALUE.findall(txt or ""):
+            if v.upper() in universe or v.upper() in _ENUM_WORDS or _NUMERIC_OR_TIME.match(v) or _TIMEFRAME.match(v):
+                continue
+            alnum = any(c.isdigit() for c in v) and any(c.isalpha() for c in v)
+            if "_" in v or (alnum and (len(v) >= 6 or v.isupper())) or (v.isalpha() and v.isupper() and len(v) >= 6):
+                out.add(v)
+    return out
+
+
+def ground_buy_evidence(
+    clean: dict, *, data_texts: list[str], called_tools: set[str], universe: set[str], raw_final: dict | None = None
+) -> tuple[dict, list[str]]:
+    """Grounding gate: a BUY must cite >= 1 id found in this run's data (news_id, alert/setup code, ...) or a tool it
+    called successfully.
+
+    Otherwise the BUY becomes a HOLD (size 0) before risk checks. SELL / HOLD are never blocked: holding back an exit
+    would keep risk on. `data_texts` must hold only data given to the model, never the model's own replies.
+    `raw_final` is the model's unvalidated final object: `validate` cuts evidence to 60 chars for display, so the gate
+    reads the full evidence from there (first decision per symbol, as `validate` keeps).
+    """
+    ids = known_ids(data_texts, {str(u).upper() for u in universe})
+    tools = {str(t) for t in called_tools}
+    raw_ev: dict[str, list] = {}
+    raw_decs = raw_final.get("decisions") if isinstance(raw_final, dict) else None
+    for rd in raw_decs if isinstance(raw_decs, list) else []:
+        if isinstance(rd, dict) and isinstance(rd.get("evidence"), list):
+            raw_ev.setdefault(str(rd.get("symbol") or "").upper(), rd["evidence"])
+    errors: list[str] = []
+    out = {**clean, "decisions": []}
+    for d in clean.get("decisions") or []:
+        if d.get("action") != "BUY":
+            out["decisions"].append(d)
+            continue
+        tokens: set[str] = set()
+        for ev in (raw_ev.get(str(d.get("symbol") or "").upper()) or d.get("evidence") or [])[:12]:
+            s = str(ev).strip()[:500]
+            tokens.add(s)
+            tokens.update(t.strip(".:'\"[]{}") for t in _EVIDENCE_SPLIT.split(s) if t)
+        if tokens & ids or tokens & tools:
+            out["decisions"].append(d)
+            continue
+        reason = "ungrounded BUY blocked: evidence cites no news_id / alert code / called tool from this run's data"
+        out["decisions"].append({**d, "action": "HOLD", "size_pct": 0.0, "blocked_reason": reason})
+        errors.append(f"{d.get('symbol')}: BUY evidence {list(d.get('evidence') or [])[:3]} not found in this run's data; converted to HOLD")
+    return out, errors
+
+
 def call_claude_cli(system: str, user: str, model: str, timeout: int) -> dict:
-    """One headless call with every tool disabled, run from an empty temp folder."""
+    """One headless call with every tool disabled and no MCP servers loaded, run from an empty temp folder."""
     exe = shutil.which("claude")
     if not exe:
         raise RuntimeError("the `claude` command is not on PATH")
     cmd = [exe, "-p", "--output-format", "json", "--no-session-persistence", "--system-prompt", system]
     if model:
         cmd += ["--model", model]
-    cmd += ["--tools", ""]
+    # --tools "" only covers built-in tools; --strict-mcp-config with no --mcp-config also keeps every user/project MCP
+    # server out, so text inside news (untrusted) cannot reach Poe, market-data or any other connector.
+    cmd += ["--tools", "", "--strict-mcp-config"]
     env = {
         k: v
         for k, v in os.environ.items()
