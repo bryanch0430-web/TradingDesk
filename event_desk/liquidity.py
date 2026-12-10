@@ -337,6 +337,8 @@ def etf_nav_report(nav: dict, quote: dict | None = None, now_utc: dt.datetime | 
     else:
         prem = nav_premium(mid, nav_val)
     out.update({"premium_bps": prem["premium_bps"], "sign": prem["sign"], "note": prem["note"]})
+    if prem["premium_bps"] is None:
+        out["available"] = False  # no intraday NAV / no live book: nothing usable (and not evidence for a BUY)
     if now_utc is not None and session_view(now_utc)["session"] != "RTH":
         out["note"] = f"{out['note']}；非正常交易時段，盤中 NAV 可能停更"
     return out

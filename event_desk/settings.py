@@ -44,6 +44,16 @@ class Etf:
     theme: str
 
 
+def side_sign(side: str) -> int:
+    """+1 for a long/bull fund, -1 for a short/inverse/bear fund (desk.toml uses LONG / SHORT)."""
+    s = str(side or "").strip().lower()
+    if s in ("long", "bull"):
+        return 1
+    if s in ("short", "bear", "inverse"):
+        return -1
+    raise ValueError(f"unknown ETF side {side!r}")
+
+
 def load(path: Path = CONFIG) -> dict:
     with open(path, "rb") as f:
         cfg = tomllib.load(f)

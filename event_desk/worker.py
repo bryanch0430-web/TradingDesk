@@ -544,7 +544,7 @@ class DeskWorker:
         mtf_every = int(self.cfg.get("mtf", {}).get("scan_interval_seconds", 300))
         reconcile_every = int(wcfg.get("reconcile_interval_seconds", 15))
         exits_every = int(wcfg.get("exits_poll_seconds", 20))
-        stale_secs = max(300, int(wcfg.get("research_timeout_seconds", 120)) * 2)
+        stale_secs = agent.stale_cutoff_seconds(self.cfg)
         last_rss: float | None = None
         last_sec: float | None = None
         last_finnhub: float | None = None

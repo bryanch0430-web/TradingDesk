@@ -16,7 +16,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from event_desk import release_guard, settings
+from event_desk import calendar, release_guard, settings
 
 CLOSE_HOUR = 16
 MAX_FETCH_DEFAULT = 4  # Massive free plan: 5 requests/minute; never burst past this per call
@@ -40,12 +40,16 @@ def _round(x: float | None, n: int = 2):
 
 
 def minutes_to_close(now_utc: dt.datetime) -> int | None:
-    """Minutes until 16:00 America/New_York on a weekday; None when the cash session is over/not open that day."""
-    ny = now_utc.astimezone(settings.NY)
-    if ny.weekday() >= 5:
+    """Minutes until today's XNYS regular close (holidays and early closes included); None when the session is over or
+    there is no session that day."""
+    ny_date = now_utc.astimezone(settings.NY).date()
+    try:
+        if not calendar.is_trading_day(ny_date):
+            return None
+        _, close_utc = calendar.session_bounds_utc(ny_date)
+    except Exception:  # noqa: BLE001 - calendar unavailable: no estimate of time left
         return None
-    close = ny.replace(hour=CLOSE_HOUR, minute=0, second=0, microsecond=0)
-    mins = (close - ny).total_seconds() / 60
+    mins = (close_utc - now_utc.astimezone(dt.timezone.utc)).total_seconds() / 60
     return int(mins) if mins >= 0 else None
 
 
@@ -195,7 +199,7 @@ def funds_for(
     funds = []
     for e in sel:
         px, pc = _price(quotes.get(e.symbol)), prior_close(daily_bars.get(e.symbol), today)
-        signed = -abs(e.leverage) if e.side == "bear" else abs(e.leverage)
+        signed = abs(e.leverage) * settings.side_sign(e.side)  # desk.toml sides are LONG / SHORT
         r = (px / pc - 1) / signed if px and pc else None
         info = (aum_info or {}).get(e.symbol) or {}
         funds.append(

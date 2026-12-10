@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Sequence
 
 from event_desk.data import Bar
+from event_desk.settings import side_sign
 
 STRESS_MOVES = (-5.0, -3.0, 3.0, 5.0)
 CLUSTER_CORR = 0.8
@@ -96,7 +97,7 @@ def _f(x) -> float | None:
 
 
 def _sgn(side: str) -> int:
-    return -1 if str(side).lower() == "bear" else 1
+    return side_sign(side)  # desk.toml sides are LONG / SHORT
 
 
 def summarize(result: dict) -> str:

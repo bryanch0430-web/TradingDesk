@@ -30,6 +30,8 @@ PAPER_PORT = 4002
 ALLOWED_PORTS = (PAPER_PORT,)
 CLIENT_ID_READ = 731
 CLIENT_ID_TRADE = 732
+CLIENT_ID_NAV = 733  # read-only ETF NAV stream: own id and own lock, so it never blocks or collides with 731 / 732
+NAV_CONNECT_TIMEOUT_SECONDS = 5
 MAX_ORDERS_PER_RUN = 8
 KILL_SWITCH = settings.DATA / "STOP_ORDERS"
 LEDGER = settings.DATA / "orders.jsonl"
@@ -117,11 +119,13 @@ def _default_factory():
     return IB()
 
 
-def connect(port: int, client_id: int, readonly: bool, ib_factory=None, expected_account: str | None = None):
+def connect(
+    port: int, client_id: int, readonly: bool, ib_factory=None, expected_account: str | None = None, timeout: float = 15
+):
     check_port(port)
     ib = (ib_factory or _default_factory)()
     try:
-        ib.connect(HOST, port, clientId=client_id, readonly=readonly, timeout=15)
+        ib.connect(HOST, port, clientId=client_id, readonly=readonly, timeout=timeout)
     except Exception as exc:
         raise BrokerError(f"cannot reach IB Gateway paper on {HOST}:{port} ({type(exc).__name__}). Start it and log in.") from None
     try:
@@ -473,6 +477,7 @@ class PaperExecutor:
         self.kill_switch_path = kill_switch_path or KILL_SWITCH
         self.wait_seconds = wait_seconds
         self._lock = threading.RLock()
+        self._nav_lock = threading.Lock()  # fetch_etf_nav only (client 733); never held together with _lock
 
     def _now_iso(self) -> str:
         return self.clock().astimezone(dt.timezone.utc).isoformat(timespec="seconds")
@@ -629,7 +634,7 @@ class PaperExecutor:
             ib.disconnect()
 
     def fetch_etf_nav(self, symbol: str, wait_seconds: float = NAV_WAIT_SECONDS) -> dict:
-        with self._lock:
+        with self._nav_lock:  # not self._lock: a NAV stream must never delay submit_order / reconcile / quotes
             return self._fetch_etf_nav_unlocked(symbol, wait_seconds=wait_seconds)
 
     def _fetch_etf_nav_unlocked(self, symbol: str, wait_seconds: float = NAV_WAIT_SECONDS) -> dict:
@@ -657,7 +662,7 @@ class PaperExecutor:
             wait = NAV_WAIT_SECONDS
         wait = min(max(wait if math.isfinite(wait) else NAV_WAIT_SECONDS, 0.0), NAV_WAIT_MAX_SECONDS)
         try:
-            ib, _ = connect(self.port, CLIENT_ID_READ, True, self.ib_factory)
+            ib, _ = connect(self.port, CLIENT_ID_NAV, True, self.ib_factory, timeout=NAV_CONNECT_TIMEOUT_SECONDS)
         except BrokerError as exc:
             return {**out, "reason": str(exc)}
         errors = _attach_error_collector(ib)
@@ -707,7 +712,10 @@ class PaperExecutor:
                     ib.cancelMktData(contract)
                 except Exception:
                     pass
-            ib.disconnect()
+            try:
+                ib.disconnect()
+            except Exception:
+                pass
 
     def fetch_timeframe_bars(self, symbol: str, timeframe: str = "1m") -> IntradayBarsResult:
         with self._lock:

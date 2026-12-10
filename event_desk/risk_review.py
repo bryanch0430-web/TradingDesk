@@ -442,10 +442,16 @@ def run_risk_review(caller, clean: dict, *, context: dict, cfg: dict) -> tuple[d
     reviews: dict[str, dict] = {}
     global_why = ""
 
+    user = ""
+    if caller is not None:
+        try:
+            user = build_review_prompt(clean, context=context, cfg=cfg, max_chars=rr["max_prompt_chars"])
+        except Exception as exc:  # noqa: BLE001 - an odd context must fail closed, never crash the research
+            caller = None
+            global_why = f"review prompt could not be built: {type(exc).__name__}"
     if caller is None:
-        global_why = "no reviewer model available"
+        global_why = global_why or "no reviewer model available"
     else:
-        user = build_review_prompt(clean, context=context, cfg=cfg, max_chars=rr["max_prompt_chars"])
         meta["prompt_chars"] = len(user)
         meta["called"] = True
         t0 = time.monotonic()

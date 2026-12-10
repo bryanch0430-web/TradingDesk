@@ -136,7 +136,7 @@ def test_fetch_etf_nav_reads_named_ticks_streams_and_cancels():
     fake = _FakeIB(ticker, nav_after_sleep={"etfNavLast": 25.1234, "etfNavClose": 24.9, "etfNavPriorClose": -1.0})
     res = _executor(fake).fetch_etf_nav("SOXL", wait_seconds=2.0)
     assert fake.req_args == ("SOXL", "576,577,578", False, False)  # streaming, not snapshot
-    assert fake.connected_with[2:] == (ibkr.CLIENT_ID_READ, True)  # read-only client
+    assert fake.connected_with[2:] == (ibkr.CLIENT_ID_NAV, True)  # read-only NAV client (own id)
     assert res["available"] is True and res["nav_last"] == "25.1234" and res["nav_close"] == "24.9"
     assert res["nav_prior_close"] is None  # ib_async empty price -1 is not a NAV
     assert res["bid"] == "25.1" and res["ask"] == "25.12" and res["reason"] == ""

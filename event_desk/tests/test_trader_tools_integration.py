@@ -6,6 +6,7 @@ Offline: synthetic bars, fake quotes, monkeypatched options/calendar fetchers; n
 from __future__ import annotations
 
 import datetime as dt
+import json
 from decimal import Decimal
 
 import pytest
@@ -118,6 +119,11 @@ def test_get_rebalance_flow_uses_override_aum_and_never_fetches_by_default(tmp_p
     assert res["available"] is True and res["estimate"] is True
     assert theme["direction"] == "BUY"  # bull and inverse funds both buy the underlying on an up day
     assert theme["funds_missing"] == []
+    rows = {f["symbol"]: f for f in theme["funds"]}  # real desk.toml: SPXU is side = "SHORT"
+    assert rows["SPXU"]["leverage"] == -3 and rows["SPXU"]["multiplier"] == 12
+    assert rows["UPRO"]["flow_usd_m"] == pytest.approx(60.0, abs=0.5)  # 1e9 x (9 - 3) x 1%
+    assert rows["SPXU"]["flow_usd_m"] == pytest.approx(60.0, abs=0.5)  # 5e8 x (9 + 3) x 1%, same direction
+    assert theme["total_flow_usd_m"] == pytest.approx(120.0, abs=1.0)
     assert agent._summarize_tool_result("get_rebalance_flow", res)
 
 
@@ -283,13 +289,13 @@ def test_risk_review_step_fails_closed_when_the_review_itself_crashes(monkeypatc
     cfg["llm"]["risk_review"] = {"enabled": True, "fail_closed": True}
     out, errs, _ = agent._risk_review_step(
         clean, caller=lambda s, u: {"text": "{}", "models": []}, review_caller_factory=None, cfg=cfg, context={},
-        elapsed_s=10.0, research_timeout_s=120,
+        elapsed_s=10.0, stale_cutoff_s=300,
     )  # fmt: skip
     assert out["decisions"][0]["action"] == "HOLD"
     assert any("crashed" in e for e in errs)
     late, late_errs, _ = agent._risk_review_step(
         clean, caller=lambda s, u: {"text": "{}", "models": []}, review_caller_factory=None, cfg=cfg, context={},
-        elapsed_s=235.0, research_timeout_s=120,
+        elapsed_s=235.0, stale_cutoff_s=300,
     )  # fmt: skip
     assert late["decisions"][0]["action"] == "HOLD" and any("stale-run cutoff" in e for e in late_errs)
 
@@ -339,3 +345,161 @@ def test_worker_builds_the_real_review_caller_with_a_bounded_timeout(tmp_path, m
     assert len(built) == 1 and 10 <= built[0]["timeout"] <= 45
     assert detail["decisions"][0]["action"] == "BUY" and float(detail["decisions"][0]["size_pct"]) == 4
     assert len(submitted2) == 1
+
+
+# --------------------------------------------------------------- fixes from the independent review of 2e6dedd
+
+
+def _pos(sym: str, mv: str) -> dict:
+    return {"symbol": sym, "quantity": "100", "market_value": mv}
+
+
+def test_portfolio_risk_uses_desk_toml_short_side_for_inverse_funds():
+    from event_desk import portfolio_risk
+
+    cfg = settings.load()
+    bars = {s: _bars() for s in ("SOXS", "UPRO", "SPXU")}
+    short = portfolio_risk.portfolio_risk(
+        {"values": {"NetLiquidation": "100000"}, "positions": [_pos("SOXS", "10000")]}, cfg["etfs"], bars, [], cfg
+    )
+    p = short["positions"][0]
+    assert p["eff_pct"] < 0  # 10% of a 3x inverse fund is -30% effective, not +30%
+    assert short["stress"]["-3"] > 0 and short["stress"]["+3"] < 0
+    hedge = portfolio_risk.portfolio_risk(
+        {"values": {"NetLiquidation": "100000"}, "positions": [_pos("UPRO", "10000"), _pos("SPXU", "10000")]},
+        cfg["etfs"],
+        bars,
+        [],
+        cfg,
+    )
+    sp = next(t for t in hedge["by_theme"] if t["theme"] == "S&P 500")
+    assert sp["net_eff_pct"] == pytest.approx(0, abs=0.5)
+    assert hedge["stress"]["-3"] == pytest.approx(0, abs=0.1)
+
+
+def test_settings_side_sign():
+    assert settings.side_sign("LONG") == 1 and settings.side_sign("SHORT") == -1
+    assert settings.side_sign("bear") == -1 and settings.side_sign("bull") == 1
+    with pytest.raises(ValueError):
+        settings.side_sign("sideways")
+    assert {e.side for e in settings.load()["etfs"]} <= {"LONG", "SHORT"}
+
+
+def test_rebalance_flow_inverse_fund_bigger_than_bull_still_buys(tmp_path):
+    cfg = settings.load()
+    cfg["rebalance_flow"] = {"enabled": True, "fetch_aum": False, "aum_usd_override": {"UPRO": 2e8, "SPXU": 2e9}}
+    prior = float(_bars()[-1].c)
+    prices = {"UPRO": f"{prior * 1.03:.2f}", "SPXU": f"{prior * 0.97:.2f}"}
+    with store_mod.DeskStore(tmp_path / "t.db") as store:
+        res = _tool("get_rebalance_flow", {"theme_or_symbol": "SPXU"}, _md(store, prices), store, cfg=cfg)
+        theme = next(iter(res["themes"].values()))
+        assert theme["direction"] == "BUY" and theme["total_flow_usd_m"] > 0
+        replay = _tool("get_rebalance_flow", {"theme_or_symbol": "SPXU"}, _md(store, prices), store, cfg=cfg, is_replay=True)
+    assert replay["available"] is False
+
+
+def test_massive_aum_fetcher_passes_the_key(monkeypatch):
+    seen: dict = {}
+
+    class FakeMassive:
+        def __init__(self, key, spacing=13, **_k):
+            seen.update(key=key, spacing=spacing)
+
+    monkeypatch.setattr(settings, "massive_key", lambda: "dummy-key")
+    monkeypatch.setattr(data, "Massive", FakeMassive)
+    fetcher = agent._massive_aum_fetcher(settings.load())
+    assert callable(fetcher) and seen["key"] == "dummy-key"
+
+
+def test_rebalance_minutes_to_close_uses_the_exchange_calendar():
+    from event_desk import rebalance_flow
+
+    assert rebalance_flow.minutes_to_close(dt.datetime(2026, 11, 27, 17, 0, tzinfo=UTC)) == 60  # 13:00 early close
+    assert rebalance_flow.minutes_to_close(dt.datetime(2026, 11, 26, 17, 0, tzinfo=UTC)) is None  # Thanksgiving
+    assert rebalance_flow.minutes_to_close(NOW) == 120
+
+
+def test_portfolio_risk_uses_closed_sessions_only_drops_excluded_holdings_and_ignores_baseline_in_replay(monkeypatch):
+    from event_desk import portfolio_risk
+
+    asked: list = []
+
+    class MD:
+        def get_daily_bars(self, sym, as_of_date=None, limit=None):
+            asked.append(as_of_date)
+            return _bars()
+
+    def no_baseline(*_a, **_k):
+        raise AssertionError("replay must not read the live paper_baseline.json")
+
+    monkeypatch.setattr(portfolio_risk, "load_baseline_nav", no_baseline)
+    excluded = "T" + "Q" * 3
+    holdings = {"values": {"NetLiquidation": "100000"}, "positions": [_pos(excluded, "5000"), _pos("SOXL", "5000")]}
+    at_10am_ny = dt.datetime(2026, 12, 9, 15, 0, tzinfo=UTC)
+    res = agent._portfolio_risk_for(holdings, ["UPRO"], MD(), settings.load(), at_10am_ny, is_replay=True)
+    assert set(asked) == {dt.date(2026, 12, 8)}  # the 12-09 close is not known at 10:00 New York
+    assert excluded not in json.dumps(res)
+    assert [p["symbol"] for p in res["positions"]] == ["SOXL"]
+
+
+def test_review_prompt_crash_fails_closed_inside_run_risk_review(monkeypatch):
+    from event_desk import risk_review
+
+    def boom(*_a, **_k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(risk_review, "build_review_prompt", boom)
+    clean = {"outcome": "OK", "decisions": [{"symbol": "SOXL", "action": "BUY", "size_pct": 5, "evidence": ["ev_1"]}]}
+    cfg = settings.load()
+    cfg["llm"]["risk_review"] = {"enabled": True, "fail_closed": True}
+    out, errs, _ = risk_review.run_risk_review(lambda s, u: {"text": "{}", "models": []}, clean, context={}, cfg=cfg)
+    assert out["decisions"][0]["action"] == "HOLD" and errs
+
+
+def test_short_review_timeout_still_calls_the_reviewer_when_time_is_left():
+    import json as _json
+
+    budgets: list[int] = []
+    reply = _json.dumps({"reviews": [{"symbol": "SOXL", "verdict": "APPROVE", "reason": "ok"}]})
+
+    def factory(timeout_s):
+        budgets.append(timeout_s)
+        return lambda s, u: {"text": reply, "models": ["r"]}
+
+    clean = {"outcome": "OK", "decisions": [{"symbol": "SOXL", "action": "BUY", "size_pct": 5, "evidence": ["ev_1"]}]}
+    cfg = settings.load()
+    cfg["llm"]["risk_review"] = {"enabled": True, "fail_closed": True, "timeout_seconds": 8}
+    out, errs, _ = agent._risk_review_step(
+        clean, caller=None, review_caller_factory=factory, cfg=cfg, context={}, elapsed_s=10.0,
+        stale_cutoff_s=agent.stale_cutoff_seconds(cfg),
+    )  # fmt: skip
+    assert budgets == [8] and out["decisions"][0]["action"] == "BUY", errs
+    assert agent.stale_cutoff_seconds({"worker": {"research_timeout_seconds": 200}}) == 400
+
+
+def test_nav_close_only_is_unavailable_and_does_not_ground_a_buy(tmp_path):
+    from event_desk import llm
+
+    def close_only(sym):
+        return {"symbol": sym, "available": True, "nav_last": None, "nav_bid": None, "nav_ask": None, "nav_close": "49.00",
+                "bid": "50.49", "ask": "50.51", "is_delayed": False, "source": "ibkr_paper"}  # fmt: skip
+
+    with store_mod.DeskStore(tmp_path / "t.db") as store:
+        md = _md(store)
+        md.nav_fetcher = close_only
+        res = _tool("get_etf_nav", {"symbol": "UGL"}, md, store)
+    assert res["available"] is False and res["premium_bps"] is None
+    line = "[tool get_etf_nav result, step 1] " + json.dumps(res, ensure_ascii=False)
+    texts, called = agent._grounding_sources({"event_id": "x"}, "", [line])
+    assert called == set()
+    buy = {"outcome": "OK", "decisions": [{"symbol": "UGL", "action": "BUY", "size_pct": 5, "evidence": ["get_etf_nav"]}]}
+    assert llm.ground_buy_evidence(buy, data_texts=texts, called_tools=called, universe={"UGL"})[0]["decisions"][0]["action"] == "HOLD"
+    assert agent._is_error_result('{"available":false}')  # compact JSON too
+
+
+def test_nav_fetch_uses_its_own_client_and_lock():
+    from event_desk import ibkr
+
+    assert ibkr.CLIENT_ID_NAV not in (ibkr.CLIENT_ID_READ, ibkr.CLIENT_ID_TRADE)
+    ex = ibkr.PaperExecutor(port=ibkr.PAPER_PORT, expected_account="DU1234567", ib_factory=lambda: None)
+    assert ex._nav_lock is not ex._lock

@@ -18,6 +18,7 @@ from pathlib import Path
 from event_desk import (
     analogs,
     analytics,
+    calendar,
     data,
     implied_move,
     kline,
@@ -719,7 +720,7 @@ def _run_event_tool(
         return {"sector_rs": rs, "cftc_cot": cot}
     if name == "get_portfolio_risk":
         cands = [str(s).upper() for s in (args.get("candidates") or []) if str(s).upper() in universe][:8]
-        return _portfolio_risk_for(holdings_for_model, cands, market_data, cfg, as_of_ny_date)
+        return _portfolio_risk_for(holdings_for_model, cands, market_data, cfg, as_of_utc, is_replay=is_replay)
     if name == "get_implied_move":
         sym = str(args.get("symbol") or "").upper()
         if sym not in universe:
@@ -741,6 +742,8 @@ def _run_event_tool(
         rcfg = cfg.get("rebalance_flow") or {}
         if not rcfg.get("enabled", True):
             return {"available": False, "reason": "rebalance_flow disabled in desk.toml"}
+        if is_replay:
+            return {"available": False, "reason": "rebalance flow needs live quotes and today's AUM; not in replay"}
         target = str(args.get("theme_or_symbol") or args.get("theme") or args.get("symbol") or "").strip()
         theme = next((e.theme for e in etfs if e.symbol == target.upper()), target)
         syms = [e.symbol for e in etfs if e.theme.lower() == theme.lower()]
@@ -752,7 +755,7 @@ def _run_event_tool(
         fetcher = None
         if rcfg.get("fetch_aum", False) and not is_replay and market_data.daily_bars_override is None:
             try:
-                fetcher = rebalance_flow.make_massive_fetcher(data.Massive())
+                fetcher = _massive_aum_fetcher(cfg)
             except Exception as exc:  # noqa: BLE001 - no key / client error: override-only
                 logger.info("rebalance_flow: Massive AUM fetch disabled: %s", exc)
         aum = rebalance_flow.resolve_aum(
@@ -812,8 +815,13 @@ def _run_event_tool(
     raise ValueError(f"unknown tool {name!r}; tools are {', '.join(EVENT_TOOLS)}")
 
 
+def stale_cutoff_seconds(cfg: dict) -> int:
+    """Age after which worker.run_forever marks a RUNNING research INTERRUPTED (one rule for the worker and the review)."""
+    return max(300, int((cfg.get("worker") or {}).get("research_timeout_seconds", 120)) * 2)
+
+
 def _risk_review_step(
-    clean: dict, *, caller, review_caller_factory, cfg: dict, context: dict, elapsed_s: float, research_timeout_s: int
+    clean: dict, *, caller, review_caller_factory, cfg: dict, context: dict, elapsed_s: float, stale_cutoff_s: int
 ) -> tuple[dict, list[str], dict]:
     """Pre-trade risk review of BUYs (risk_review.py), bounded so the run ends before the worker's stale-run cutoff."""
     if not any(d.get("action") == "BUY" for d in clean.get("decisions") or []):
@@ -821,13 +829,13 @@ def _risk_review_step(
     rr = risk_review.review_settings(cfg)
     if not rr["enabled"]:
         return clean, [], {}
-    stale_cutoff_s = max(300, int(research_timeout_s) * 2)  # same rule as worker.run_forever's stale_secs
-    budget = int(min(rr["timeout_seconds"], stale_cutoff_s - 60 - elapsed_s))
+    remaining = int(stale_cutoff_s - 60 - elapsed_s)  # keep 60 s for risk checks and submission
+    budget = min(rr["timeout_seconds"], remaining)
     errs: list[str] = []
     rcaller = caller
-    if budget < 10:
+    if remaining < 10:
         rcaller = None
-        errs.append(f"risk review skipped: {max(budget, 0)}s left before the stale-run cutoff")
+        errs.append(f"risk review skipped: {max(remaining, 0)}s left before the stale-run cutoff")
     elif review_caller_factory is not None:
         try:
             rcaller = review_caller_factory(budget)
@@ -840,6 +848,12 @@ def _risk_review_step(
         errs.append(f"risk review crashed: {type(exc).__name__}: {str(exc)[:200]}")
         out, rr_errs, meta = risk_review.run_risk_review(None, clean, context={}, cfg=cfg)
     return out, errs + rr_errs, meta
+
+
+def _massive_aum_fetcher(cfg: dict):
+    """AUM fetcher for get_rebalance_flow (only when [rebalance_flow].fetch_aum is on); raises without a Massive key."""
+    spacing = int((cfg.get("prices") or {}).get("spacing_seconds", 13))
+    return rebalance_flow.make_massive_fetcher(data.Massive(settings.massive_key(), spacing=spacing))
 
 
 def _grounding_sources(trigger_snapshot, preloaded_txt: str, transcript: list) -> tuple[list[str], set[str]]:
@@ -860,7 +874,7 @@ def _is_error_result(text: str) -> bool:
     s = str(text or "").strip()
     if s.startswith('{"error"'):
         return True
-    if '"available": false' not in s:
+    if not s.startswith("{"):
         return False
     try:
         obj = json.loads(s)
@@ -875,14 +889,35 @@ def _ms_between(a_iso: str | None, b_iso: str | None) -> int | None:
     return int((settings.parse_utc(b_iso) - settings.parse_utc(a_iso)).total_seconds() * 1000)
 
 
+def _last_closed_session(as_of_utc: dt.datetime) -> dt.date:
+    try:
+        return calendar.latest_closed_session(as_of_utc, grace_minutes=0)
+    except Exception:  # noqa: BLE001 - calendar unavailable: yesterday is the safe side
+        return as_of_utc.astimezone(settings.NY).date() - dt.timedelta(days=1)
+
+
 def _portfolio_risk_for(
-    holdings: dict, candidates: list[str], market_data: MarketDataService, cfg: dict, as_of_ny: dt.date, compact: bool = False
+    holdings: dict,
+    candidates: list[str],
+    market_data: MarketDataService,
+    cfg: dict,
+    as_of_utc: dt.datetime,
+    compact: bool = False,
+    is_replay: bool = False,
 ) -> dict:
-    """Book-level risk (portfolio_risk.py) for held + candidate symbols from the local daily cache; never raises."""
+    """Book-level risk (portfolio_risk.py) for held + candidate symbols from the local daily cache; never raises.
+
+    Only sessions closed by as_of are used (no same-day close in an intraday replay); release-guard symbols are dropped
+    from the holdings; replay ignores the live paper_baseline.json."""
     pr_cfg = cfg.get("portfolio_risk") or {}
     if not pr_cfg.get("enabled", True):
         return {"available": False, "reason": "portfolio_risk disabled in desk.toml"}
     lookback = int(pr_cfg.get("lookback_days", 60))
+    holdings = {
+        **holdings,
+        "positions": [p for p in holdings.get("positions") or [] if not release_guard.is_excluded(p.get("symbol"))],
+    }
+    as_of_ny = _last_closed_session(as_of_utc)
     held = [str(p.get("symbol") or "").upper() for p in (holdings.get("positions") or [])]
     syms = release_guard.filter_allowed(dict.fromkeys(s for s in [*held, *candidates] if s))
     bars: dict = {}
@@ -897,7 +932,7 @@ def _portfolio_risk_for(
         bars,
         [c for c in candidates if c in syms],
         cfg,
-        baseline_nav=portfolio_risk.load_baseline_nav(settings.DATA / "paper_baseline.json"),
+        baseline_nav=None if is_replay else portfolio_risk.load_baseline_nav(settings.DATA / "paper_baseline.json"),
         lookback=lookback,
     )
     if compact and isinstance(res, dict):
@@ -1057,7 +1092,9 @@ def _build_preloaded_context(
         },
         "target_mtf": target_mtf,
         "not_preloaded": not_preloaded,
-        "portfolio_risk": _portfolio_risk_for(holdings_for_model, cands, market_data, cfg, as_of_ny, compact=True),
+        "portfolio_risk": _portfolio_risk_for(
+            holdings_for_model, cands, market_data, cfg, as_of_utc, compact=True, is_replay=is_replay
+        ),
     }
 
 
@@ -1087,6 +1124,7 @@ def run_research(
     default_model = str(llm_cfg.get("model") or "")
     execution_mode = "PAPER_SUBMIT" if cfg.get("execution", {}).get("mode") == "paper_submit" and not is_replay else "LOG_ONLY"
 
+    run_t0 = time.monotonic()  # same moment as started_utc, which the worker's stale-run cutoff counts from
     started_utc = clock()
     as_of_utc = settings.parse_utc(event["received_utc"]) if is_replay else started_utc
     research_id = store_mod.new_id("res")
@@ -1324,8 +1362,8 @@ def run_research(
             review_caller_factory=review_caller_factory,
             cfg=cfg,
             context={**preloaded, "event": trigger_snapshot, "as_of_utc": as_of_utc.isoformat(timespec="seconds"), "research_id": research_id},
-            elapsed_s=time.monotonic() - wall_start,
-            research_timeout_s=timeout_s,
+            elapsed_s=time.monotonic() - run_t0,
+            stale_cutoff_s=stale_cutoff_seconds(cfg),
         )
         errors.extend(rr_errors)
         if rr_meta:
