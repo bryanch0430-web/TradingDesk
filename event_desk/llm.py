@@ -22,6 +22,7 @@ import urllib.request
 logger = logging.getLogger(__name__)
 
 ACTIONS = ("BUY", "SELL", "HOLD")
+PLAYBOOKS = ("NEWS_MOMENTUM", "TREND_PULLBACK", "WATCH_CONFIRM", "NONE")  # entry playbook tag (prompt v3.1); a label only
 OUTCOMES = ("OK", "HOLD", "INSUFFICIENT_DATA", "STALE_DATA")
 MAX_TOTAL_BUY_PCT = 100  # an account cannot allocate more than it has
 _SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)", re.I)
@@ -147,6 +148,7 @@ def validate(obj: dict, universe: set[str], held: set[str], max_pct: int) -> tup
             "conviction": conv,
             "evidence": [str(x)[:60] for x in (d.get("evidence") or [])][:12],
             "rationale": str(d.get("rationale") or "")[:300],
+            "playbook": pb if (pb := str(d.get("playbook") or "").strip().upper()) in PLAYBOOKS else "NONE",
         }
         if prop_qty is not None:
             item["proposed_qty"] = prop_qty

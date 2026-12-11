@@ -104,6 +104,7 @@ def test_legacy_run_loop_path_also_blocks_ungrounded_buy(tmp_path, monkeypatch):
 
     def final(ev):
         d = {"symbol": "ERX", "action": "BUY", "size_pct": 10, "holding_days": 2, "conviction": 0.4, "evidence": ev}
+        d["playbook"] = "TREND_PULLBACK"
         return json.dumps({"final": {"market_view": "v", "decisions": [d]}})
 
     bad = agent.run_loop(agent.save_context(_ctx("g1")), _scripted([final(["energy looks strong"])]), out=lambda *_: None)
@@ -122,6 +123,7 @@ def test_legacy_run_loop_path_also_blocks_ungrounded_buy(tmp_path, monkeypatch):
         out=lambda *_: None,
     )
     assert good["decisions"][0]["action"] == "BUY"
+    assert good["decisions"][0]["playbook"] == "TREND_PULLBACK"  # survives the grounding gate and the risk review
 
 
 def test_grounding_sources_exclude_the_models_own_replies():

@@ -279,6 +279,7 @@ def test_scenario1_intraday_amd_news_only_buy_and_hold(tmp_path, monkeypatch):
                                     "conviction": 0.7,
                                     "evidence": ["amd_1"],
                                     "rationale": "Fresh intraday AMD catalyst; tight spread.",
+                                    "playbook": "news_momentum",
                                 }
                             ],
                         }
@@ -324,6 +325,7 @@ def test_scenario1_intraday_amd_news_only_buy_and_hold(tmp_path, monkeypatch):
         res_id = processed[0]["research"]["research_id"]
         detail = store.get_research_detail(res_id)
         assert detail is not None
+        assert detail["decisions"][0]["playbook"] == "NEWS_MOMENTUM"  # tag normalized and stored with the decision
         assert [t["tool_name"] for t in detail["tool_calls"]] == ["get_holdings", "get_quote"]
         assert detail["latency"]["published_utc"] == "2026-12-07T14:59:30+00:00"
         assert detail["latency"]["order_sent_utc"] is not None

@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v3.0"
+PROMPT_VERSION = "desk-agent-v3.1"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -188,7 +188,8 @@ or
   {{"final": {{"outcome": "OK|HOLD|INSUFFICIENT_DATA|STALE_DATA",
              "market_view": "<= 400 chars",
              "decisions": [{{"symbol": "TICKER", "action": "BUY|SELL|HOLD", "size_pct": 0, "holding_days": 1,
-                            "stop_pct": 0, "conviction": 0.0, "evidence": ["..."], "rationale": "<= 300 chars"}}],
+                            "stop_pct": 0, "conviction": 0.0, "evidence": ["..."], "rationale": "<= 300 chars",
+                            "playbook": "NEWS_MOMENTUM|TREND_PULLBACK|WATCH_CONFIRM|NONE"}}],
              "no_trade_reason": null}}}}
 
 Rules:
@@ -202,15 +203,37 @@ Rules:
 - BUY evidence must include at least one exact id from this run's data (a news_id, an alert/setup code such as
   INSIDE_BAR, or the name of a tool you called this run). A BUY without one is converted to HOLD before risk checks.
   Put each id in its own short evidence item, e.g. "a1b2c3d4e5f6" or "INSIDE_BAR"; failed tool calls do not count.
-- MANDATORY VERIFICATION BEFORE BUY/SELL: Returning HOLD with 0 tool calls directly from Preloaded PIT context is
-  encouraged. Before proposing BUY or SELL, you MUST call at least 1 verification tool (e.g. get_quote during RTH,
-  or get_kline_analogs / get_sector_rs_and_cot / get_options_sentiment); 0-tool BUY/SELL proposals are rejected by
-  the risk gate.
+- HOLD is a decision, not a default. If a candidate fits an ENTRY PLAYBOOK below on the preloaded data, verify it
+  with at least 1 tool (e.g. get_quote during RTH, get_liquidity, get_kline_analogs) and then decide; 0-tool BUY/SELL
+  proposals are rejected by the risk gate. HOLD without tools only when no candidate fits a playbook, and name the
+  playbook condition that failed in the rationale or no_trade_reason.
+- ENTRY PLAYBOOKS. BUY when every condition of one playbook holds; put its name in "playbook" on every decision
+  ("NONE" for HOLD/SELL without one). The independent risk engine still checks every BUY.
+  * NEWS_MOMENTUM (NEWS): a specific, fresh catalyst for the fund's underlying (ticker-specific, or a clear sector /
+    macro surprise, published within about 30 min of as_of) whose direction matches the fund; the fund's 1H and 5m
+    bias agree with it (if 1D disagrees, holding_days=1); 5m price at or above VWAP and not OVEREXTENDED_UP;
+    get_liquidity shows no WIDE_SPREAD.
+  * TREND_PULLBACK (MTF_SETUP, KLINE_ALERT): during RTH, the trigger payload's setup_code is a trend setup
+    (MTF_PULLBACK_LONG, MTF_VWAP_CONFLUENCE, ORB_30M_BREAKOUT, MTF_VOL_SQUEEZE_BREAKOUT; these already require the
+    1D/1H trend) and the fund's 5m pullback_state is not OVEREXTENDED_UP. For KLINE_ALERT, a BULL-bias alert on the
+    fund (e.g. SMA50_CROSS_UP) qualifies only when 1H and 5m bias are BULL and 5m is at or above VWAP.
+    MTF_RSI_BULL_DIV is a counter-trend bounce, not a playbook entry.
+  * WATCH_CONFIRM (KLINE_WATCH): when the watch note describes waiting for an entry confirmation, the watch firing
+    means it happened: BUY unless this run shows new contrary evidence (a newer opposite headline, the level lost
+    again, or an IMMEDIATE_INTRADAY release), and name that evidence if you HOLD. A watch set for an exit, a breakdown
+    or an invalidation is a normal re-check, not a BUY signal.
+  * There is no shorting: a bearish read on an index is a BUY of its inverse fund (e.g. SPXU, SOXS, FAZ, TECS) under
+    the same rules applied to that fund's own chart. A bearish bull fund is not by itself a reason to HOLD the pair.
+    Never BUY both funds of one pair, or one fund while holding its opposite.
+  * Playbook entries are same-day by default (holding_days=1). These playbooks have no track record yet: size at most
+    half of suggested_max_pct and within candidate_room.vol_target_max_pct; set stop_pct near one implied sigma
+    (get_implied_move) or the distance to 5m VWAP / ORL.
 - Symbols in Preloaded PIT context `not_preloaded` have no preloaded stats/MTF: call get_signal_stats or
   get_mtf_summary for them before judging; do not HOLD them for "missing data" without calling a tool.
 - Query only the remaining tools you actually need, in whatever order fits the event.
-- Use get_mtf_summary to check 1D + 1H + 5m 20MA resonance before entering: filter counter-trend traps and avoid
-  chasing 5m OVEREXTENDED_UP spikes unless a major fresh catalyst justifies it.
+- Use get_mtf_summary to check 1D + 1H + 5m 20MA resonance before entering: full 1D+1H+5m alignment is needed for
+  multi-day holds, while a same-day playbook entry needs 1H + 5m agreement; avoid chasing 5m OVEREXTENDED_UP spikes
+  unless a major fresh catalyst justifies it.
 - Use get_market_regime (including VIX/VIX3M term structure and FRED real yields) and get_macro_calendar
   (imminent FOMC/CPI/NFP gap risk) plus get_signal_stats to size positions by volatility and avoid high-decay /
   negative-expectancy traps (e.g. chasing 3x inverse ETFs beyond 1-3 days or sizing SOXL like ERX).
