@@ -19,7 +19,7 @@ def _final(action: str, playbook, evidence: list[str]) -> dict:
 
 
 def test_event_prompt_v31_has_playbooks_and_no_hold_default():
-    assert agent.PROMPT_VERSION == "desk-agent-v3.1"
+    assert agent.PROMPT_VERSION.startswith("desk-agent-v3.")  # playbooks arrived in v3.1 and stay
     p = agent.event_system_prompt(max_pct=10, max_steps=6, execution="PAPER_SUBMIT", timeout_s=300)
     for needle in ("ENTRY PLAYBOOKS", "NEWS_MOMENTUM (NEWS)", "TREND_PULLBACK (MTF_SETUP, KLINE_ALERT)", "WATCH_CONFIRM (KLINE_WATCH)"):
         assert needle in p

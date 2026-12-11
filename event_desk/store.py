@@ -346,6 +346,21 @@ class DeskStore:
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(events)").fetchall()}
         if "error" not in cols:
             self._conn.execute("ALTER TABLE events ADD COLUMN error TEXT")
+        # last mark the exit monitor priced each position at (live bid in RTH, else daily close): for the holdings table
+        self._add_missing_text_columns("position_watermarks", ("last_mark_price", "last_mark_source", "last_mark_utc"))
+
+    def _add_missing_text_columns(self, table: str, cols: tuple[str, ...], known: set[str] | None = None) -> None:
+        """Add nullable TEXT columns. The API and the worker open the DB at the same time after a restart, so a column
+        the other process added first is not an error."""
+        have = known if known is not None else {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+        for col in cols:
+            if col in have:
+                continue
+            try:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise
 
     def close(self) -> None:
         with self._lock:
@@ -1324,6 +1339,29 @@ class DeskStore:
                 "open_orders": _jload(row["open_orders_json"], []),
             }
 
+    def get_position_watermark(self, symbol: str, entry_key: str) -> Decimal | None:
+        """Stored high watermark of an open position; read-only twin of update_position_watermark."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT high_price FROM position_watermarks WHERE symbol = ? AND entry_key = ?",
+                (symbol.upper(), str(entry_key)),
+            ).fetchone()
+        return Decimal(str(row["high_price"])) if row and row["high_price"] else None
+
+    def get_latest_mark(self, symbol: str) -> dict | None:
+        """Most recent mark the exit monitor stored for a symbol: {"price", "source", "utc"}; read-only."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT last_mark_price, last_mark_source, last_mark_utc FROM position_watermarks
+                WHERE symbol = ? AND last_mark_utc IS NOT NULL ORDER BY last_mark_utc DESC LIMIT 1
+                """,
+                (symbol.upper(),),
+            ).fetchone()
+        if not row or not row["last_mark_price"]:
+            return None
+        return {"price": row["last_mark_price"], "source": row["last_mark_source"], "utc": row["last_mark_utc"]}
+
     def update_position_watermark(
         self,
         symbol: str,
@@ -1331,6 +1369,7 @@ class DeskStore:
         mark_price: Decimal,
         avg_cost: Decimal,
         now_utc: dt.datetime,
+        mark_source: str | None = None,
     ) -> Decimal:
         """Persist and return the highest seen price for an open position (high watermark)."""
         sym = symbol.upper()
@@ -1347,13 +1386,18 @@ class DeskStore:
                 peak = max(prev, avg_cost, mark_price)
                 self._conn.execute(
                     """
-                    INSERT INTO position_watermarks (symbol, entry_key, high_price, updated_utc)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO position_watermarks (
+                        symbol, entry_key, high_price, updated_utc, last_mark_price, last_mark_source, last_mark_utc
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(symbol, entry_key) DO UPDATE SET
                         high_price = excluded.high_price,
-                        updated_utc = excluded.updated_utc
+                        updated_utc = excluded.updated_utc,
+                        last_mark_price = excluded.last_mark_price,
+                        last_mark_source = excluded.last_mark_source,
+                        last_mark_utc = excluded.last_mark_utc
                     """,
-                    (sym, key, str(peak), now_s),
+                    (sym, key, str(peak), now_s, str(mark_price), mark_source, now_s),
                 )
                 self._conn.execute("COMMIT")
                 return peak

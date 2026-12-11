@@ -131,7 +131,18 @@ function matchBarIndex(bars, marker, timeframe) {
   return best
 }
 
-function SvgKlineChart({ bars, markers, watches = [], timeframe, focusResearchId, onSelectMarker }) {
+// Held position and the exit monitor's levels (event_desk/exits.position_plan), drawn as horizontal lines.
+function positionLines(p) {
+  if (!p) return []
+  return [
+    { key: 'cost', price: p.avg_cost, label: '持倉成本', color: 'var(--text)', dash: '' },
+    { key: 'stop', price: p.stop_level, label: `停損 -${p.stop_pct}%`, color: 'var(--down)', dash: '6,3' },
+    { key: 'trail', price: p.trailing_stop_level, label: '移動停損', color: 'var(--warn)', dash: '2,3' },
+    { key: 'tp', price: p.take_profit_level, label: `停利 +${p.take_profit_pct}%`, color: 'var(--up)', dash: '6,3' },
+  ].filter((ln) => ln.price != null)
+}
+
+function SvgKlineChart({ bars, markers, watches = [], position = null, timeframe, focusResearchId, onSelectMarker }) {
   const [hoverIdx, setHoverIdx] = useState(null)
 
   const W = 980
@@ -226,6 +237,20 @@ function SvgKlineChart({ bars, markers, watches = [], timeframe, focusResearchId
               <line x1={PAD_L} x2={W - PAD_R} y1={y} y2={y} style={{ stroke: 'var(--warn)' }} strokeWidth="1.3" strokeDasharray="6,4" />
               <text x={W - PAD_R - 4} y={Math.max(PAD_T + 10, y - 4)} textAnchor="end" fontSize="11" style={{ fill: 'var(--warn)' }}>
                 AI追蹤 [{w.timeframe}] {w.condition} {num(w.target_price)}
+              </text>
+            </g>
+          )
+        })}
+
+        {positionLines(position).map((ln) => {
+          const px = Number(ln.price)
+          if (!Number.isFinite(px) || px < stats.lo || px > stats.hi) return null
+          const y = yPrice(px)
+          return (
+            <g key={`pos-${ln.key}`}>
+              <line x1={PAD_L} x2={W - PAD_R} y1={y} y2={y} style={{ stroke: ln.color }} strokeWidth="1.2" strokeDasharray={ln.dash} />
+              <text x={PAD_L + 4} y={Math.max(PAD_T + 10, y - 4)} textAnchor="start" fontSize="11" style={{ fill: ln.color }}>
+                {ln.label} {num(ln.price)}
               </text>
             </g>
           )
@@ -423,6 +448,37 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
             </div>
           )}
 
+          {d.position && (
+            <div className="desk-status-row" style={{ marginBottom: 8 }}>
+              <span className="muted">持倉：</span>
+              <span className="chip cl-done">
+                {num(d.position.quantity)} 股 · 成本 {num(d.position.avg_cost)}
+                {d.position.entry_playbook ? ` · ${d.position.entry_playbook}` : ''}
+              </span>
+              {positionLines(d.position)
+                .filter((ln) => ln.key !== 'cost')
+                .map((ln) => (
+                  <span key={ln.key} className="chip" style={{ color: ln.color }}>
+                    {ln.label} {num(ln.price)}
+                  </span>
+                ))}
+              {d.position.holding_days != null && (
+                <span className={`chip ${d.position.time_stop_due ? 'cl-waiting' : 'cl-locked'}`}>
+                  持有第 {d.position.trading_days_held} / {d.position.holding_days} 個交易日
+                  {d.position.time_stop_due ? ' · 時間停損已到' : ''}
+                </span>
+              )}
+              {d.position.exit_by_utc && (
+                <span className="chip cl-waiting" title="計畫持有的最後一個交易日，收盤前由程式提醒 AI 出場；若仍持有，下一個交易日開盤再觸發時間停損">
+                  收盤前出場 {formatTaipei(d.position.exit_by_utc)} 起
+                </span>
+              )}
+              <span className="muted" title="出場由程式每 20 秒檢查；觸發後由 AI 決定是否賣出。圖上只畫落在目前價格範圍內的線。">
+                (程式每 20 秒檢查)
+              </span>
+            </div>
+          )}
+
           {!d.available && (
             <div className="notice strong">
               {d.unavailable_reason || `${timeframe} 資料不可用。`}
@@ -454,6 +510,7 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
                 bars={d.bars}
                 markers={visibleMarkers}
                 watches={d.watches || []}
+                position={d.position || null}
                 timeframe={timeframe}
                 focusResearchId={target?.researchId}
                 onSelectMarker={(m) => m.research_id && onOpenDecision(m.research_id)}

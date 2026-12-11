@@ -17,6 +17,7 @@ from event_desk import (
     alpaca,
     analytics,
     calendar,
+    exits,
     ibkr,
     kline,
     llm,
@@ -48,6 +49,9 @@ def _sma_series(closes: list[Decimal], window: int) -> list[str | None]:
             avg = sum(closes[i + 1 - window : i + 1], Decimal(0)) / Decimal(window)
             out.append(str(avg.quantize(Q2)))
     return out
+
+
+LIVE_MARK_MAX_AGE_S = 120  # the exit monitor refreshes the mark every 20 s in RTH; older than this -> daily close
 
 
 def _build_overview(
@@ -97,6 +101,17 @@ def _build_overview(
         bars = [] if release_guard.is_excluded(sym) else market_data.get_daily_bars(sym)
         last_px = bars[-1].c if bars else None
         last_date = bars[-1].d.isoformat() if bars else None
+        price_source = "daily_close" if last_px is not None else None
+        price_utc = None
+        # In RTH the exit monitor stores a live bid every exits_poll_seconds: use it while fresh (no quote call here)
+        mark = None if release_guard.is_excluded(sym) else store.get_latest_mark(sym)
+        if mark and mark.get("source") == "live_bid" and mark.get("utc"):
+            try:
+                age_s = (now_utc - settings.parse_utc(mark["utc"])).total_seconds()
+                if -60 <= age_s <= LIVE_MARK_MAX_AGE_S:
+                    last_px, price_source, price_utc = _dec(mark["price"]), "live_bid", mark["utc"]
+            except (ValueError, TypeError, ArithmeticError):
+                pass
         mv = (qty * last_px).quantize(Q2) if last_px is not None else None
         weight_pct = ((mv / nlv) * Decimal(100)).quantize(Q2) if (mv is not None and nlv > 0) else None
         unr_pnl = (
@@ -120,6 +135,8 @@ def _build_overview(
                 "avg_cost": str(avg_cost) if avg_cost is not None else None,
                 "market_price": str(last_px) if last_px is not None else None,
                 "price_date": last_date,
+                "price_source": price_source,
+                "price_utc": price_utc,
                 "market_value": str(mv) if mv is not None else None,
                 "weight_pct": str(weight_pct) if weight_pct is not None else None,
                 "unrealized_pnl": str(unr_pnl) if unr_pnl is not None else None,
@@ -287,6 +304,7 @@ def _build_chart(
             ],
             "markers": markers,
             "watches": store.list_kline_watches(status="ACTIVE", symbol=sym),
+            "position": _position_overlay(sym, store, cfg, now_utc),
         }
 
     bars = market_data.get_daily_bars(sym)
@@ -332,7 +350,26 @@ def _build_chart(
         ],
         "markers": markers,
         "watches": store.list_kline_watches(status="ACTIVE", symbol=sym),
+        "position": _position_overlay(sym, store, cfg, now_utc),
     }
+
+
+def _position_overlay(sym: str, store: store_mod.DeskStore, cfg: dict, now_utc: dt.datetime) -> dict | None:
+    """Held quantity and exit-plan levels for the K-line chart, from the latest stored holdings snapshot.
+
+    Read-only: no quote call from the API (the chart already shows the latest bar) and no watermark writes."""
+    snap = store.latest_holdings_snapshot() or {}
+    for p in snap.get("positions") or []:
+        if str(p.get("symbol") or "").upper() != sym:
+            continue
+        try:
+            if Decimal(str(p.get("quantity") or 0)) <= 0:
+                return None
+            plan = exits.position_plan(symbol=sym, avg_cost=p.get("avg_cost"), store=store, cfg=cfg, now_utc=now_utc)
+        except Exception:
+            return None
+        return {**plan, "quantity": str(p.get("quantity")), "snapshot_utc": snap.get("taken_utc")}
+    return None
 
 
 def handle_request(

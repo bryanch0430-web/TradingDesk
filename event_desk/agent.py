@@ -20,6 +20,7 @@ from event_desk import (
     analytics,
     calendar,
     data,
+    exits,
     implied_move,
     kline,
     liquidity,
@@ -42,7 +43,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v3.1"
+PROMPT_VERSION = "desk-agent-v3.2"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -225,12 +226,25 @@ Rules:
   * There is no shorting: a bearish read on an index is a BUY of its inverse fund (e.g. SPXU, SOXS, FAZ, TECS) under
     the same rules applied to that fund's own chart. A bearish bull fund is not by itself a reason to HOLD the pair.
     Never BUY both funds of one pair, or one fund while holding its opposite.
-  * Playbook entries are same-day by default (holding_days=1). These playbooks have no track record yet: size at most
+  * Playbook entries default to holding_days=1, meaning exit today: on the last planned day the exit monitor sends an
+    EOD_EXIT trigger shortly before the close (exit_by_utc in the held position's plan), and the next-day TIME_STOP is
+    the backstop. Set holding_days to 2 or more only when the setup supports an overnight hold, and say why. Do not open
+    a holding_days=1 entry inside the pre-close window: it would be held overnight. These playbooks have no track
+    record yet: size at most
     half of suggested_max_pct and within candidate_room.vol_target_max_pct; set stop_pct near one implied sigma
     (get_implied_move) or the distance to 5m VWAP / ORL.
 - Symbols in Preloaded PIT context `not_preloaded` have no preloaded stats/MTF: call get_signal_stats or
   get_mtf_summary for them before judging; do not HOLD them for "missing data" without calling a tool.
 - Query only the remaining tools you actually need, in whatever order fits the event.
+- HELD POSITIONS: Preloaded holdings.positions gives each held fund's avg_cost, mark_price / unrealized_pct and its
+  exit plan (stop_level, trailing_stop_level, take_profit_level, holding_days, trading_days_held, exit_by_utc): the
+  levels the exit monitor checks every 20 s. HOLD on a held fund means keep it. SELL it when the reason it was bought is broken (a
+  fresh contrary catalyst, or 5m closes below VWAP while 1H turns BEAR) or it sits at a planned exit with nothing new
+  to support it; otherwise HOLD and say why you keep it.
+- POSITION_EXIT trigger: one of those planned exits fired (reason_code in the event). SELL the position unless this
+  run shows a specific new reason to keep it, and name that reason. Call get_quote first: a 0-tool SELL is rejected.
+  EOD_EXIT means the planned holding period ends at today's close: keeping it means an overnight hold of a 3x fund,
+  which needs a new reason that justifies the gap risk, not just "the trend is still up".
 - Use get_mtf_summary to check 1D + 1H + 5m 20MA resonance before entering: full 1D+1H+5m alignment is needed for
   multi-day holds, while a same-day playbook entry needs 1H + 5m agreement; avoid chasing 5m OVEREXTENDED_UP spikes
   unless a major fresh catalyst justifies it.
@@ -986,11 +1000,25 @@ def _build_preloaded_context(
     not_preloaded = all_syms[cap:]
 
     vals = holdings_for_model.get("values") or {}
-    pos = [
-        {"symbol": p.get("symbol"), "quantity": p.get("quantity")}
-        for p in (holdings_for_model.get("positions") or [])
-        if str(p.get("quantity") or "0") not in ("0", "0.0", "0.00")
-    ]
+    pos = []
+    for p in holdings_for_model.get("positions") or []:
+        if str(p.get("quantity") or "0") in ("0", "0.0", "0.00"):
+            continue
+        item = {"symbol": p.get("symbol"), "quantity": p.get("quantity"), "avg_cost": p.get("avg_cost")}
+        if not is_replay:  # the exit plan reads live orders and watermarks: never in a replay (look-ahead)
+            try:
+                plan = exits.position_plan(
+                    symbol=str(p.get("symbol") or ""),
+                    avg_cost=p.get("avg_cost"),
+                    store=store,
+                    cfg=cfg,
+                    now_utc=as_of_utc,
+                    market_data=market_data,
+                )
+                item.update({k: v for k, v in plan.items() if k != "symbol" and v is not None})
+            except Exception as exc:
+                logger.info("position plan for %s failed: %s", p.get("symbol"), exc)
+        pos.append(item)
     holdings_compact = {
         "source": holdings_for_model.get("source"),
         "NetLiquidation": vals.get("NetLiquidation"),

@@ -192,7 +192,7 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
                       <th>主題</th>
                       <th className="num">數量</th>
                       <th className="num">平均成本</th>
-                      <th className="num">最新收盤</th>
+                      <th className="num" title="開盤時間為出場監控每 20 秒取得的即時買價；其他時間為最新日線收盤">現價</th>
                       <th className="num">市值 (USD)</th>
                       <th className="num">權重 %</th>
                       <th className="num">未實現損益</th>
@@ -213,7 +213,17 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
                           <td>{show(p.theme)}</td>
                           <td className="num">{num(p.quantity)}</td>
                           <td className="num">{num(p.avg_cost)}</td>
-                          <td className="num">{num(p.market_price)}</td>
+                          <td className="num">
+                            {num(p.market_price)}
+                            <br />
+                            <small className="muted">
+                              {p.price_source === 'live_bid'
+                                ? `即時 ${formatTaipeiTime(p.price_utc)}`
+                                : p.price_date
+                                  ? `收盤 ${p.price_date}`
+                                  : ''}
+                            </small>
+                          </td>
                           <td className="num">{num(p.market_value)}</td>
                           <td className="num">{p.weight_pct != null ? pct(p.weight_pct) : '—'}</td>
                           <td className={`num ${tone(pnlNum)}`}>

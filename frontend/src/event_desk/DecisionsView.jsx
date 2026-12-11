@@ -728,6 +728,12 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
   }
 
   const decs = d?.decisions || []
+  // Symbols held when this research ran: a HOLD on them means "keep the position", not "stay out".
+  const heldSyms = new Set(
+    (d?.holdings_snapshot?.positions || [])
+      .filter((p) => Number(p.quantity) > 0)
+      .map((p) => String(p.symbol || '').toUpperCase()),
+  )
   const primaryDec = decs[0] || null
   const heroSymbol = primaryDec?.symbol || d?.target_symbols?.[0] || ''
   const toolCalls = d?.tool_calls || []
@@ -979,11 +985,14 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
                       </p>
                       <div className="tool-trace-list">
                         {risks.map((rk) => {
-                          const [actLab, actCls] = ACTION_META[rk.action] || [rk.action, 'cl-locked']
-                          const [stLab, stCls] = RISK_STATUS_META[rk.decision_status] || [
-                            rk.decision_status,
-                            rk.approved ? 'cl-done' : 'cl-blocked',
-                          ]
+                          const held = rk.action === 'HOLD' && heldSyms.has(String(rk.symbol || '').toUpperCase())
+                          const [actLab, actCls] = held
+                            ? ['續抱 HOLD（持有中）', 'cl-locked']
+                            : ACTION_META[rk.action] || [rk.action, 'cl-locked']
+                          const [stLab, stCls] =
+                            held && rk.decision_status === 'HOLD_NO_ORDER'
+                              ? ['AI 續抱（持有中，未要求下單）', 'cl-locked']
+                              : RISK_STATUS_META[rk.decision_status] || [rk.decision_status, rk.approved ? 'cl-done' : 'cl-blocked']
                           const polLab = RISK_POLICY_META[rk.execution_policy] || rk.execution_policy
                           const q = rk.quote_snapshot && typeof rk.quote_snapshot === 'object' ? rk.quote_snapshot : null
                           const showMetrics = rk.action !== 'HOLD' || Number(rk.planned_qty) > 0 || rk.ref_price != null || q
@@ -1019,7 +1028,9 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
                               )}
                               {reasonText && (
                                 <p className="muted" style={{ margin: '4px 0 0' }}>
-                                  <b>{rk.decision_status === 'HOLD_NO_ORDER' ? 'AI 觀望原因：' : '判定說明：'}</b>
+                                  <b>
+                                    {rk.decision_status === 'HOLD_NO_ORDER' ? (held ? 'AI 續抱原因：' : 'AI 觀望原因：') : '判定說明：'}
+                                  </b>
                                   {reasonText}
                                 </p>
                               )}

@@ -123,6 +123,7 @@ target_daily_risk_pct = 0.75   # volatility-targeted suggested cap per position 
 default_trailing_stop_pct = 6.0
 default_take_profit_pct = 12.0 # 0 disables automatic take-profit exit trigger
 inverse_max_holding_days = 3   # short/inverse 3x ETFs decay rapidly; cap holding horizon
+eod_exit_minutes_before_close = 15  # last planned day: EOD_EXIT this many minutes before the XNYS close (0 = off; 5-120)
 
 [mtf]
 enabled = true
