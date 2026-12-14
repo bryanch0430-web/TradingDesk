@@ -27,6 +27,7 @@ from event_desk import (
     llm,
     macro_calendar,
     market_intel,
+    market_pulse,
     mtf,
     news,
     portfolio_risk,
@@ -43,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v3.2"
+PROMPT_VERSION = "desk-agent-v3.4"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -236,6 +237,13 @@ Rules:
 - Symbols in Preloaded PIT context `not_preloaded` have no preloaded stats/MTF: call get_signal_stats or
   get_mtf_summary for them before judging; do not HOLD them for "missing data" without calling a tool.
 - Query only the remaining tools you actually need, in whatever order fits the event.
+- MARKET FIRST: read Preloaded market_pulse before any single fund. risk_label (RISK_ON / RISK_OFF / MIXED /
+  UNKNOWN) is a simple score of the SPY, VIX and HYG moves and the S&P 500 1H trend; risk_inputs shows each part, and
+  leaders / laggards show which sectors carry the day. A BUY of a bull 3x fund in RISK_OFF, or of an inverse fund in
+  RISK_ON, must name why it goes against the market; in MIXED keep to the smaller size. Holding a fund against the
+  label also needs a reason. Check that the fund's own sector agrees with the day. If market_pulse.stale is true or
+  the label is UNKNOWN, say so and do not lean on it. sp500_trend bars can be delayed (bars_delayed): trust the SPY
+  move for the current direction.
 - HELD POSITIONS: Preloaded holdings.positions gives each held fund's avg_cost, mark_price / unrealized_pct and its
   exit plan (stop_level, trailing_stop_level, take_profit_level, holding_days, trading_days_held, exit_by_utc): the
   levels the exit monitor checks every 20 s. HOLD on a held fund means keep it. SELL it when the reason it was bought is broken (a
@@ -254,6 +262,12 @@ Rules:
 - Leverage decay is a per-day cost that grows with holding time: judge it as est_daily_decay_pct x your intended
   holding_days (est_3d_decay_pct = the 3-day inverse time stop). A same-day (holding_days=1) trade pays about one day
   of decay, so do not reject a clean intraday setup only because of a weekly decay figure.
+- VOL FORECAST: vol_fcst_1d_pct / vol_fcst_5d_pct are the forecast DAILY volatility (%) for the next 1 and 5
+  trading days; ann_vol_pct is the past 20 days annualised (divide by 15.9 for a daily figure). When
+  size_vol_source is "forecast_1d" the forecast is above recent volatility and suggested_max_pct was already cut
+  for it: do not size above it, and give the stop more room than recent days suggest. A forecast below recent
+  volatility never raises suggested_max_pct and is not a reason to size up or tighten a stop. null means no
+  forecast for that fund (crypto funds, short history): use the 20-day figures. It says nothing about direction.
 - When macro_calendar.gap_risk_scope is "OVERNIGHT_HOLD_ONLY" (event is after today's 16:00 ET close), avoid multi-day holds or trim
   size, but do NOT block clean same-day RTH setups (holding_days=1); stand aside intraday only on "IMMEDIATE_INTRADAY".
 - If you decide HOLD while waiting for a specific price level or candle confirmation (e.g., VWAP/SMA20 reclaim, close above/below
@@ -561,7 +575,7 @@ def _summarize_tool_result(name: str, res: object) -> str:
             return (
                 f"{e0.get('symbol')} ann_vol={e0.get('ann_vol_pct')}% "
                 f"day_decay={e0.get('est_daily_decay_pct')}% 3d_decay={e0.get('est_3d_decay_pct')}% "
-                f"max={e0.get('suggested_max_pct')}%"
+                f"max={e0.get('suggested_max_pct')}% fcst_1d_vol={e0.get('vol_fcst_1d_pct')}%"
             )
         return f"profiles={len(etfs)} signals={len(res.get('signal_expectancy_3d') or [])}"
     if name == "get_mtf_summary" and isinstance(res, dict):
@@ -1076,6 +1090,9 @@ def _build_preloaded_context(
                 "est_daily_decay_pct",
                 "est_3d_decay_pct",
                 "suggested_max_pct",
+                "vol_fcst_1d_pct",
+                "vol_fcst_5d_pct",
+                "size_vol_source",
                 "active_alerts",
             )
         }
@@ -1083,22 +1100,30 @@ def _build_preloaded_context(
         if x.get("symbol") in cand_set
     ]
 
+    mtf_ok = is_replay or market_data.timeframe_fetcher is not None or market_data.fallback_timeframe_fetcher is not None
+
+    def _mtf_of(sym: str) -> dict:
+        d_bars = market_data.get_daily_bars(sym, as_of_date=as_of_ny)
+        h1_res = market_data.get_timeframe_bars(sym, "1h", as_of_utc, limit=80, as_of_utc=as_of_utc, is_replay=is_replay)
+        m5_res = market_data.get_timeframe_bars(sym, "5m", as_of_utc, limit=80, as_of_utc=as_of_utc, is_replay=is_replay)
+        return mtf.analyze_mtf(
+            sym,
+            d_bars,
+            h1_res.bars,
+            m5_res.bars,
+            cfg=cfg,
+            as_of_utc=as_of_utc,
+            h1_meta={"source": h1_res.source, "delayed": h1_res.delayed},
+            m5_meta={"source": m5_res.source, "delayed": m5_res.delayed},
+        )
+
     target_mtf: list[dict] = []
-    if is_replay or market_data.timeframe_fetcher is not None or market_data.fallback_timeframe_fetcher is not None:
+    sp500_mtf: dict | None = None
+    if mtf_ok:
         for sym in cands:
-            d_bars = market_data.get_daily_bars(sym, as_of_date=as_of_ny)
-            h1_res = market_data.get_timeframe_bars(sym, "1h", as_of_utc, limit=80, as_of_utc=as_of_utc, is_replay=is_replay)
-            m5_res = market_data.get_timeframe_bars(sym, "5m", as_of_utc, limit=80, as_of_utc=as_of_utc, is_replay=is_replay)
-            mtf_res = mtf.analyze_mtf(
-                sym,
-                d_bars,
-                h1_res.bars,
-                m5_res.bars,
-                cfg=cfg,
-                as_of_utc=as_of_utc,
-                h1_meta={"source": h1_res.source, "delayed": h1_res.delayed},
-                m5_meta={"source": m5_res.source, "delayed": m5_res.delayed},
-            )
+            mtf_res = _mtf_of(sym)
+            if sym == market_pulse.TREND_PROXY:
+                sp500_mtf = mtf_res
             tfs = mtf_res.get("timeframes") or {}
             target_mtf.append(
                 {
@@ -1133,7 +1158,21 @@ def _build_preloaded_context(
         for w in store.list_kline_watches(status="ACTIVE", limit=6)
     ]
 
+    if mtf_ok and sp500_mtf is None:
+        try:
+            sp500_mtf = _mtf_of(market_pulse.TREND_PROXY)
+        except Exception as exc:  # the pulse then uses the macro snapshot only
+            logger.info("market pulse S&P trend unavailable: %s", exc)
+    try:
+        pulse = market_pulse.build(
+            snap, sp500_mtf, as_of_utc=as_of_utc, session=calendar.session_info(as_of_utc)["session"]
+        )
+    except Exception as exc:
+        logger.info("market pulse unavailable: %s", exc)
+        pulse = {"available": False, "risk_label": "UNKNOWN"}
+
     return {
+        "market_pulse": pulse,
         "holdings": holdings_compact,
         "market_regime": regime_compact,
         "macro_calendar": cal_compact,

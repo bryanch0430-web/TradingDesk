@@ -161,7 +161,7 @@ def test_preload_adds_the_exit_plan_live_but_not_in_replay(tmp_path, monkeypatch
 
 
 def test_prompt_v32_has_held_position_and_exit_guidance():
-    assert agent.PROMPT_VERSION == "desk-agent-v3.2"
+    assert agent.PROMPT_VERSION >= "desk-agent-v3.2"  # held-position rules arrived in v3.2 and stay
     p = agent.event_system_prompt(max_pct=10, max_steps=6, execution="PAPER_SUBMIT", timeout_s=300)
     assert "HELD POSITIONS" in p and "HOLD on a held fund means keep it" in p
     assert "POSITION_EXIT trigger" in p and "a 0-tool SELL is rejected" in p

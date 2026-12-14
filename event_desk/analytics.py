@@ -16,7 +16,7 @@ import threading
 from pathlib import Path
 from typing import Sequence
 
-from event_desk import kline, release_guard, settings
+from event_desk import kline, release_guard, settings, vol_forecast
 from event_desk.data import Bar
 from event_desk.market_data import MarketDataService
 
@@ -25,6 +25,29 @@ _CACHE_LOCK = threading.RLock()
 _MEM_CACHE: dict[str, dict] = {}
 _MAX_MEM_ENTRIES = 32
 _MAX_DISK_ENTRIES = 16
+
+
+# Funds whose forecast was not validated (too little history in the 2020-2025 confirmation): they keep the
+# 20-day close-to-close figure for sizing and show no forecast.
+FORECAST_EXCLUDED_THEMES = frozenset({"bitcoin", "ethereum"})
+_NO_FORECAST = {"vol_fcst_1d_pct": None, "vol_fcst_5d_pct": None, "size_vol_pct": None, "size_vol_source": None}
+
+
+def forecast_allowed(theme: str | None) -> bool:
+    return str(theme or "").strip().lower() not in FORECAST_EXCLUDED_THEMES
+
+
+def _forecast_vols(bars: Sequence[Bar]) -> tuple[float | None, float | None]:
+    """(1-day, 5-day) forecast daily vol in %, or (None, None): needs a full window and must never raise."""
+    try:
+        if len(bars) < vol_forecast.FULL_WINDOW:
+            return None, None
+        v1, v5 = vol_forecast.forecast_variance(bars, 1), vol_forecast.forecast_variance(bars, 5)
+        if not v1 or not v5 or not (math.isfinite(v1) and math.isfinite(v5)):
+            return None, None
+        return math.sqrt(v1) * 100.0, math.sqrt(v5) * 100.0
+    except Exception:
+        return None, None
 
 
 def clear_cache() -> None:
@@ -40,8 +63,13 @@ def symbol_vol_profile(
     *,
     max_position_pct: int = 25,
     target_daily_risk_pct: float = 0.75,
+    use_forecast: bool = False,
 ) -> dict:
-    """Compute realized volatility, decay drag, and risk-parity suggested size % up to last bar."""
+    """Compute realized volatility, decay drag, and risk-parity suggested size % up to last bar.
+
+    use_forecast: also compute the vol_forecast 1-day / 5-day daily vol. The suggested size then uses the HIGHER
+    of the 20-day close-to-close vol and the 1-day forecast, so the forecast can shrink a size and never enlarge
+    it. Vol and decay figures themselves are unchanged."""
     if len(bars) < 21:
         return {
             "ann_vol_pct": None,
@@ -51,6 +79,7 @@ def symbol_vol_profile(
             "est_daily_decay_pct": None,
             "est_3d_decay_pct": None,
             "suggested_max_pct": min(max_position_pct, 10),
+            **_NO_FORECAST,
         }
 
     recent = bars[-21:]
@@ -69,6 +98,7 @@ def symbol_vol_profile(
             "est_daily_decay_pct": None,
             "est_3d_decay_pct": None,
             "suggested_max_pct": min(max_position_pct, 10),
+            **_NO_FORECAST,
         }
 
     mean_r = sum(rets) / len(rets)
@@ -87,8 +117,13 @@ def symbol_vol_profile(
     est_daily_decay_pct = drag_factor * var_daily * 100.0
     est_weekly_decay_pct = 5.0 * est_daily_decay_pct
 
-    if daily_vol_pct > 0:
-        raw_sz = int(math.floor((target_daily_risk_pct / daily_vol_pct) * 100.0))
+    fc1, fc5 = _forecast_vols(bars) if use_forecast else (None, None)
+    size_vol_pct, size_vol_source = daily_vol_pct, "20d_close"
+    if fc1 is not None and fc1 > daily_vol_pct:
+        size_vol_pct, size_vol_source = fc1, "forecast_1d"
+
+    if size_vol_pct > 0:
+        raw_sz = int(math.floor((target_daily_risk_pct / size_vol_pct) * 100.0))
         suggested = max(2, min(int(max_position_pct), raw_sz))
     else:
         suggested = int(max_position_pct)
@@ -103,6 +138,11 @@ def symbol_vol_profile(
         "est_daily_decay_pct": round(est_daily_decay_pct, 2),
         "est_3d_decay_pct": round(3.0 * est_daily_decay_pct, 2),
         "suggested_max_pct": suggested,
+        # Forecast daily vol for the next 1 / 5 trading days (None when not computed), and the vol the size used.
+        "vol_fcst_1d_pct": round(fc1, 2) if fc1 is not None else None,
+        "vol_fcst_5d_pct": round(fc5, 2) if fc5 is not None else None,
+        "size_vol_pct": round(size_vol_pct, 2),
+        "size_vol_source": size_vol_source,
     }
 
 
@@ -192,7 +232,7 @@ def _cache_key(market_data: MarketDataService, cfg: dict, as_of_date: dt.date) -
                 fp.append([e.symbol, e.leverage, e.side, 0])
     raw = json.dumps(
         {
-            "v": 1,
+            "v": 2,
             "as_of_date": as_of_date.isoformat(),
             "max_pct": max_pct,
             "target_risk": target_risk,
@@ -283,6 +323,7 @@ def universe_diagnostics(
             e.side,
             max_position_pct=max_pct,
             target_daily_risk_pct=target_risk,
+            use_forecast=forecast_allowed(e.theme),
         )
         a = kline.analyze(bars)
         etf_profiles.append(

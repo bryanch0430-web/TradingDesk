@@ -203,7 +203,12 @@ def _build_universe(store: store_mod.DeskStore, cfg: dict, market_data: MarketDa
         a = kline.analyze(bars)
         m_status = store.get_market_data_status(e.symbol)
         vp = analytics.symbol_vol_profile(
-            bars, e.leverage, e.side, max_position_pct=max_pct, target_daily_risk_pct=target_risk
+            bars,
+            e.leverage,
+            e.side,
+            max_position_pct=max_pct,
+            target_daily_risk_pct=target_risk,
+            use_forecast=analytics.forecast_allowed(e.theme),
         )
         items.append(
             {
@@ -219,6 +224,9 @@ def _build_universe(store: store_mod.DeskStore, cfg: dict, market_data: MarketDa
                 "ann_vol_pct": vp["ann_vol_pct"],
                 "est_weekly_decay_pct": vp["est_weekly_decay_pct"],
                 "vol_suggested_pct": vp["suggested_max_pct"],
+                "vol_fcst_1d_pct": vp["vol_fcst_1d_pct"],
+                "vol_fcst_5d_pct": vp["vol_fcst_5d_pct"],
+                "size_vol_source": vp["size_vol_source"],
                 "intraday_1m_checked": m_status is not None,
                 "intraday_1m_available": bool(m_status["available"]) if m_status else False,
                 "intraday_reason": m_status["reason"] if m_status else "尚未查詢（切換至 K 線圖 1 分 K 時檢查）",
