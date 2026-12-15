@@ -1,22 +1,30 @@
 """Round-trip trades and trade-only daily P&L, rebuilt from execution fills.
 
-Pure functions, no I/O. A trade is one flat-to-flat round trip in one symbol. P&L is gross of
-commission and excludes interest, dividends, fees and FX. Money is Decimal throughout and is
+Pure functions, no I/O (the XNYS calendar is in memory). A trade is one flat-to-flat round trip in one symbol.
+P&L is gross of commission and excludes interest, dividends, fees and FX. Money is Decimal throughout and is
 quantized only when serialized (P&L and percentages 0.01, prices 0.0001).
+
+Day rows are XNYS sessions. A fill belongs to the first session whose regular close is at or after the fill
+time; "today" is the latest session whose regular open has passed. Day rows are valued with the desk's daily
+closes (dividend/split adjusted), so they can differ slightly from the NetLiquidation change.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
-from . import settings
+from . import calendar, settings
 
-TRADE_ID_RE = re.compile(r"^[A-Z0-9.\-]{1,10}-\d{8}T\d{6}Z$")
+TRADE_ID_RE = re.compile(r"^[A-Z0-9.\-]{1,10}-\d{8}T\d{6}Z$")  # callers use fullmatch (`$` admits a final newline)
 
 NO_MARK = "NO_MARK"
 SELL_EXCEEDS_POSITION = "SELL_EXCEEDS_POSITION"
+QTY_MISMATCH = "QTY_MISMATCH"
+BAD_FILL_TIME = "BAD_FILL_TIME"
+DAY_BASIS = "adjusted_close"
 
 _Q2 = Decimal("0.01")
 _Q4 = Decimal("0.0001")
@@ -24,12 +32,17 @@ _ZERO = Decimal(0)
 _HUNDRED = Decimal(100)
 
 
+def _quant(v: Decimal, q: Decimal) -> str:
+    out = v.quantize(q, rounding=ROUND_HALF_UP)
+    return str(out.copy_abs() if out.is_zero() else out)  # never "-0.00"
+
+
 def _q2(v: Decimal) -> str:
-    return str(v.quantize(_Q2, rounding=ROUND_HALF_UP))
+    return _quant(v, _Q2)
 
 
 def _q4(v: Decimal) -> str:
-    return str(v.quantize(_Q4, rounding=ROUND_HALF_UP))
+    return _quant(v, _Q4)
 
 
 def _q2n(v: Decimal | None) -> str | None:
@@ -46,13 +59,110 @@ def _iso_utc(val: str) -> str:
     return settings.parse_utc(val).astimezone(dt.timezone.utc).isoformat()
 
 
+def _ny_date(val: str) -> str:
+    return settings.parse_utc(val).astimezone(settings.NY).date().isoformat()
+
+
 def trade_id(symbol: str, first_fill_utc: str) -> str:
     stamp = settings.parse_utc(first_fill_utc).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%S")
     return f"{symbol}-{stamp}Z"
 
 
+def split_fills(fills: list[dict]) -> tuple[list[dict], int]:
+    """(fills with a parseable fill_utc, number skipped). Callers report BAD_FILL_TIME when the count is > 0."""
+    kept: list[dict] = []
+    bad = 0
+    for fill in fills:
+        try:
+            settings.parse_utc(fill["fill_utc"])
+        except (KeyError, TypeError, ValueError):
+            bad += 1
+            continue
+        kept.append(fill)
+    return kept, bad
+
+
 def _sorted_fills(fills: list[dict]) -> list[dict]:
     return sorted(fills, key=lambda x: (settings.parse_utc(x["fill_utc"]), x["fill_id"]))
+
+
+# ---- sessions ----
+
+
+@functools.lru_cache(maxsize=4096)
+def _session_bounds(d: dt.date) -> tuple[dt.datetime, dt.datetime]:
+    return calendar.session_bounds_utc(d)
+
+
+def today_session(now_utc: dt.datetime) -> str:
+    """The latest XNYS session whose regular open is at or before now (before the open: the previous session)."""
+    now = settings.parse_utc(now_utc)
+    cand = calendar.prev_trading_day(now.astimezone(settings.NY).date(), inclusive=True)
+    if _session_bounds(cand)[0] > now:
+        cand = calendar.prev_trading_day(cand)
+    return cand.isoformat()
+
+
+def fill_session(fill_utc: str) -> str:
+    """The first XNYS session whose regular close (early closes included) is at or after the fill time."""
+    t = settings.parse_utc(fill_utc)
+    d = t.astimezone(settings.NY).date()
+    if calendar.is_trading_day(d) and t <= _session_bounds(d)[1]:
+        return d.isoformat()
+    return calendar.next_trading_day(d).isoformat()
+
+
+def _session_on_or_before(date: str) -> str:
+    return calendar.prev_trading_day(dt.date.fromisoformat(date), inclusive=True).isoformat()
+
+
+def _sessions(start: str, end: str) -> list[str]:
+    out: list[str] = []
+    cur = calendar.next_trading_day(dt.date.fromisoformat(start), inclusive=True)
+    stop = dt.date.fromisoformat(end)
+    while cur <= stop:
+        out.append(cur.isoformat())
+        cur = calendar.next_trading_day(cur)
+    return out
+
+
+# ---- marks ----
+
+
+def _mark_parts(mark) -> tuple[Decimal | None, str | None, str | None]:
+    """(price, source, NY date) from a `_position_mark` dict or a bare price (source and date unknown)."""
+    if mark is None:
+        return None, None, None
+    if not isinstance(mark, dict):
+        return Decimal(str(mark)), None, None
+    if mark.get("price") is None:
+        return None, None, None
+    source = mark.get("source")
+    when = mark.get("price_date")
+    if source == "live_bid" and mark.get("price_utc"):
+        try:
+            when = _ny_date(mark["price_utc"])  # price_date stays the last daily bar's date for a live bid
+        except (TypeError, ValueError):
+            pass
+    return Decimal(str(mark["price"])), source, when
+
+
+def _today_price(mark, today: str) -> Decimal | None:
+    """The live mark counts for today only if it is a fresh live bid or dated today (a bare price has no date)."""
+    if not isinstance(mark, dict) or mark.get("price") is None:
+        return None
+    if mark.get("source") == "live_bid" or mark.get("price_date") == today:
+        return Decimal(str(mark["price"]))
+    return None
+
+
+# ---- trades ----
+
+
+class _Row(dict):
+    """A serialized trade; `raw` keeps the unrounded Decimals for summarize (never part of the payload)."""
+
+    __slots__ = ("raw",)
 
 
 class _Trade:
@@ -69,6 +179,7 @@ class _Trade:
         self.realized = _ZERO
         self.exceeded = False
         self.live = True
+        self.fills: list[dict] = []
         self.legs: list[dict] = []
         self._legs_by_ref: dict[str, dict] = {}
 
@@ -91,6 +202,7 @@ class _Trade:
         return leg
 
     def _add_to_leg(self, fill: dict, role: str) -> None:
+        self.fills.append(fill)
         leg = self._leg(fill, role)
         qty = int(fill["filled_qty"])
         leg["qty"] += qty
@@ -143,172 +255,169 @@ class _Trade:
         self.live = False
         self.closed_utc = _iso_utc(fill["fill_utc"])
 
-    def serialize(self, mark: Decimal | None) -> dict:
+    def _qty_mismatch(self, holdings: dict[str, Decimal] | None, holdings_utc: str | None) -> bool:
+        """Open quantity differs from the broker snapshot. A snapshot older than the last fill cannot know it."""
+        if holdings is None:
+            return False
+        if holdings_utc:
+            try:
+                last_fill = max(settings.parse_utc(f["fill_utc"]) for f in self.fills)
+                if settings.parse_utc(holdings_utc) < last_fill:
+                    return False
+            except (TypeError, ValueError):
+                pass
+        return Decimal(str(holdings.get(self.symbol, 0))) != self.qty
+
+    def serialize(self, mark, holdings: dict[str, Decimal] | None = None, holdings_utc: str | None = None) -> _Row:
         reasons: list[str] = []
         status = "OPEN" if self.live else "CLOSED"
         realized: Decimal | None = self.realized
         unrealized: Decimal | None = None
-        pnl: Decimal | None = None
-        mark_s: str | None = None
+        total: Decimal | None = None
+        price: Decimal | None = None
+        source: str | None = None
+        mark_date: str | None = None
         if self.exceeded:
             status = "INCOMPLETE"
             reasons.append(SELL_EXCEEDS_POSITION)
             realized = None
         elif self.live:
-            if mark is None:
+            price, source, mark_date = _mark_parts(mark)
+            if price is None:
                 reasons.append(NO_MARK)
-            else:
-                mark_s = _q4(mark)
-                unrealized = self.qty * (mark - self.avg)
-                pnl = self.realized + unrealized
+            if self._qty_mismatch(holdings, holdings_utc):
+                reasons.append(QTY_MISMATCH)
+            if not reasons:
+                unrealized = self.qty * (price - self.avg)
+                total = self.proceeds - self.cost + self.qty * price  # == realized + unrealized, without avg rounding
         else:
             realized = self.proceeds - self.cost
-            pnl = realized
+            total = realized
         legs = []
         for leg in self.legs:
             vwap = leg["_notional"] / leg["qty"] if leg["qty"] else _ZERO
             legs.append({k: v for k, v in leg.items() if k != "_notional"} | {"price": _q4(vwap)})
-        avg_entry = self.cost / self.bought if self.bought else _ZERO
-        return {
-            "trade_id": trade_id(self.symbol, self.opened_utc),
-            "symbol": self.symbol,
-            "status": status,
-            "opened_utc": self.opened_utc,
-            "closed_utc": self.closed_utc,
-            "open_qty": self.qty,
-            "bought_qty": self.bought,
-            "sold_qty": self.sold,
-            "avg_entry": _q4(avg_entry),
-            "avg_exit": _q4(self.proceeds / self.sold) if self.sold else None,
-            "cost_usd": _q2(self.cost),
-            "proceeds_usd": _q2(self.proceeds),
-            "realized_pnl_usd": _q2n(realized),
-            "unrealized_pnl_usd": _q2n(unrealized),
-            "mark": mark_s,
-            "pnl_usd": _q2n(pnl),
-            "pnl_pct": _pct(pnl, self.cost),
-            "legs": legs,
-            "reasons": reasons,
-        }
+        row = _Row(
+            {
+                "trade_id": trade_id(self.symbol, self.opened_utc),
+                "symbol": self.symbol,
+                "status": status,
+                "opened_utc": self.opened_utc,
+                "closed_utc": self.closed_utc,
+                "open_qty": self.qty,
+                "bought_qty": self.bought,
+                "sold_qty": self.sold,
+                "avg_entry": _q4(self.cost / self.bought) if self.bought else None,
+                "avg_cost": _q4(self.avg) if self.bought else None,
+                "avg_exit": _q4(self.proceeds / self.sold) if self.sold else None,
+                "cost_usd": _q2(self.cost),
+                "proceeds_usd": _q2(self.proceeds),
+                "realized_pnl_usd": _q2n(realized),
+                "unrealized_pnl_usd": _q2n(unrealized),
+                "mark": None if price is None else _q4(price),
+                "mark_date": mark_date,
+                "mark_source": source,
+                "pnl_usd": _q2n(total),
+                "pnl_pct": _pct(total, self.cost),
+                "legs": legs,
+                "reasons": reasons,
+            }
+        )
+        row.raw = {"realized": realized, "unrealized": unrealized, "total": total}
+        return row
 
 
-def build_trades(fills: list[dict], marks: dict[str, Decimal | None]) -> list[dict]:
-    """Rebuild round-trip trades, newest first by opened_utc."""
+def _walk(fills: list[dict]) -> list[_Trade]:
+    """Group parseable fills into flat-to-flat trades per symbol, in fill order."""
     by_symbol: dict[str, list[dict]] = {}
     for fill in _sorted_fills(fills):
         by_symbol.setdefault(fill["symbol"], []).append(fill)
-    out: list[tuple[_Trade, Decimal | None]] = []
+    out: list[_Trade] = []
     for symbol, sym_fills in by_symbol.items():
-        mark = marks.get(symbol)
         cur: _Trade | None = None
         for fill in sym_fills:
             if fill["action"] == "BUY":
                 if cur is None or not cur.live:
                     cur = _Trade(symbol, fill["fill_utc"])
-                    out.append((cur, mark))
+                    out.append(cur)
                 cur.buy(fill)
             else:
                 if cur is None or (not cur.live and not cur.exceeded):
                     cur = _Trade(symbol, fill["fill_utc"])
-                    out.append((cur, mark))
+                    out.append(cur)
                     cur.sell_while_flat(fill)
                 elif cur.live:
                     cur.sell(fill)
                 else:  # further SELLs while still flat extend the INCOMPLETE trade
                     cur.sell_while_flat(fill)
-    rows = [t.serialize(m) for t, m in out]
+    return out
+
+
+def build_trades(
+    fills: list[dict],
+    marks: dict,
+    *,
+    holdings: dict[str, Decimal] | None = None,
+    holdings_utc: str | None = None,
+) -> list[dict]:
+    """Rebuild round-trip trades, newest first by opened_utc.
+
+    marks: symbol -> `_position_mark` dict ({price, source, price_date, price_utc}) or a bare Decimal price.
+    holdings: symbol -> quantity from a broker holdings snapshot (None: no snapshot, no QTY_MISMATCH check)."""
+    good, _ = split_fills(fills)
+    rows = [t.serialize(marks.get(t.symbol), holdings, holdings_utc) for t in _walk(good)]
     rows.sort(key=lambda r: (settings.parse_utc(r["opened_utc"]), r["trade_id"]), reverse=True)
     return rows
 
 
-def _ny_date(fill_utc: str) -> str:
-    return settings.parse_utc(fill_utc).astimezone(settings.NY).date().isoformat()
+# ---- days ----
 
 
 def day_series(
     fills: list[dict],
     closes: dict[str, dict[str, Decimal]],
     today_ny: str,
-    today_marks: dict[str, Decimal | None],
+    today_marks: dict,
     nlv_rows: list[dict],
 ) -> list[dict]:
-    """Trade-only mark-to-market P&L per NY date, newest first."""
-    by_symbol: dict[str, list[dict]] = {}
-    for fill in _sorted_fills(fills):
-        by_symbol.setdefault(fill["symbol"], []).append(fill)
+    """Trade-only mark-to-market P&L per XNYS session, newest first.
 
-    day_pnl: dict[str, Decimal | None] = {}
-    day_reasons: dict[str, list[str]] = {}
-    day_fills: dict[str, int] = {}
-
-    def add_reason(date: str, reason: str) -> None:
-        lst = day_reasons.setdefault(date, [])
-        if reason not in lst:
-            lst.append(reason)
-
-    for symbol, sym_fills in by_symbol.items():
-        per_day: dict[str, list[dict]] = {}
-        for fill in sym_fills:
-            per_day.setdefault(_ny_date(fill["fill_utc"]), []).append(fill)
-        for date, lst in per_day.items():
-            day_fills[date] = day_fills.get(date, 0) + len(lst)
-        sym_closes = closes.get(symbol, {})
-        first = min(per_day)
-        candidates = sorted(set(per_day) | {d for d in sym_closes if first <= d <= today_ny} | {today_ny})
-
-        def mark_for(date: str, _symbol: str = symbol, _closes: dict = sym_closes) -> Decimal | None:
-            if date == today_ny:
-                m = today_marks.get(_symbol)
-                return m if m is not None else _closes.get(date)
-            return _closes.get(date)
-
-        qty = 0
-        prev: tuple[str, int] | None = None  # (date, qty_end)
-        for date in candidates:
-            fills_today = per_day.get(date, [])
-            cash_out = _ZERO
-            overshoot = False
-            for fill in fills_today:
-                q = int(fill["filled_qty"])
-                notional = q * Decimal(str(fill["fill_price"]))
-                if fill["action"] == "BUY":
-                    qty += q
-                    cash_out += notional
-                else:
-                    if q > qty:
-                        overshoot = True
-                        qty = 0
-                    else:
-                        qty -= q
-                    cash_out -= notional
-            if not fills_today and qty == 0:
-                prev = (date, 0)
+    today_marks: symbol -> `_position_mark` dict; it prices today only when it is a live bid or dated today,
+    else today's daily close is used.
+    cum(D) = sum over symbols of qty_end(D) * mark(D) - net cash out through D; pnl(D) = cum(D) - cum(previous row).
+    A held symbol without a mark makes that row null (NO_CLOSE, or STALE_MARK on today) and leaves later rows alone.
+    Fills of INCOMPLETE trades are left out (their cost is unknown, as in summarize) and flag their session.
+    A non-session today_ny means the previous session; fills after today's close are held in today's row until
+    the next session opens."""
+    good, _ = split_fills(fills)
+    if not good:
+        return []
+    today = _session_on_or_before(today_ny)
+    walked = _walk(good)
+    first_day = today
+    fills_count: dict[str, int] = {}
+    incomplete_days: set[str] = set()
+    flows: dict[str, list[tuple[str, int, Decimal]]] = {}
+    for t in walked:
+        for fill in t.fills:
+            d = min(fill_session(fill["fill_utc"]), today)
+            first_day = min(first_day, d)
+            fills_count[d] = fills_count.get(d, 0) + 1
+            if t.exceeded:
+                incomplete_days.add(d)
                 continue
-            value: Decimal | None = _ZERO
-            if overshoot:
-                value = None
-                add_reason(date, SELL_EXCEEDS_POSITION)
-            end_term = _ZERO
-            if qty != 0:
-                m = mark_for(date)
-                if m is None:
-                    value = None
-                    add_reason(date, f"NO_CLOSE:{symbol}:{date}")
-                else:
-                    end_term = qty * m
-            prev_term = _ZERO
-            if prev is not None and prev[1] != 0:
-                pm = mark_for(prev[0])
-                if pm is None:
-                    value = None
-                    add_reason(date, f"NO_CLOSE:{symbol}:{prev[0]}")
-                else:
-                    prev_term = prev[1] * pm
-            if value is not None:
-                value = end_term - prev_term - cash_out
-            prev = (date, qty)
-            cur = day_pnl.get(date, _ZERO) if date in day_pnl else _ZERO
-            day_pnl[date] = None if (value is None or cur is None) else cur + value
+            q = int(fill["filled_qty"])
+            notional = q * Decimal(str(fill["fill_price"]))
+            dq, cash = (q, notional) if fill["action"] == "BUY" else (-q, -notional)
+            flows.setdefault(d, []).append((t.symbol, dq, cash))
+
+    def mark_for(sym: str, date: str) -> Decimal | None:
+        if date == today:
+            live = _today_price(today_marks.get(sym), today)
+            if live is not None:
+                return live
+        close = closes.get(sym, {}).get(date)
+        return None if close is None else Decimal(str(close))
 
     nlv_by_date = {}
     earliest: dict | None = None
@@ -320,11 +429,29 @@ def day_series(
                 earliest = row
     base = Decimal(str(earliest["nlv_usd"])) if earliest and earliest.get("nlv_usd") is not None else None
 
+    qty: dict[str, int] = {}
+    cash_out: dict[str, Decimal] = {}
+    prev_cum: Decimal | None = _ZERO
     rows: list[dict] = []
-    cum: Decimal | None = _ZERO
-    for date in sorted(day_pnl):
-        pnl = day_pnl[date]
-        cum = None if (cum is None or pnl is None) else cum + pnl
+    for date in _sessions(first_day, today):
+        for sym, dq, cash in flows.get(date, []):
+            qty[sym] = qty.get(sym, 0) + dq
+            cash_out[sym] = cash_out.get(sym, _ZERO) + cash
+        reasons = [SELL_EXCEEDS_POSITION] if date in incomplete_days else []
+        cum: Decimal | None = _ZERO
+        for sym in sorted(cash_out):
+            value = -cash_out[sym]
+            if qty[sym] != 0:
+                m = mark_for(sym, date)
+                if m is None:
+                    reasons.append(f"STALE_MARK:{sym}" if date == today else f"NO_CLOSE:{sym}:{date}")
+                    cum = None
+                    continue
+                value += qty[sym] * m
+            if cum is not None:
+                cum += value
+        pnl = None if (cum is None or prev_cum is None) else cum - prev_cum
+        prev_cum = cum
         nlv_row = nlv_by_date.get(date)
         prev_nlv = None
         if nlv_row and nlv_row.get("prev_nlv_usd") is not None:
@@ -336,19 +463,38 @@ def day_series(
                 "pnl_pct": _pct(pnl, prev_nlv),
                 "cum_pnl_usd": _q2n(cum),
                 "cum_pnl_pct": _pct(cum, base),
-                "fills_count": day_fills.get(date, 0),
-                "reasons": day_reasons.get(date, []),
+                "fills_count": fills_count.get(date, 0),
+                "reasons": reasons,
             }
         )
     rows.reverse()
     return rows
 
 
+def _raw(t: dict) -> dict:
+    raw = getattr(t, "raw", None)
+    if raw is not None:
+        return raw
+
+    def dec(key: str) -> Decimal | None:
+        return None if t.get(key) is None else Decimal(t[key])
+
+    return {"realized": dec("realized_pnl_usd"), "unrealized": dec("unrealized_pnl_usd"), "total": dec("pnl_usd")}
+
+
 def summarize(
-    trades: list[dict], days: list[dict], today_ny: str, *, baseline_nlv: Decimal | None = None
+    trades: list[dict],
+    days: list[dict],
+    today_ny: str,
+    *,
+    baseline_nlv: Decimal | None = None,
+    extra_reasons: list[str] | tuple[str, ...] = (),
 ) -> dict:
+    """Totals over trades (unrounded sums), today's row and every reason code once."""
+    today = _session_on_or_before(today_ny)
     realized = _ZERO
     unrealized: Decimal | None = _ZERO
+    cumulative: Decimal | None = _ZERO
     reasons: list[str] = []
     open_count = closed_count = win = loss = 0
     for t in trades:
@@ -357,22 +503,26 @@ def summarize(
                 reasons.append(r)
         if t["status"] == "INCOMPLETE":
             continue
-        realized += Decimal(t["realized_pnl_usd"])
+        raw = _raw(t)
+        realized += raw["realized"]
         if t["status"] == "OPEN":
             open_count += 1
-            if t["unrealized_pnl_usd"] is None:
+            if raw["unrealized"] is None:
                 unrealized = None
             elif unrealized is not None:
-                unrealized += Decimal(t["unrealized_pnl_usd"])
+                unrealized += raw["unrealized"]
         else:
             closed_count += 1
-            pnl = Decimal(t["pnl_usd"])
-            if pnl > 0:
+            shown = Decimal(t["pnl_usd"])  # win/loss follow the rounded figure the user sees
+            if shown > 0:
                 win += 1
-            elif pnl < 0:
+            elif shown < 0:
                 loss += 1
-    cumulative = None if unrealized is None else realized + unrealized
-    today_row = next((d for d in days if d["date"] == today_ny), None)
+        if raw["total"] is None:
+            cumulative = None
+        elif cumulative is not None:
+            cumulative += raw["total"]
+    today_row = next((d for d in days if d["date"] == today), None)
     cum_pct = days[0]["cum_pnl_pct"] if days else None
     if baseline_nlv is not None:
         cum_pct = _pct(cumulative, baseline_nlv)
@@ -380,13 +530,18 @@ def summarize(
         for r in d["reasons"]:
             if r not in reasons:
                 reasons.append(r)
+    for r in extra_reasons:
+        if r not in reasons:
+            reasons.append(r)
     return {
         "realized_usd": _q2(realized),
         "unrealized_usd": _q2n(unrealized),
         "cumulative_usd": _q2n(cumulative),
         "cumulative_pct": cum_pct,
+        "today_date": today,
         "today_usd": today_row["pnl_usd"] if today_row else "0.00",
         "today_pct": today_row["pnl_pct"] if today_row else "0.00",
+        "day_basis": DAY_BASIS,
         "open_count": open_count,
         "closed_count": closed_count,
         "win_count": win,

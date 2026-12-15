@@ -376,25 +376,50 @@ def _build_chart(
     }
 
 
+def _snapshot_holdings(store: store_mod.DeskStore) -> tuple[dict[str, Decimal] | None, str | None]:
+    """Stock quantities by symbol from the latest stored holdings snapshot, and its taken_utc.
+
+    Read-only (never fetches). (None, None) when there is no usable snapshot: one saved while the Gateway was
+    down has no positions, so only a connected snapshot is compared with the fills."""
+    snap = store.latest_holdings_snapshot()
+    if not snap or not str(snap.get("connection_status") or "").startswith("CONNECTED"):
+        return None, None
+    qty: dict[str, Decimal] = {}
+    try:
+        for p in snap.get("positions") or []:
+            sym = str(p.get("symbol") or "").upper()
+            if not sym or p.get("sec_type") not in (None, "", "STK"):
+                continue
+            qty[sym] = qty.get(sym, Decimal(0)) + _dec(p.get("quantity") or 0)
+    except ArithmeticError:
+        return None, None
+    return qty, snap.get("taken_utc")
+
+
 def _trades_context(store: store_mod.DeskStore, market_data: MarketDataService, now_utc: dt.datetime) -> dict:
     """Trades, daily series and summary rebuilt from stored fills. Read-only: no writes, no broker."""
-    fills = [f for f in store.list_fills() if not release_guard.is_excluded(str(f.get("symbol") or ""))]
+    listed = [f for f in store.list_fills() if not release_guard.is_excluded(str(f.get("symbol") or ""))]
+    fills, bad_times = trades_mod.split_fills(listed)
+    today = trades_mod.today_session(now_utc)
     first = trades_mod.build_trades(fills, {})
-    marks = {}
-    for sym in {t["symbol"] for t in first if t["status"] == "OPEN"}:
-        marks[sym] = _position_mark(sym, store, market_data, now_utc)["price"]
-    rows = trades_mod.build_trades(fills, marks)
+    marks = {
+        sym: _position_mark(sym, store, market_data, now_utc)
+        for sym in {t["symbol"] for t in first if t["status"] == "OPEN"}
+    }
+    holdings, holdings_utc = _snapshot_holdings(store)
+    rows = trades_mod.build_trades(fills, marks, holdings=holdings, holdings_utc=holdings_utc)
     closes: dict[str, dict[str, Decimal]] = {}
     for sym in {str(f["symbol"]) for f in fills}:
         closes[sym] = {b.d.isoformat(): b.c for b in market_data.get_daily_bars(sym)}
-    today_ny = now_utc.astimezone(settings.NY).date().isoformat()
     nlv_rows = store.list_daily_pnl(limit=365)
-    days = trades_mod.day_series(fills, closes, today_ny, marks, nlv_rows)
+    days = trades_mod.day_series(fills, closes, today, marks, nlv_rows)
     baseline = None
     dated = [r for r in nlv_rows if r.get("trade_date") and r.get("nlv_usd") is not None]
     if dated:
         baseline = Decimal(str(min(dated, key=lambda r: r["trade_date"])["nlv_usd"]))
-    summary = trades_mod.summarize(rows, days, today_ny, baseline_nlv=baseline)
+    summary = trades_mod.summarize(
+        rows, days, today, baseline_nlv=baseline, extra_reasons=[trades_mod.BAD_FILL_TIME] if bad_times else []
+    )
     return {"trades": rows, "days": days, "summary": summary}
 
 
@@ -682,7 +707,7 @@ def handle_request(
 
     if method == "GET" and path.startswith("/api/desk/trades/"):
         tid = urllib.parse.unquote(path[len("/api/desk/trades/") :])
-        if not trades_mod.TRADE_ID_RE.match(tid):
+        if not trades_mod.TRADE_ID_RE.fullmatch(tid):
             return 404, {"detail": "trade not found"}
         ctx = _trades_context(store, md, now_utc)
         trade = next((t for t in ctx["trades"] if t["trade_id"] == tid), None)
@@ -696,7 +721,7 @@ def handle_request(
         ]
         markers = [
             {
-                "kind": "FILL_FULL",
+                "kind": "FILL_BUY" if leg["action"] == "BUY" else "FILL_SELL",
                 "symbol": trade["symbol"],
                 "time_utc": leg["first_fill_utc"],
                 "action": leg["action"],
@@ -715,7 +740,7 @@ def handle_request(
                 "trade": trade,
                 "decisions": decisions,
                 "markers": markers,
-                "position": {"avg_cost": trade["avg_entry"]},
+                "position": {"avg_cost": trade["avg_cost"]},
                 **chart,
                 "available": bool(chart["bars"]),
                 "reasons": reasons,
