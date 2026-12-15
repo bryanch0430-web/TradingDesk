@@ -10,6 +10,7 @@ import UniverseCard from './positions/UniverseCard.jsx'
 export default function PositionsView({ onOpenDecision, onLocateChart, autoRefresh = true, universe }) {
   const overview = useFetch('/api/desk/overview', { pollMs: 10000, enabled: autoRefresh })
   const dailyPnl = useFetch('/api/desk/daily-pnl?limit=90', { pollMs: 30000, enabled: autoRefresh })
+  const trades = useFetch('/api/desk/trades?limit=200', { pollMs: 30000, enabled: autoRefresh })
   const regime = useFetch('/api/desk/regime', { pollMs: 30000, enabled: autoRefresh })
   const watches = useFetch('/api/desk/watches?status=ACTIVE', { pollMs: 10000, enabled: autoRefresh })
 
@@ -17,7 +18,10 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
     overview.reload('/api/desk/overview?refresh=1')
     universe?.reload()
     watches.reload()
-    setTimeout(() => dailyPnl.reload(), 250)
+    setTimeout(() => {
+      dailyPnl.reload()
+      trades.reload()
+    }, 250)
   }
 
   const handleRefreshRegime = () => {
@@ -35,7 +39,7 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
           onLocateChart={onLocateChart}
         />
       </AccountCard>
-      <PnlCard dailyPnl={dailyPnl} />
+      <PnlCard dailyPnl={dailyPnl} trades={trades} />
       <RegimeCard regime={regime} onRefresh={handleRefreshRegime} />
       <UniverseCard universe={universe} onLocateChart={onLocateChart} />
     </>
