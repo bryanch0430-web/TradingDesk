@@ -1,6 +1,7 @@
 import { num, show, formatTaipei } from '../../format.js'
 import { MARKER_META } from '../../labels.js'
 import InfoTip from '../../components/InfoTip.jsx'
+import TableScroll from '../../components/TableScroll.jsx'
 
 export default function MarkerTable({
   allKindsHidden,
@@ -20,7 +21,7 @@ export default function MarkerTable({
           {allMarkersCount === 0 ? '此 ETF 尚無標記事件。' : '目前顯示的分類沒有標記事件。'}
         </p>
       ) : (
-        <div className="scroll">
+        <TableScroll>
           <table className="wl">
             <thead>
               <tr>
@@ -85,7 +86,7 @@ export default function MarkerTable({
               })}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       )}
     </>
   )

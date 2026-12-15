@@ -3,6 +3,7 @@ import SyncStatus from '../../components/SyncStatus.jsx'
 import StateBlock from '../../components/StateBlock.jsx'
 import Chip from '../../components/Chip.jsx'
 import InfoTip from '../../components/InfoTip.jsx'
+import TableScroll from '../../components/TableScroll.jsx'
 
 function missingFieldRes(res) {
   return { ...(res || {}), data: null, loading: false, error: '資料缺少此欄位' }
@@ -27,7 +28,7 @@ export default function UniverseCard({ universe, onLocateChart }) {
         emptyText="目前沒有觀察池 ETF"
         errorText={etfsMissing ? '' : '無法載入觀察池'}
       >
-        <div className="scroll">
+        <TableScroll>
           <table className="wl">
             <thead>
               <tr>
@@ -66,7 +67,7 @@ export default function UniverseCard({ universe, onLocateChart }) {
                     {e.vol_suggested_pct != null ? <b>{pct(e.vol_suggested_pct)}</b> : '—'}
                   </td>
                   <td className="center">{show(e.trend)}</td>
-                  <td>
+                  <td className="wrap-cell">
                     {Array.isArray(e.alerts) && e.alerts.length > 0
                       ? e.alerts.map((c) => <Chip key={c}>{c}</Chip>)
                       : '—'}
@@ -92,7 +93,7 @@ export default function UniverseCard({ universe, onLocateChart }) {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       </StateBlock>
     </section>
   )

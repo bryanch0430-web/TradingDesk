@@ -1,6 +1,7 @@
 import { num, signed, pct, tone, show, formatTaipeiTime } from '../../format.js'
 import StateBlock from '../../components/StateBlock.jsx'
 import InfoTip from '../../components/InfoTip.jsx'
+import TableScroll from '../../components/TableScroll.jsx'
 
 function missingFieldRes(res) {
   return { ...(res || {}), data: null, loading: false, error: '資料缺少此欄位' }
@@ -22,14 +23,13 @@ export default function PositionsTable({ overview, onLocateChart }) {
         emptyText="目前沒有持倉"
         errorText={positionsMissing ? '' : '無法載入持倉'}
       >
-        <div className="scroll">
+        <TableScroll>
           <table className="wl">
             <thead>
               <tr>
                 <th>ETF</th>
-                <th>主題</th>
-                <th className="num">數量</th>
-                <th className="num">平均成本</th>
+                <th className="num">報酬率 %</th>
+                <th className="num">未實現損益</th>
                 <th className="num">
                   現價{' '}
                   <InfoTip
@@ -37,10 +37,11 @@ export default function PositionsTable({ overview, onLocateChart }) {
                     label="現價資料來源說明"
                   />
                 </th>
+                <th className="num">數量</th>
+                <th className="num">平均成本</th>
                 <th className="num">市值 (USD)</th>
                 <th className="num">權重 %</th>
-                <th className="num">未實現損益</th>
-                <th className="num">報酬率 %</th>
+                <th>主題</th>
               </tr>
             </thead>
             <tbody>
@@ -54,9 +55,12 @@ export default function PositionsTable({ overview, onLocateChart }) {
                       </button>
                       <small className="muted"> {p.leverage}x {p.side}</small>
                     </td>
-                    <td>{show(p.theme)}</td>
-                    <td className="num">{num(p.quantity)}</td>
-                    <td className="num">{num(p.avg_cost)}</td>
+                    <td className={`num ${tone(pnlNum)}`}>
+                      {pct(p.unrealized_pnl_pct, { sign: true, arrow: true })}
+                    </td>
+                    <td className={`num ${tone(pnlNum)}`}>
+                      {signed(p.unrealized_pnl)}
+                    </td>
                     <td className="num">
                       {num(p.market_price)}
                       <br />
@@ -68,20 +72,17 @@ export default function PositionsTable({ overview, onLocateChart }) {
                             : ''}
                       </small>
                     </td>
+                    <td className="num">{num(p.quantity)}</td>
+                    <td className="num">{num(p.avg_cost)}</td>
                     <td className="num">{num(p.market_value)}</td>
                     <td className="num">{pct(p.weight_pct)}</td>
-                    <td className={`num ${tone(pnlNum)}`}>
-                      {signed(p.unrealized_pnl)}
-                    </td>
-                    <td className={`num ${tone(pnlNum)}`}>
-                      {pct(p.unrealized_pnl_pct, { sign: true, arrow: true })}
-                    </td>
+                    <td>{show(p.theme)}</td>
                   </tr>
                 )
               })}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       </StateBlock>
     </>
   )

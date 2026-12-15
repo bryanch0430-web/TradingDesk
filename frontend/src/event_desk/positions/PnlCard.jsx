@@ -1,43 +1,59 @@
+import { useRef } from 'react'
 import { num, signed, pct, tone, show, formatTaipei } from '../../format.js'
+import useElementWidth from '../../useElementWidth.js'
 import SyncStatus from '../../components/SyncStatus.jsx'
 import StateBlock from '../../components/StateBlock.jsx'
 import KpiTile from '../../components/KpiTile.jsx'
+import TableScroll from '../../components/TableScroll.jsx'
 
-function DailyPnlChart({ items }) {
-  if (!Array.isArray(items) || items.length === 0) return null
+function DailyPnlChartInner({ items }) {
+  const measureRef = useRef(null)
+  const W = useElementWidth(measureRef)
   const ordered = [...items].reverse()
   const maxAbs = Math.max(1, ...ordered.map((r) => Math.abs(Number(r.daily_pnl_usd || 0))))
-  const W = 680
-  const H = 110
+  const H = 120
+  const PAD_X = 8
   const midY = H / 2
-  const barW = Math.max(8, Math.min(36, (W - 24) / ordered.length - 6))
-  const step = (W - 24) / ordered.length
+  const plotW = Math.max(1, W - PAD_X * 2)
+  const step = plotW / ordered.length
+  const barW = Math.max(1, step * 0.7)
 
   return (
     <div className="pnl-chart-wrap">
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        className="pnl-svg"
-        role="img"
-        aria-label={`每日損益，最近 ${ordered.length} 天`}
-      >
-        <line x1="8" x2={W - 8} y1={midY} y2={midY} style={{ stroke: 'var(--grid)' }} strokeDasharray="3,3" />
-        {ordered.map((r, i) => {
-          const v = Number(r.daily_pnl_usd || 0)
-          const barH = Math.max(2, (Math.abs(v) / maxAbs) * (midY - 14))
-          const x = 12 + i * step + (step - barW) / 2
-          const y = v >= 0 ? midY - barH : midY
-          const col = v > 0 ? 'var(--up)' : v < 0 ? 'var(--down)' : 'var(--text-faint)'
-          return (
-            <g key={r.trade_date}>
-              <title>{`${show(r.trade_date)}: USD ${signed(r.daily_pnl_usd)} (${pct(r.daily_pnl_pct, { sign: true })})`}</title>
-              <rect x={x} y={y} width={barW} height={barH} rx="1" style={{ fill: col }} />
-            </g>
-          )
-        })}
-      </svg>
+      <div ref={measureRef} className="chart-measure pnl-measure">
+        {W > 0 && (
+          <svg
+            width={W}
+            height={H}
+            viewBox={`0 0 ${W} ${H}`}
+            className="pnl-svg"
+            role="img"
+            aria-label={`每日損益，最近 ${ordered.length} 天`}
+          >
+            <line x1={PAD_X} x2={W - PAD_X} y1={midY} y2={midY} style={{ stroke: 'var(--grid)' }} strokeDasharray="3,3" />
+            {ordered.map((r, i) => {
+              const v = Number(r.daily_pnl_usd || 0)
+              const barH = Math.max(2, (Math.abs(v) / maxAbs) * (midY - 14))
+              const x = PAD_X + i * step + (step - barW) / 2
+              const y = v >= 0 ? midY - barH : midY
+              const col = v > 0 ? 'var(--up)' : v < 0 ? 'var(--down)' : 'var(--text-faint)'
+              return (
+                <g key={r.trade_date}>
+                  <title>{`${show(r.trade_date)}: USD ${signed(r.daily_pnl_usd)} (${pct(r.daily_pnl_pct, { sign: true })})`}</title>
+                  <rect x={x} y={y} width={barW} height={barH} rx="1" style={{ fill: col }} />
+                </g>
+              )
+            })}
+          </svg>
+        )}
+      </div>
     </div>
   )
+}
+
+function DailyPnlChart({ items }) {
+  if (!Array.isArray(items) || items.length === 0) return null
+  return <DailyPnlChartInner items={items} />
 }
 
 export default function PnlCard({ dailyPnl }) {
@@ -88,7 +104,7 @@ export default function PnlCard({ dailyPnl }) {
             )}
             <DailyPnlChart items={pnlItems} />
             {pnlItems.length > 0 && (
-              <div className="scroll">
+              <TableScroll>
                 <table className="wl">
                   <thead>
                     <tr>
@@ -129,7 +145,7 @@ export default function PnlCard({ dailyPnl }) {
                     })}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </>
         )}

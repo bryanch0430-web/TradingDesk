@@ -8,6 +8,7 @@ import {
 import StateBlock from '../../components/StateBlock.jsx'
 import SyncStatus from '../../components/SyncStatus.jsx'
 import Chip from '../../components/Chip.jsx'
+import TableScroll from '../../components/TableScroll.jsx'
 import ToolSnapshotSummary, { KvItems } from './ToolSnapshotSummary.jsx'
 
 const LATENCY_FIELDS = [
@@ -358,7 +359,7 @@ export default function DecisionDetail({ researchId, onLocateChart, autoRefresh 
                     </p>
                     {o.messages?.length > 0 && <p className="muted">訊息：{o.messages.join(' | ')}</p>}
                     {o.fills?.length > 0 && (
-                      <div className="scroll">
+                      <TableScroll>
                         <table>
                           <thead>
                             <tr>
@@ -379,7 +380,7 @@ export default function DecisionDetail({ researchId, onLocateChart, autoRefresh 
                             ))}
                           </tbody>
                         </table>
-                      </div>
+                      </TableScroll>
                     )}
                   </div>
                 ))}

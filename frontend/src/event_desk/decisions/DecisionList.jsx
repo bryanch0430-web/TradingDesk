@@ -4,6 +4,7 @@ import StateBlock from '../../components/StateBlock.jsx'
 import SyncStatus from '../../components/SyncStatus.jsx'
 import Chip from '../../components/Chip.jsx'
 import InfoTip from '../../components/InfoTip.jsx'
+import TableScroll from '../../components/TableScroll.jsx'
 
 function summarizeRun(r) {
   const decs = r.decisions || []
@@ -93,7 +94,7 @@ export default function DecisionList({
         emptyText="目前沒有符合條件的決策"
         errorText={listMissing ? '' : '無法載入決策'}
       >
-        <div className="scroll">
+        <TableScroll>
           <table className="wl">
             <thead>
               <tr>
@@ -120,7 +121,7 @@ export default function DecisionList({
                     onClick={() => onSelectRow(r.research_id)}
                   >
                     <td className="nowrap">{formatTaipei(r.started_utc)}</td>
-                    <td>
+                    <td className="wrap-cell">
                       <div className="decision-summary-cell">
                         <b>{summarizeRun(r)}</b>
                         {r.headline && (
@@ -162,7 +163,7 @@ export default function DecisionList({
               })}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       </StateBlock>
     </section>
   )

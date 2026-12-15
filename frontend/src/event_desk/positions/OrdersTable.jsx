@@ -2,6 +2,7 @@ import { num, show, formatTaipei } from '../../format.js'
 import { ORDER_STATUS_LABELS } from '../../labels.js'
 import StateBlock from '../../components/StateBlock.jsx'
 import Chip from '../../components/Chip.jsx'
+import TableScroll from '../../components/TableScroll.jsx'
 
 function missingFieldRes(res) {
   return { ...(res || {}), data: null, loading: false, error: '資料缺少此欄位' }
@@ -23,7 +24,7 @@ export default function OrdersTable({ overview, onOpenDecision, onLocateChart })
         emptyText="目前沒有訂單紀錄"
         errorText={ordersMissing ? '' : '無法載入訂單'}
       >
-        <div className="scroll">
+        <TableScroll>
           <table className="wl">
             <thead>
               <tr>
@@ -74,7 +75,7 @@ export default function OrdersTable({ overview, onOpenDecision, onLocateChart })
               })}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       </StateBlock>
     </>
   )

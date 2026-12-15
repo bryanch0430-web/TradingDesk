@@ -5,6 +5,7 @@ import SyncStatus from '../../components/SyncStatus.jsx'
 import StateBlock from '../../components/StateBlock.jsx'
 import Chip from '../../components/Chip.jsx'
 import KpiTile from '../../components/KpiTile.jsx'
+import TableScroll from '../../components/TableScroll.jsx'
 
 function regimeBadgeClass(regimeName) {
   if (regimeName === 'LOW_VOL' || regimeName === 'NORMAL') return 'on'
@@ -161,7 +162,7 @@ export default function RegimeCard({ regime, onRefresh }) {
             {showSignals && (
               <>
                 <h3>K 線形態 3 日前瞻報酬統計 (Point-in-Time，僅計歷史已收盤資料)</h3>
-                <div className="scroll">
+                <TableScroll>
                   <table className="wl">
                     <thead>
                       <tr>
@@ -190,7 +191,7 @@ export default function RegimeCard({ regime, onRefresh }) {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableScroll>
               </>
             )}
           </>

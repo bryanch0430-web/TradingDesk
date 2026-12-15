@@ -3,6 +3,7 @@ import { num, pct, show, formatTaipei } from '../../format.js'
 import SyncStatus from '../../components/SyncStatus.jsx'
 import StateBlock from '../../components/StateBlock.jsx'
 import Chip from '../../components/Chip.jsx'
+import TableScroll from '../../components/TableScroll.jsx'
 import { cancelWatch } from '../watchActions.js'
 
 function missingFieldRes(res) {
@@ -54,7 +55,7 @@ export default function WatchesTable({ watches, onLocateChart }) {
         emptyText="目前沒有追蹤器"
         errorText={watchesMissing ? '' : '無法載入追蹤器'}
       >
-        <div className="scroll">
+        <TableScroll>
           <table className="wl">
             <thead>
               <tr>
@@ -89,7 +90,7 @@ export default function WatchesTable({ watches, onLocateChart }) {
                       {w.target_price != null ? num(w.target_price) : w.target_pct != null ? pct(w.target_pct) : '—'}
                     </td>
                     <td className="num">{Number(w.min_vol_ratio || 0) > 0 ? `${num(w.min_vol_ratio)}x` : '—'}</td>
-                    <td>{show(w.note)}</td>
+                    <td className="wrap-cell">{show(w.note)}</td>
                     <td className="nowrap">{formatTaipei(w.expires_utc)}</td>
                     <td className="center">
                       <button
@@ -111,7 +112,7 @@ export default function WatchesTable({ watches, onLocateChart }) {
               })}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       </StateBlock>
     </>
   )
