@@ -5,6 +5,7 @@ import { defaultRoute, parseHash, formatHash, mergeRoute } from '../src/route.js
 test('default route for empty and root hashes', () => {
   const expected = {
     view: 'positions',
+    tradeId: null,
     researchId: null,
     symbol: null,
     tf: null,
@@ -25,6 +26,7 @@ test('parses decisions route with id and filters', () => {
   const r = parseHash('#/decisions/abc?symbol=TNA&outcome=BUY')
   assert.deepEqual(r, {
     view: 'decisions',
+    tradeId: null,
     researchId: 'abc',
     symbol: null,
     tf: null,
@@ -39,6 +41,7 @@ test('parses chart route with tf, range, at and hide', () => {
   const r = parseHash('#/chart/FAZ?tf=5m&range=90&at=2026-12-14T18%3A23%3A31Z&hide=NEWS_ARRIVAL,KLINE_ALERT')
   assert.deepEqual(r, {
     view: 'chart',
+    tradeId: null,
     researchId: null,
     symbol: 'FAZ',
     tf: '5m',
@@ -145,4 +148,30 @@ test('chart tf and range reject injected or unknown values and accept allowliste
     assert.equal(r.range, range)
     assert.equal(formatHash(r), `#/chart/TMF?range=${range}`)
   }
+})
+
+test('parses and formats trades route with valid tradeId', () => {
+  const list = parseHash('#/trades')
+  assert.deepEqual(list, { ...defaultRoute(), view: 'trades', tradeId: null })
+  assert.equal(formatHash(list), '#/trades')
+
+  const id = 'TNA-20261211T160700Z'
+  const detail = parseHash(`#/trades/${id}`)
+  assert.deepEqual(detail, { ...defaultRoute(), view: 'trades', tradeId: id })
+  assert.equal(formatHash(detail), `#/trades/${id}`)
+
+  const opened = mergeRoute(list, { tradeId: 'FAZ-20261211T174000Z' })
+  assert.equal(formatHash(opened), '#/trades/FAZ-20261211T174000Z')
+  const closed = mergeRoute(opened, { tradeId: null })
+  assert.equal(formatHash(closed), '#/trades')
+})
+
+test('rejects tampered or invalid tradeId in trades route', () => {
+  for (const badHash of ['#/trades/..%2Fx', '#/trades/tna-20261211T160700Z', '#/trades/TNA-2026']) {
+    const r = parseHash(badHash)
+    assert.equal(r.view, 'trades')
+    assert.equal(r.tradeId, null)
+  }
+  assert.equal(formatHash({ ...defaultRoute(), view: 'trades', tradeId: '../x' }), '#/trades')
+  assert.equal(formatHash({ ...defaultRoute(), view: 'trades', tradeId: 'tna-20261211T160700Z' }), '#/trades')
 })

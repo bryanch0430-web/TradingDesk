@@ -172,3 +172,26 @@ export function formatBarTime(time, { timeframe, zone } = {}) {
   const p = taipeiParts(ms)
   return `${p.month}-${p.day} ${p.hour}:${p.minute}`
 }
+
+/** Elapsed duration between two zoned UTC ISO instants (or fromIso to nowMs when toIso is null). */
+export function formatDuration(fromIso, toIso, nowMs = Date.now()) {
+  const from = parseTime(fromIso)
+  if (!from || from.ms === undefined) return EMPTY
+  let toMs
+  if (toIso === null || toIso === undefined || toIso === '') {
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return EMPTY
+    toMs = nowMs
+  } else {
+    const to = parseTime(toIso)
+    if (!to || to.ms === undefined) return EMPTY
+    toMs = to.ms
+  }
+  const diffMs = toMs - from.ms
+  if (!Number.isFinite(diffMs) || diffMs < 0) return EMPTY
+  const mins = Math.floor(diffMs / 60000)
+  if (mins < 60) return `${mins} 分`
+  const hours = Math.floor(diffMs / 3600000)
+  if (hours < 48) return `${hours} 小時`
+  const days = Math.floor(diffMs / 86400000)
+  return `${days} 天`
+}

@@ -1,8 +1,9 @@
 // Pure hash-route parser and formatter (no React, no window access at import time).
 
-export const VIEWS = ['positions', 'decisions', 'chart']
+export const VIEWS = ['positions', 'trades', 'decisions', 'chart']
 export const VALID_TIMEFRAMES = new Set(['1d', '1h', '5m', '1m'])
 export const VALID_RANGES = new Set(['30', '90', '180', '500'])
+export const TRADE_ID_RE = /^[A-Z0-9.-]{1,10}-\d{8}T\d{6}Z$/
 const VALID_VIEWS = new Set(VIEWS)
 const DECISION_FILTER_KEYS = ['date', 'symbol', 'trigger_type', 'outcome']
 
@@ -13,6 +14,7 @@ export function emptyFilters() {
 export function defaultRoute() {
   return {
     view: 'positions',
+    tradeId: null,
     researchId: null,
     symbol: null,
     tf: null,
@@ -61,6 +63,14 @@ export function parseHash(hash) {
 
     const seg1 = rawSegs.length === 2 ? decodeURIComponent(rawSegs[1]) : ''
 
+    if (view === 'trades') {
+      return {
+        ...defaultRoute(),
+        view: 'trades',
+        tradeId: seg1 && TRADE_ID_RE.test(seg1) ? seg1 : null,
+      }
+    }
+
     if (view === 'decisions') {
       const filters = emptyFilters()
       for (const k of DECISION_FILTER_KEYS) {
@@ -102,6 +112,12 @@ export function formatHash(route) {
   const view = VALID_VIEWS.has(r.view) ? r.view : 'positions'
 
   if (view === 'positions') return '#/positions'
+
+  if (view === 'trades') {
+    return typeof r.tradeId === 'string' && TRADE_ID_RE.test(r.tradeId)
+      ? `#/trades/${encodeURIComponent(r.tradeId)}`
+      : '#/trades'
+  }
 
   if (view === 'decisions') {
     const base = typeof r.researchId === 'string' && r.researchId
@@ -147,6 +163,7 @@ export function mergeRoute(current, patch) {
 
   const next = {
     view: p.view !== undefined ? p.view : base.view,
+    tradeId: p.tradeId !== undefined ? (p.tradeId || null) : base.tradeId,
     researchId: p.researchId !== undefined ? (p.researchId || null) : base.researchId,
     symbol: p.symbol !== undefined ? (p.symbol || null) : base.symbol,
     tf: p.tf !== undefined ? (p.tf || null) : base.tf,

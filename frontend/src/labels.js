@@ -229,3 +229,33 @@ export function countArrivals(items, seenTopId) {
   const idx = items.findIndex((it) => it && it.research_id === seenTopId)
   return idx > 0 ? idx : 0
 }
+
+export const TRADE_STATUS = {
+  OPEN: '持倉中',
+  CLOSED: '已平倉',
+  INCOMPLETE: '紀錄不完整',
+}
+
+export const LEG_ROLE = {
+  entry: '進場',
+  add: '加碼',
+  reduce: '減碼',
+  exit: '出場',
+}
+
+const REASON_LABELS = {
+  NO_MARK: '缺少即時價格',
+  SELL_EXCEEDS_POSITION: '賣出數量超過持倉（成交紀錄不完整）',
+  NO_CACHED_BARS: '沒有快取的 K 線資料',
+}
+
+const NO_CLOSE_RE = /^NO_CLOSE:([^:]+):([^:]+)$/
+
+/** Map an API reason code (e.g. NO_MARK, NO_CLOSE:TNA:2026-12-11) to Traditional Chinese copy. */
+export function reasonText(code) {
+  if (typeof code !== 'string') return code == null ? '' : String(code)
+  if (Object.hasOwn(REASON_LABELS, code)) return REASON_LABELS[code]
+  const m = code.match(NO_CLOSE_RE)
+  if (m) return `${m[1]} ${m[2]} 缺少收盤價`
+  return code
+}

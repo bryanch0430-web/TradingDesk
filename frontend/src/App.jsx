@@ -8,6 +8,7 @@ import ErrorBoundary from './components/ErrorBoundary.jsx'
 import ChartView from './event_desk/ChartView.jsx'
 import DecisionsView from './event_desk/DecisionsView.jsx'
 import PositionsView from './event_desk/PositionsView.jsx'
+import TradesView from './event_desk/TradesView.jsx'
 
 const THEME_LABELS = { system: '主題：系統', light: '主題：淺色', dark: '主題：深色' }
 const THEME_NAMES = { system: '系統', light: '淺色', dark: '深色' }
@@ -165,6 +166,10 @@ export default function App() {
     navigate({ hidden }, { replace: true })
   }, [navigate])
 
+  const handleOpenTrade = useCallback((tradeId) => {
+    navigate({ view: 'trades', tradeId })
+  }, [navigate])
+
   const chartTarget = useMemo(() => ({
     symbol: route.symbol || '',
     timeframe: route.tf || '1d',
@@ -185,6 +190,14 @@ export default function App() {
             onClick={() => navigate({ view: 'positions' })}
           >
             持倉總覽
+          </button>
+          <button
+            type="button"
+            className={route.view === 'trades' ? 'active' : ''}
+            aria-current={route.view === 'trades' ? 'page' : undefined}
+            onClick={() => navigate({ view: 'trades', tradeId: null })}
+          >
+            交易紀錄
           </button>
           <button
             type="button"
@@ -252,6 +265,14 @@ export default function App() {
               onLocateChart={locateChart}
               autoRefresh={autoRefresh}
               universe={universe}
+            />
+          </ErrorBoundary>
+        )}
+        {route.view === 'trades' && (
+          <ErrorBoundary label="交易紀錄">
+            <TradesView
+              autoRefresh={autoRefresh}
+              onOpenTrade={handleOpenTrade}
             />
           </ErrorBoundary>
         )}

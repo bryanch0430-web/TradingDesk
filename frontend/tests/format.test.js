@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   show, num, signed, pct, tone, asPercent,
-  zonedToUtcMs, formatTaipei, formatTaipeiTime, formatBarTime,
+  zonedToUtcMs, formatTaipei, formatTaipeiTime, formatBarTime, formatDuration,
 } from '../src/format.js'
 
 test('missing values', () => {
@@ -113,4 +113,22 @@ test('time formatters reject junk', () => {
     if (typeof v !== 'string') assert.equal(formatBarTime(v, { timeframe: '1d' }), '—')
   }
   assert.equal(formatBarTime('not-a-date', { timeframe: '5m' }), '—')
+})
+
+test('formatDuration formats minutes, hours, days, open trades, and invalid inputs', () => {
+  assert.equal(formatDuration('2026-12-15T02:27:00Z', '2026-12-15T22:32:00Z'), '20 小時')
+  assert.equal(formatDuration('2026-12-11T16:07:00Z', '2026-12-14T18:24:00Z'), '3 天')
+  assert.equal(formatDuration('2026-12-15T10:00:00Z', '2026-12-15T10:45:00Z'), '45 分')
+  assert.equal(
+    formatDuration('2026-12-15T10:00:00Z', null, Date.parse('2026-12-15T10:45:00Z')),
+    '45 分',
+  )
+  assert.equal(
+    formatDuration('2026-12-15T10:00:00Z', null, Date.parse('2026-12-17T10:00:00Z')),
+    '2 天',
+  )
+  assert.equal(formatDuration('x', null), '—')
+  assert.equal(formatDuration(null, '2026-12-15T10:00:00Z'), '—')
+  assert.equal(formatDuration('2026-12-15T10:00:00Z', 'not-a-date'), '—')
+  assert.equal(formatDuration('2026-12-15T10:00:00Z', '2026-12-15T09:00:00Z'), '—')
 })

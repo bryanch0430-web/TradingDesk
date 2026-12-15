@@ -1,0 +1,62 @@
+import { num, signed, pct, tone } from '../../format.js'
+import { reasonText } from '../../labels.js'
+import KpiTile from '../../components/KpiTile.jsx'
+
+function formatMoney(usd) {
+  const s = signed(usd)
+  return s === '—' ? '—' : `USD ${s}`
+}
+
+function formatMoneyWithPct(usd, pctVal) {
+  const s = signed(usd)
+  if (s === '—') return '—'
+  const p = pct(pctVal, { sign: true, arrow: true })
+  return p === '—' ? `USD ${s}` : `USD ${s} (${p})`
+}
+
+export default function TradeSummary({ summary }) {
+  if (!summary || typeof summary !== 'object') return null
+
+  const reasons = Array.isArray(summary.reasons) ? summary.reasons.filter(Boolean) : []
+  const closedSub = summary.closed_count != null
+    ? summary.win_count != null && summary.loss_count != null
+      ? `已平倉 ${num(summary.closed_count)} 筆（勝 ${num(summary.win_count)} / 負 ${num(summary.loss_count)}）`
+      : `已平倉 ${num(summary.closed_count)} 筆`
+    : undefined
+  const openSub = summary.open_count != null ? `持倉中 ${num(summary.open_count)} 筆` : undefined
+
+  return (
+    <>
+      <div className="desk-kpi-grid">
+        <KpiTile
+          label="已實現損益"
+          value={formatMoney(summary.realized_usd)}
+          sub={closedSub}
+          tone={tone(summary.realized_usd)}
+        />
+        <KpiTile
+          label="未實現損益"
+          value={formatMoney(summary.unrealized_usd)}
+          sub={openSub}
+          tone={tone(summary.unrealized_usd)}
+        />
+        <KpiTile
+          label="交易損益合計"
+          value={formatMoneyWithPct(summary.cumulative_usd, summary.cumulative_pct)}
+          tone={tone(summary.cumulative_usd)}
+        />
+        <KpiTile
+          label="今日交易損益"
+          value={formatMoneyWithPct(summary.today_usd, summary.today_pct)}
+          tone={tone(summary.today_usd)}
+        />
+      </div>
+      <p className="muted">不含利息、股息・未扣佣金</p>
+      {reasons.length > 0 && (
+        <p className="muted">
+          備註：{reasons.map((code) => reasonText(code)).join('；')}
+        </p>
+      )}
+    </>
+  )
+}

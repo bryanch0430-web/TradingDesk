@@ -8,6 +8,9 @@ import {
   TRIGGER_LABELS,
   OUTCOME_LABELS,
   MARKER_META,
+  TRADE_STATUS,
+  LEG_ROLE,
+  reasonText,
   detailPollMs,
   countArrivals,
   watchTargetText,
@@ -131,4 +134,26 @@ test('shared label maps expose expected entries', () => {
   assert.equal(TRIGGER_LABELS.NEWS, '新聞即時觸發')
   assert.equal(OUTCOME_LABELS.RUNNING.tone, 'waiting')
   assert.equal(MARKER_META.AI_DECISION.glyph, '■')
+})
+
+test('TRADE_STATUS and LEG_ROLE expose expected labels', () => {
+  assert.deepEqual(TRADE_STATUS, {
+    OPEN: '持倉中',
+    CLOSED: '已平倉',
+    INCOMPLETE: '紀錄不完整',
+  })
+  assert.deepEqual(LEG_ROLE, {
+    entry: '進場',
+    add: '加碼',
+    reduce: '減碼',
+    exit: '出場',
+  })
+})
+
+test('reasonText translates known codes, NO_CLOSE patterns, and preserves unknown codes', () => {
+  assert.equal(reasonText('NO_MARK'), '缺少即時價格')
+  assert.equal(reasonText('SELL_EXCEEDS_POSITION'), '賣出數量超過持倉（成交紀錄不完整）')
+  assert.equal(reasonText('NO_CLOSE:TNA:2026-12-11'), 'TNA 2026-12-11 缺少收盤價')
+  assert.equal(reasonText('NO_CACHED_BARS'), '沒有快取的 K 線資料')
+  assert.equal(reasonText('UNKNOWN_CODE'), 'UNKNOWN_CODE')
 })
