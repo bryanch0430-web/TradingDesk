@@ -1,5 +1,6 @@
 import { num, show, formatTaipei } from '../../format.js'
 import { MARKER_META } from '../../labels.js'
+import InfoTip from '../../components/InfoTip.jsx'
 
 export default function MarkerTable({
   allKindsHidden,
@@ -56,7 +57,12 @@ export default function MarkerTable({
                       <span style={{ color: meta.color }}>{meta.glyph}</span> {meta.label}
                     </td>
                     <td className="nowrap">{formatTaipei(m.time_utc)}</td>
-                    <td className="clip" title={show(m.label)}>{show(m.label)}</td>
+                    <td className="clip-cell">
+                      <div className="clip-with-tip">
+                        <span className="clip">{show(m.label)}</span>
+                        {m.label && <InfoTip text={show(m.label)} label="完整事件說明" />}
+                      </div>
+                    </td>
                     <td className="num">{num(m.decision_ref_price)}</td>
                     <td className="num">{num(m.limit_price)}</td>
                     <td className="num">{num(m.fill_price)}</td>

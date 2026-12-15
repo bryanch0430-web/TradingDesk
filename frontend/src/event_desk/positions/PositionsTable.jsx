@@ -1,5 +1,6 @@
 import { num, signed, pct, tone, show, formatTaipeiTime } from '../../format.js'
 import StateBlock from '../../components/StateBlock.jsx'
+import InfoTip from '../../components/InfoTip.jsx'
 
 function missingFieldRes(res) {
   return { ...(res || {}), data: null, loading: false, error: '資料缺少此欄位' }
@@ -29,7 +30,13 @@ export default function PositionsTable({ overview, onLocateChart }) {
                 <th>主題</th>
                 <th className="num">數量</th>
                 <th className="num">平均成本</th>
-                <th className="num" title="開盤時間為出場監控每 20 秒取得的即時買價；其他時間為最新日線收盤">現價</th>
+                <th className="num">
+                  現價{' '}
+                  <InfoTip
+                    text="開盤時間為出場監控每 20 秒取得的即時買價；其他時間為最新日線收盤"
+                    label="現價資料來源說明"
+                  />
+                </th>
                 <th className="num">市值 (USD)</th>
                 <th className="num">權重 %</th>
                 <th className="num">未實現損益</th>

@@ -6,6 +6,7 @@ import { placeMarkers, focusIndex } from '../chartLogic.js'
 import SyncStatus from '../components/SyncStatus.jsx'
 import StateBlock from '../components/StateBlock.jsx'
 import Chip from '../components/Chip.jsx'
+import InfoTip from '../components/InfoTip.jsx'
 import MtfPanel from './chart/MtfPanel.jsx'
 import KlineChart from './chart/KlineChart.jsx'
 import { positionLines } from './chart/positionLines.js'
@@ -13,6 +14,7 @@ import MarkerTable from './chart/MarkerTable.jsx'
 
 const MARKER_KINDS = Object.keys(MARKER_META)
 const EMPTY_ARRAY = []
+const RANGE_OPTIONS = ['30', '90', '180', '500']
 
 const TIMEFRAME_BUTTONS = [
   ['1d', '日 K (1D)'],
@@ -36,20 +38,28 @@ function focusTimeLabel(isoUtc) {
   return /^\d{2}:\d{2}:\d{2}$/.test(t) ? t.slice(0, 5) : t
 }
 
-export default function ChartView({ target, onChangeSymbol, onOpenDecision, autoRefresh = true, universe }) {
+export default function ChartView({
+  target,
+  onChangeSymbol,
+  onChangeTimeframe,
+  onChangeRange,
+  onChangeHidden,
+  onOpenDecision,
+  autoRefresh = true,
+  universe,
+}) {
   const universeEtfs = universe?.data?.etfs
   const etfs = useMemo(
     () => (Array.isArray(universeEtfs) ? universeEtfs.map((e) => e.symbol) : []),
     [universeEtfs],
   )
   const symbol = target?.symbol || etfs[0] || ''
-  const targetTimeframe = target?.timeframe
-  const focusTimeUtc = target?.focusTimeUtc
-  const researchId = target?.researchId
-  const [timeframe, setTimeframe] = useState(targetTimeframe || '1d')
-  const [prevTargetTimeframe, setPrevTargetTimeframe] = useState(targetTimeframe)
-  const [limit, setLimit] = useState('90')
-  const [hiddenKinds, setHiddenKinds] = useState({})
+  const timeframe = target?.timeframe || '1d'
+  const limit = target?.range || '90'
+  const focusTimeUtc = target?.focusTimeUtc || null
+  const researchId = target?.researchId || null
+  const hiddenList = Array.isArray(target?.hidden) ? target.hidden : EMPTY_ARRAY
+  const hiddenSet = useMemo(() => new Set(hiddenList), [hiddenList])
   const [crosshairIdx, setCrosshairIdx] = useState(null)
   const [selectedMarkerKey, setSelectedMarkerKey] = useState(null)
 
@@ -68,8 +78,8 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
   const zone = d?.timezone
 
   const visibleMarkers = useMemo(
-    () => allMarkers.filter((m) => !hiddenKinds[m.kind]),
-    [allMarkers, hiddenKinds],
+    () => allMarkers.filter((m) => !hiddenSet.has(m.kind)),
+    [allMarkers, hiddenSet],
   )
 
   const { placed, outside } = useMemo(
@@ -118,11 +128,6 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
     return new Set()
   }, [selectedMarkerKey, focusedBarIdx, focusTimeUtc, researchId, markerItems])
 
-  if (targetTimeframe !== prevTargetTimeframe) {
-    setPrevTargetTimeframe(targetTimeframe)
-    if (targetTimeframe) setTimeframe(targetTimeframe)
-  }
-
   const focusSpec = d?.available && bars.length > 0 && focusTimeUtc ? viewKey : null
   if (viewKey !== prevViewKey) {
     setPrevViewKey(viewKey)
@@ -134,8 +139,19 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
     if (focusSpec) setCrosshairIdx(focusedBarIdx >= 0 ? focusedBarIdx : null)
   }
 
-  const allKindsHidden = MARKER_KINDS.every((k) => Boolean(hiddenKinds[k]))
-  const toggleKind = (kind) => setHiddenKinds((prev) => ({ ...prev, [kind]: !prev[kind] }))
+  const allKindsHidden = MARKER_KINDS.every((k) => hiddenSet.has(k))
+  const toggleKind = (kind) => {
+    const next = new Set(hiddenSet)
+    if (next.has(kind)) next.delete(kind)
+    else next.add(kind)
+    const ordered = MARKER_KINDS.filter((k) => next.has(k))
+    for (const k of next) {
+      if (!MARKER_KINDS.includes(k)) ordered.push(k)
+    }
+    onChangeHidden?.(ordered)
+  }
+  const setTimeframe = (tf) => onChangeTimeframe?.(tf)
+  const setLimit = (r) => onChangeRange?.(r)
   const showFocusOutside = Boolean(d?.available && focusTimeUtc && focusedBarIdx < 0)
   const handleSelectRow = (key, barIndex) => {
     setSelectedMarkerKey(key)
@@ -172,6 +188,7 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
           <label>
             區間{' '}
             <select value={limit} onChange={(e) => setLimit(e.target.value)}>
+              {!RANGE_OPTIONS.includes(limit) && <option value={limit}>{limit} 根</option>}
               <option value="30">30 根</option>
               <option value="90">90 根</option>
               <option value="180">180 根</option>
@@ -208,10 +225,13 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
                 <div className="desk-status-row compact">
                   <span className="muted">AI K線追蹤：</span>
                   {d.watches.map((w) => (
-                    <Chip key={w.watch_id} tone="waiting" title={w.note || ''}>
-                      {watchTargetText({ timeframe: w.timeframe, condition: w.condition, target_price: w.target_price, target_pct: w.target_pct })}
-                      {w.note ? ` · ${w.note}` : ''}
-                    </Chip>
+                    <span key={w.watch_id} className="inline-tip-wrap">
+                      <Chip tone="waiting">
+                        {watchTargetText({ timeframe: w.timeframe, condition: w.condition, target_price: w.target_price, target_pct: w.target_pct })}
+                        {w.note ? ` · ${w.note}` : ''}
+                      </Chip>
+                      {w.note && <InfoTip text={w.note} label="AI 追蹤備註" />}
+                    </span>
                   ))}
                 </div>
               )}
@@ -237,12 +257,22 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
                     </Chip>
                   )}
                   {d.position.exit_by_utc && (
-                    <Chip tone="waiting" title="計畫持有的最後一個交易日，收盤前由程式提醒 AI 出場；若仍持有，下一個交易日開盤再觸發時間停損">
-                      收盤前出場 {formatTaipei(d.position.exit_by_utc)} 起
-                    </Chip>
+                    <span className="inline-tip-wrap">
+                      <Chip tone="waiting">
+                        收盤前出場 {formatTaipei(d.position.exit_by_utc)} 起
+                      </Chip>
+                      <InfoTip
+                        text="計畫持有的最後一個交易日，收盤前由程式提醒 AI 出場；若仍持有，下一個交易日開盤再觸發時間停損"
+                        label="收盤前出場說明"
+                      />
+                    </span>
                   )}
-                  <span className="muted" title="出場由程式每 20 秒檢查；觸發後由 AI 決定是否賣出。圖上只畫落在目前價格範圍內的線。">
+                  <span className="muted inline-tip-wrap">
                     (程式每 20 秒檢查)
+                    <InfoTip
+                      text="出場由程式每 20 秒檢查；觸發後由 AI 決定是否賣出。圖上只畫落在目前價格範圍內的線。"
+                      label="出場檢查與價格線說明"
+                    />
                   </span>
                 </div>
               )}
@@ -264,7 +294,7 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
                   <div className="desk-legend">
                     {Object.entries(MARKER_META).map(([k, meta]) => (
                       <label key={k} className="legend-item">
-                        <input type="checkbox" checked={!hiddenKinds[k]} onChange={() => toggleKind(k)} />
+                        <input type="checkbox" checked={!hiddenSet.has(k)} onChange={() => toggleKind(k)} />
                         <span style={{ color: meta.color }}>{meta.glyph}</span> {meta.label}
                       </label>
                     ))}

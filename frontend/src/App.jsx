@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import useFetch from './useFetch.js'
+import useHashRoute from './useHashRoute.js'
+import { emptyFilters } from './route.js'
 import { THEMES, THEME_STORAGE_KEY, readStoredTheme, resolveTheme } from './theme.js'
 import ApiBanner from './components/ApiBanner.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
@@ -8,6 +10,7 @@ import DecisionsView from './event_desk/DecisionsView.jsx'
 import PositionsView from './event_desk/PositionsView.jsx'
 
 const THEME_LABELS = { system: '主題：系統', light: '主題：淺色', dark: '主題：深色' }
+const THEME_NAMES = { system: '系統', light: '淺色', dark: '深色' }
 
 function readAutoRefresh() {
   try {
@@ -38,67 +41,154 @@ export default function App() {
     try { window.localStorage.setItem('desk-auto-refresh', autoRefresh ? '1' : '0') } catch { /* storage unavailable */ }
   }, [autoRefresh])
   const cycleTheme = () => setTheme((t) => THEMES[(THEMES.indexOf(t) + 1) % THEMES.length])
-  const [subView, setSubView] = useState('positions')
-  const [selectedResearchId, setSelectedResearchId] = useState(null)
-  const [chartTarget, setChartTarget] = useState({
-    symbol: '',
-    timeframe: '1d',
-    focusTimeUtc: null,
-    researchId: null,
+  const [route, navigate] = useHashRoute()
+  const lastDecisionsRef = useRef({
+    researchId: route.view === 'decisions' ? route.researchId : null,
+    filters: route.view === 'decisions' ? { ...route.filters } : emptyFilters(),
+  })
+  const lastChartRef = useRef({
+    symbol: route.view === 'chart' ? route.symbol : null,
+    tf: route.view === 'chart' ? route.tf : null,
+    range: route.view === 'chart' ? route.range : null,
+    at: route.view === 'chart' ? route.at : null,
+    hidden: route.view === 'chart' ? [...route.hidden] : [],
   })
 
-  const openDecision = (researchId) => {
-    if (!researchId) return
-    setSelectedResearchId(researchId)
-    setSubView('history')
-  }
+  useEffect(() => {
+    if (route.view === 'decisions') {
+      lastDecisionsRef.current = {
+        researchId: route.researchId,
+        filters: { ...route.filters },
+      }
+    } else if (route.view === 'chart') {
+      lastChartRef.current = {
+        symbol: route.symbol,
+        tf: route.tf,
+        range: route.range,
+        at: route.at,
+        hidden: [...route.hidden],
+      }
+    }
+  }, [route])
 
-  const locateChart = ({ symbol, focusTimeUtc = null, researchId = null, timeframe = '1d' }) => {
+  const openDecision = useCallback((researchId) => {
+    if (!researchId) return
+    navigate({
+      view: 'decisions',
+      researchId,
+      filters: lastDecisionsRef.current.filters,
+    })
+  }, [navigate])
+
+  const locateChart = useCallback(({ symbol, focusTimeUtc = null, timeframe = null }) => {
     if (!symbol) return
-    setChartTarget({ symbol, timeframe, focusTimeUtc, researchId })
-    setSubView('chart')
-  }
+    navigate({
+      view: 'chart',
+      symbol,
+      tf: timeframe || lastChartRef.current.tf || null,
+      range: lastChartRef.current.range || null,
+      at: focusTimeUtc || null,
+      hidden: lastChartRef.current.hidden || [],
+    })
+  }, [navigate])
+
+  const handleSelectResearchId = useCallback((researchId, opts) => {
+    navigate({ researchId }, opts)
+  }, [navigate])
+
+  const handleChangeFilter = useCallback((key, value) => {
+    navigate({ filters: { [key]: value } }, { replace: true })
+  }, [navigate])
+
+  const handleChangeSymbol = useCallback((sym) => {
+    navigate({ symbol: sym, at: null })
+  }, [navigate])
+
+  const handleChangeTimeframe = useCallback((tf) => {
+    navigate({ tf }, { replace: true })
+  }, [navigate])
+
+  const handleChangeRange = useCallback((range) => {
+    navigate({ range }, { replace: true })
+  }, [navigate])
+
+  const handleChangeHidden = useCallback((hidden) => {
+    navigate({ hidden }, { replace: true })
+  }, [navigate])
+
+  const chartTarget = useMemo(() => ({
+    symbol: route.symbol || '',
+    timeframe: route.tf || '1d',
+    range: route.range || '90',
+    focusTimeUtc: route.at,
+    hidden: route.hidden,
+  }), [route.symbol, route.tf, route.range, route.at, route.hidden])
 
   return (
     <div className="app">
       <header>
         <h1>槓桿 ETF 事件交易台</h1>
         <div className="header-right">
-        <nav>
+        <nav aria-label="主導覽">
           <button
-            className={subView === 'positions' ? 'active' : ''}
-            onClick={() => setSubView('positions')}
+            type="button"
+            className={route.view === 'positions' ? 'active' : ''}
+            aria-current={route.view === 'positions' ? 'page' : undefined}
+            onClick={() => navigate({ view: 'positions' })}
           >
             持倉總覽
           </button>
           <button
-            className={subView === 'history' ? 'active' : ''}
-            onClick={() => setSubView('history')}
+            type="button"
+            className={route.view === 'decisions' ? 'active' : ''}
+            aria-current={route.view === 'decisions' ? 'page' : undefined}
+            onClick={() => navigate({
+              view: 'decisions',
+              researchId: lastDecisionsRef.current.researchId,
+              filters: lastDecisionsRef.current.filters,
+            })}
           >
             決策歷史與詳情
           </button>
           <button
-            className={subView === 'chart' ? 'active' : ''}
-            onClick={() => setSubView('chart')}
+            type="button"
+            className={route.view === 'chart' ? 'active' : ''}
+            aria-current={route.view === 'chart' ? 'page' : undefined}
+            onClick={() => navigate({
+              view: 'chart',
+              symbol: lastChartRef.current.symbol,
+              tf: lastChartRef.current.tf,
+              range: lastChartRef.current.range,
+              at: lastChartRef.current.at,
+              hidden: lastChartRef.current.hidden,
+            })}
           >
             K 線圖與標記
           </button>
         </nav>
         <button
+          type="button"
           className={`theme-toggle${autoRefresh ? ' active-btn' : ''}`}
+          aria-pressed={autoRefresh}
           onClick={() => setAutoRefresh((v) => !v)}
           title="背景自動同步持倉、稽核紀錄與 K 線圖"
         >
           {autoRefresh ? '自動更新：開' : '自動更新：暫停'}
         </button>
-        <button className="theme-toggle" onClick={cycleTheme} title="切換淺色 / 深色 / 跟隨系統">
+        <button
+          type="button"
+          className="theme-toggle"
+          onClick={cycleTheme}
+          aria-label={`切換主題，目前：${THEME_NAMES[theme]}`}
+          title="切換淺色 / 深色 / 跟隨系統"
+        >
           {THEME_LABELS[theme]}
         </button>
         </div>
       </header>
       <ApiBanner />
       <main>
-        {subView === 'positions' && (
+        {route.view === 'positions' && (
           <ErrorBoundary label="持倉總覽">
             <PositionsView
               onOpenDecision={openDecision}
@@ -108,22 +198,27 @@ export default function App() {
             />
           </ErrorBoundary>
         )}
-        {subView === 'history' && (
+        {route.view === 'decisions' && (
           <ErrorBoundary label="決策歷史與詳情">
             <DecisionsView
-              selectedResearchId={selectedResearchId}
-              onSelectResearchId={setSelectedResearchId}
+              selectedResearchId={route.researchId}
+              filters={route.filters}
+              onSelectResearchId={handleSelectResearchId}
+              onChangeFilter={handleChangeFilter}
               onLocateChart={locateChart}
               autoRefresh={autoRefresh}
               universe={universe}
             />
           </ErrorBoundary>
         )}
-        {subView === 'chart' && (
+        {route.view === 'chart' && (
           <ErrorBoundary label="K 線圖與標記">
             <ChartView
               target={chartTarget}
-              onChangeSymbol={(sym) => setChartTarget((t) => ({ ...t, symbol: sym, focusTimeUtc: null, researchId: null }))}
+              onChangeSymbol={handleChangeSymbol}
+              onChangeTimeframe={handleChangeTimeframe}
+              onChangeRange={handleChangeRange}
+              onChangeHidden={handleChangeHidden}
               onOpenDecision={openDecision}
               autoRefresh={autoRefresh}
               universe={universe}

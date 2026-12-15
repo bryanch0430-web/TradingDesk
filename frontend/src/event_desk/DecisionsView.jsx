@@ -1,23 +1,27 @@
 import { useEffect, useRef, useState } from 'react'
 import useFetch from '../useFetch.js'
+import { emptyFilters } from '../route.js'
 import { countArrivals } from '../labels.js'
 import DecisionList from './decisions/DecisionList.jsx'
 import DecisionDetail from './decisions/DecisionDetail.jsx'
 
+const DEFAULT_FILTERS = emptyFilters()
+
 export default function DecisionsView({
   selectedResearchId,
+  filters = DEFAULT_FILTERS,
   onSelectResearchId,
+  onChangeFilter,
   onLocateChart,
   autoRefresh = true,
   universe,
 }) {
-  const [filters, setFilters] = useState({ date: '', symbol: '', triggerType: '', outcome: '' })
   const etfs = Array.isArray(universe?.data?.etfs) ? universe.data.etfs.map((e) => e.symbol) : []
 
   const qs = new URLSearchParams()
   if (filters.date) qs.set('date', filters.date)
   if (filters.symbol) qs.set('symbol', filters.symbol)
-  if (filters.triggerType) qs.set('trigger_type', filters.triggerType)
+  if (filters.trigger_type) qs.set('trigger_type', filters.trigger_type)
   if (filters.outcome) qs.set('outcome', filters.outcome)
   const listUrl = `/api/desk/decisions${qs.toString() ? `?${qs.toString()}` : ''}`
 
@@ -38,7 +42,7 @@ export default function DecisionsView({
     }
     if (!autoSelectedRef.current && topId) {
       autoSelectedRef.current = true
-      onSelectResearchId?.(topId)
+      onSelectResearchId?.(topId, { replace: true })
     }
   }, [selectedResearchId, topId, onSelectResearchId])
 
@@ -51,7 +55,7 @@ export default function DecisionsView({
   const arrivals = countArrivals(items, seenTopId)
 
   const handleChangeFilter = (key, value) => {
-    setFilters((prev) => ({ ...prev, [key]: value }))
+    onChangeFilter?.(key, value)
   }
 
   const handleJumpArrivals = () => {

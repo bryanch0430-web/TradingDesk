@@ -3,6 +3,7 @@ import { OUTCOME_LABELS, TRIGGER_LABELS } from '../../labels.js'
 import StateBlock from '../../components/StateBlock.jsx'
 import SyncStatus from '../../components/SyncStatus.jsx'
 import Chip from '../../components/Chip.jsx'
+import InfoTip from '../../components/InfoTip.jsx'
 
 function summarizeRun(r) {
   const decs = r.decisions || []
@@ -55,12 +56,15 @@ export default function DecisionList({
             ETF{' '}
             <select value={filters.symbol} onChange={(e) => onChangeFilter('symbol', e.target.value)}>
               <option value="">全部</option>
+              {filters.symbol && !etfs.includes(filters.symbol) && (
+                <option value={filters.symbol}>{filters.symbol}</option>
+              )}
               {etfs.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
           </label>
           <label>
             觸發來源{' '}
-            <select value={filters.triggerType} onChange={(e) => onChangeFilter('triggerType', e.target.value)}>
+            <select value={filters.trigger_type} onChange={(e) => onChangeFilter('trigger_type', e.target.value)}>
               <option value="">全部</option>
               {Object.entries(TRIGGER_LABELS).map(([k, label]) => (
                 <option key={k} value={k}>{label}</option>
@@ -119,7 +123,12 @@ export default function DecisionList({
                     <td>
                       <div className="decision-summary-cell">
                         <b>{summarizeRun(r)}</b>
-                        {r.headline && <div className="muted clip" title={r.headline}>{r.headline}</div>}
+                        {r.headline && (
+                          <div className="clip-with-tip">
+                            <span className="muted clip">{r.headline}</span>
+                            <InfoTip text={r.headline} label="完整標題" />
+                          </div>
+                        )}
                       </div>
                     </td>
                     <td className="center">

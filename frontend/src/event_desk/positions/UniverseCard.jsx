@@ -2,6 +2,7 @@ import { num, pct, tone, show } from '../../format.js'
 import SyncStatus from '../../components/SyncStatus.jsx'
 import StateBlock from '../../components/StateBlock.jsx'
 import Chip from '../../components/Chip.jsx'
+import InfoTip from '../../components/InfoTip.jsx'
 
 function missingFieldRes(res) {
   return { ...(res || {}), data: null, loading: false, error: '資料缺少此欄位' }
@@ -74,8 +75,18 @@ export default function UniverseCard({ universe, onLocateChart }) {
                     {e.intraday_1m_available
                       ? <Chip tone="ok">可用</Chip>
                       : e.intraday_1m_checked
-                        ? <Chip tone="bad" title={e.intraday_reason}>不可用 (僅日K)</Chip>
-                        : <Chip tone="neutral" title={e.intraday_reason}>尚未查詢</Chip>}
+                        ? (
+                          <span className="inline-tip-wrap">
+                            <Chip tone="bad">不可用 (僅日K)</Chip>
+                            <InfoTip text={e.intraday_reason} label="盤中 1 分 K 不可用原因" />
+                          </span>
+                        )
+                        : (
+                          <span className="inline-tip-wrap">
+                            <Chip tone="neutral">尚未查詢</Chip>
+                            <InfoTip text={e.intraday_reason} label="盤中 1 分 K 狀態說明" />
+                          </span>
+                        )}
                   </td>
                 </tr>
               ))}
