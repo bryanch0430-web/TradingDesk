@@ -153,6 +153,16 @@ def test_summarize_no_today_row_and_counts():
     assert s["realized_usd"] == "-134.76" and s["cumulative_usd"] == "-134.76"
 
 
+def test_summarize_cumulative_pct_uses_baseline_nlv():
+    fills = [
+        f("FAZ", "BUY", 10, "10", "2026-12-11T16:07:00+00:00", "c", "o3", "f3"),
+        f("FAZ", "SELL", 10, "11", "2026-12-14T18:24:00+00:00", "d", "o4", "f4"),
+    ]
+    ts = trades.build_trades(fills, {})
+    s = trades.summarize(ts, [], "2026-12-15", baseline_nlv=D("1000"))
+    assert s["cumulative_usd"] == "10.00" and s["cumulative_pct"] == "1.00"
+
+
 def test_list_fills_returns_inserted_fills(tmp_path):
     store = store_mod.DeskStore(tmp_path / "x.db")
     now = dt.datetime(2026, 12, 1, 15, 0, 0, tzinfo=dt.timezone.utc)

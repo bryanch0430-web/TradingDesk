@@ -344,7 +344,9 @@ def day_series(
     return rows
 
 
-def summarize(trades: list[dict], days: list[dict], today_ny: str) -> dict:
+def summarize(
+    trades: list[dict], days: list[dict], today_ny: str, *, baseline_nlv: Decimal | None = None
+) -> dict:
     realized = _ZERO
     unrealized: Decimal | None = _ZERO
     reasons: list[str] = []
@@ -372,6 +374,8 @@ def summarize(trades: list[dict], days: list[dict], today_ny: str) -> dict:
     cumulative = None if unrealized is None else realized + unrealized
     today_row = next((d for d in days if d["date"] == today_ny), None)
     cum_pct = days[0]["cum_pnl_pct"] if days else None
+    if baseline_nlv is not None:
+        cum_pct = _pct(cumulative, baseline_nlv)
     for d in days:
         for r in d["reasons"]:
             if r not in reasons:

@@ -2368,6 +2368,36 @@ class DeskStore:
                     break
             return out
 
+    def get_decision_briefs(self, research_ids: list[str], symbol: str) -> dict[str, dict]:
+        """Short decision summary per research id, for the symbol's entry in decisions_json. Read-only.
+
+        Ids with no research_runs row are absent from the result."""
+        out: dict[str, dict] = {}
+        sym = symbol.upper()
+        for rid in dict.fromkeys(i for i in research_ids if i):
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT research_id, trigger_type, started_utc, decisions_json FROM research_runs "
+                    "WHERE research_id = ?",
+                    (rid,),
+                ).fetchone()
+            if row is None:
+                continue
+            decisions = _jload(row["decisions_json"], [])
+            match = next(
+                (d for d in decisions if isinstance(d, dict) and str(d.get("symbol") or "").upper() == sym), None
+            )
+            rationale = match.get("rationale") if match else None
+            out[rid] = {
+                "research_id": row["research_id"],
+                "trigger_type": row["trigger_type"],
+                "started_utc": row["started_utc"],
+                "action": match.get("action") if match else None,
+                "size_pct": match.get("size_pct") if match else None,
+                "rationale": str(rationale)[:140] if rationale is not None else None,
+            }
+        return out
+
     def get_research_detail(self, research_id: str) -> dict | None:
         with self._lock:
             r = self._conn.execute("SELECT * FROM research_runs WHERE research_id = ?", (research_id,)).fetchone()

@@ -31,6 +31,7 @@ from event_desk import (
     taxonomy,
 )
 from event_desk import store as store_mod
+from event_desk import trades as trades_mod
 from event_desk.market_data import MarketDataService
 
 Q2 = Decimal("0.01")
@@ -52,6 +53,31 @@ def _sma_series(closes: list[Decimal], window: int) -> list[str | None]:
 
 
 LIVE_MARK_MAX_AGE_S = 120  # the exit monitor refreshes the mark every 20 s in RTH; older than this -> daily close
+
+
+def _position_mark(sym: str, store: store_mod.DeskStore, market_data: MarketDataService, now_utc: dt.datetime) -> dict:
+    """Latest price for a held symbol: the daily close, replaced by a fresh stored live bid.
+
+    Shared by the overview and the trades routes. Read-only; excluded symbols get no price."""
+    price: Decimal | None = None
+    price_date: str | None = None
+    source: str | None = None
+    price_utc: str | None = None
+    if release_guard.is_excluded(sym):
+        return {"price": None, "source": None, "price_date": None, "price_utc": None}
+    bars = market_data.get_daily_bars(sym)
+    if bars:
+        price, price_date, source = bars[-1].c, bars[-1].d.isoformat(), "daily_close"
+    # In RTH the exit monitor stores a live bid every exits_poll_seconds: use it while fresh (no quote call here)
+    mark = store.get_latest_mark(sym)
+    if mark and mark.get("source") == "live_bid" and mark.get("utc"):
+        try:
+            age_s = (now_utc - settings.parse_utc(mark["utc"])).total_seconds()
+            if -60 <= age_s <= LIVE_MARK_MAX_AGE_S:
+                price, source, price_utc = _dec(mark["price"]), "live_bid", mark["utc"]
+        except (ValueError, TypeError, ArithmeticError):
+            pass
+    return {"price": price, "source": source, "price_date": price_date, "price_utc": price_utc}
 
 
 def _build_overview(
@@ -98,20 +124,8 @@ def _build_overview(
         sym = str(p.get("symbol") or "").upper()
         qty = _dec(p.get("quantity") or 0)
         avg_cost = _dec(p["avg_cost"]) if p.get("avg_cost") is not None else None
-        bars = [] if release_guard.is_excluded(sym) else market_data.get_daily_bars(sym)
-        last_px = bars[-1].c if bars else None
-        last_date = bars[-1].d.isoformat() if bars else None
-        price_source = "daily_close" if last_px is not None else None
-        price_utc = None
-        # In RTH the exit monitor stores a live bid every exits_poll_seconds: use it while fresh (no quote call here)
-        mark = None if release_guard.is_excluded(sym) else store.get_latest_mark(sym)
-        if mark and mark.get("source") == "live_bid" and mark.get("utc"):
-            try:
-                age_s = (now_utc - settings.parse_utc(mark["utc"])).total_seconds()
-                if -60 <= age_s <= LIVE_MARK_MAX_AGE_S:
-                    last_px, price_source, price_utc = _dec(mark["price"]), "live_bid", mark["utc"]
-            except (ValueError, TypeError, ArithmeticError):
-                pass
+        pm = _position_mark(sym, store, market_data, now_utc)
+        last_px, last_date, price_source, price_utc = pm["price"], pm["price_date"], pm["source"], pm["price_utc"]
         mv = (qty * last_px).quantize(Q2) if last_px is not None else None
         weight_pct = ((mv / nlv) * Decimal(100)).quantize(Q2) if (mv is not None and nlv > 0) else None
         unr_pnl = (
@@ -362,6 +376,85 @@ def _build_chart(
     }
 
 
+def _trades_context(store: store_mod.DeskStore, market_data: MarketDataService, now_utc: dt.datetime) -> dict:
+    """Trades, daily series and summary rebuilt from stored fills. Read-only: no writes, no broker."""
+    fills = [f for f in store.list_fills() if not release_guard.is_excluded(str(f.get("symbol") or ""))]
+    first = trades_mod.build_trades(fills, {})
+    marks = {}
+    for sym in {t["symbol"] for t in first if t["status"] == "OPEN"}:
+        marks[sym] = _position_mark(sym, store, market_data, now_utc)["price"]
+    rows = trades_mod.build_trades(fills, marks)
+    closes: dict[str, dict[str, Decimal]] = {}
+    for sym in {str(f["symbol"]) for f in fills}:
+        closes[sym] = {b.d.isoformat(): b.c for b in market_data.get_daily_bars(sym)}
+    today_ny = now_utc.astimezone(settings.NY).date().isoformat()
+    nlv_rows = store.list_daily_pnl(limit=365)
+    days = trades_mod.day_series(fills, closes, today_ny, marks, nlv_rows)
+    baseline = None
+    dated = [r for r in nlv_rows if r.get("trade_date") and r.get("nlv_usd") is not None]
+    if dated:
+        baseline = Decimal(str(min(dated, key=lambda r: r["trade_date"])["nlv_usd"]))
+    summary = trades_mod.summarize(rows, days, today_ny, baseline_nlv=baseline)
+    return {"trades": rows, "days": days, "summary": summary}
+
+
+_TRADE_PAD = {"5m": dt.timedelta(minutes=30), "1h": dt.timedelta(hours=6), "1d": dt.timedelta(days=3)}
+
+
+def _trade_bars(trade: dict, store: store_mod.DeskStore, market_data: MarketDataService, now_utc: dt.datetime) -> dict:
+    """Bars around one trade, from caches only (is_replay=True reads mtf_bars and never fetches)."""
+    sym = trade["symbol"]
+    opened = settings.parse_utc(trade["opened_utc"])
+    end_trade = settings.parse_utc(trade["closed_utc"]) if trade["closed_utc"] else now_utc
+    span = end_trade - opened
+    tf = "5m" if span <= dt.timedelta(days=2) else ("1h" if span <= dt.timedelta(days=20) else "1d")
+    pad = max(span * 0.15, _TRADE_PAD[tf])
+    start, end = opened - pad, end_trade + pad
+    out_bars: list[dict] = []
+    timezone = "America/New_York"
+    if tf == "1d":
+        lo, hi = start.astimezone(settings.NY).date(), end.astimezone(settings.NY).date()
+        daily = market_data.get_daily_bars(sym)
+        closes = [b.c for b in daily]
+        sma20 = _sma_series(closes, 20)
+        sma50 = _sma_series(closes, 50)
+        for b, s20, s50 in zip(daily, sma20, sma50, strict=True):
+            if lo <= b.d <= hi:
+                out_bars.append(
+                    {
+                        "time": b.d.isoformat(),
+                        "open": str(b.o),
+                        "high": str(b.h),
+                        "low": str(b.lo),
+                        "close": str(b.c),
+                        "volume": str(b.v),
+                        "sma20": s20,
+                        "sma50": s50,
+                    }
+                )
+    else:
+        cutoff = min(end, now_utc)
+        res = market_data.get_timeframe_bars(sym, tf, now_utc, limit=3000, as_of_utc=cutoff, is_replay=True)
+        timezone = res.timezone
+        sma20 = mtf.sma_series([_dec(b["close"]) for b in res.bars], 20)
+        vwap = mtf.vwap_series(res.bars) if tf == "5m" else [None] * len(res.bars)
+        for b, s20, vw in zip(res.bars, sma20, vwap, strict=True):
+            if start <= settings.parse_utc(b["bar_utc"]) <= end:
+                out_bars.append(
+                    {
+                        "time": b["bar_utc"],
+                        "open": b["open"],
+                        "high": b["high"],
+                        "low": b["low"],
+                        "close": b["close"],
+                        "volume": b["volume"],
+                        "sma20": s20,
+                        "vwap": vw,
+                    }
+                )
+    return {"bars": out_bars, "timeframe": tf, "timezone": timezone}
+
+
 def _position_overlay(sym: str, store: store_mod.DeskStore, cfg: dict, now_utc: dt.datetime) -> dict | None:
     """Held quantity and exit-plan levels for the K-line chart, from the latest stored holdings snapshot.
 
@@ -578,6 +671,56 @@ def handle_request(
             "match_reasons": reasons,
             "event_id": ev_id,
         }
+
+    if method == "GET" and path == "/api/desk/trades":
+        lim_raw = (query.get("limit") or ["100"])[0]
+        limit = max(1, min(500, int(lim_raw))) if lim_raw.isdigit() else 100
+        ctx = _trades_context(store, md, now_utc)
+        return 200, release_guard.scrub(
+            {"summary": ctx["summary"], "days": ctx["days"], "items": ctx["trades"][:limit]}
+        )
+
+    if method == "GET" and path.startswith("/api/desk/trades/"):
+        tid = urllib.parse.unquote(path[len("/api/desk/trades/") :])
+        if not trades_mod.TRADE_ID_RE.match(tid):
+            return 404, {"detail": "trade not found"}
+        ctx = _trades_context(store, md, now_utc)
+        trade = next((t for t in ctx["trades"] if t["trade_id"] == tid), None)
+        if trade is None:
+            return 404, {"detail": "trade not found"}
+        rids = [leg["research_id"] for leg in trade["legs"] if leg.get("research_id")]
+        briefs = store.get_decision_briefs(rids, trade["symbol"])
+        decisions = [
+            {"research_id": rid, "found": True, **briefs[rid]} if rid in briefs else {"research_id": rid, "found": False}
+            for rid in dict.fromkeys(rids)
+        ]
+        markers = [
+            {
+                "kind": "FILL_FULL",
+                "symbol": trade["symbol"],
+                "time_utc": leg["first_fill_utc"],
+                "action": leg["action"],
+                "fill_price": leg["price"],
+                "filled_qty": leg["qty"],
+                "research_id": leg.get("research_id"),
+                "order_ref": leg["order_ref"],
+                "label": f"{leg['action']} {leg['qty']} @ {leg['price']}",
+            }
+            for leg in trade["legs"]
+        ]
+        chart = _trade_bars(trade, store, md, now_utc)
+        reasons = [] if chart["bars"] else ["NO_CACHED_BARS"]
+        return 200, release_guard.scrub(
+            {
+                "trade": trade,
+                "decisions": decisions,
+                "markers": markers,
+                "position": {"avg_cost": trade["avg_entry"]},
+                **chart,
+                "available": bool(chart["bars"]),
+                "reasons": reasons,
+            }
+        )
 
     return 404, {"detail": "not found"}
 
