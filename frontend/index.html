@@ -4,6 +4,30 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>槓桿 ETF 事件交易台</title>
+    <script>
+      /* Keep in sync with resolveTheme in src/theme.js */
+      (function () {
+        var mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+        function readStored() {
+          try { return window.localStorage.getItem('desk-theme'); } catch (_) { return null; }
+        }
+        function resolveTheme(stored, prefersDark) {
+          if (stored === 'light' || stored === 'dark') return stored;
+          return prefersDark ? 'dark' : 'light';
+        }
+        function apply() {
+          var resolved = resolveTheme(readStored(), Boolean(mq && mq.matches));
+          document.documentElement.setAttribute('data-theme', resolved);
+        }
+        apply();
+        if (mq && mq.addEventListener) {
+          mq.addEventListener('change', function () {
+            var stored = readStored();
+            if (stored !== 'light' && stored !== 'dark') apply();
+          });
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

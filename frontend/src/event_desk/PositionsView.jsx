@@ -7,10 +7,10 @@ import { cancelWatch } from './watchActions.js'
 
 
 const ORDER_STATUS_LABELS = {
-  PENDING_SEND: ['待送出', 'cl-waiting'],
-  PRE_SUBMITTED: ['已送出 (PreSubmitted)', 'cl-waiting'],
-  SUBMITTED: ['已送出 (待成交)', 'cl-waiting'],
-  PARTIALLY_FILLED: ['部分成交', 'warn'],
+  PENDING_SEND: ['待送出', 'waiting'],
+  PRE_SUBMITTED: ['已送出 (PreSubmitted)', 'waiting'],
+  SUBMITTED: ['已送出 (待成交)', 'waiting'],
+  PARTIALLY_FILLED: ['部分成交', 'waiting'],
   FILLED: ['完全成交', 'cl-done'],
   PENDING_RECONCILE: ['待核對 (斷線不明)', 'cl-blocked'],
   RECONCILE_NOT_FOUND: ['對帳無委託', 'cl-locked'],
@@ -274,7 +274,7 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
                             {signed(p.unrealized_pnl)}
                           </td>
                           <td className={`num ${tone(pnlNum)}`}>
-                            {pct(p.unrealized_pnl_pct, { sign: true })}
+                            {pct(p.unrealized_pnl_pct, { sign: true, arrow: true })}
                           </td>
                         </tr>
                       )
@@ -327,7 +327,7 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
                         </button>
                       </td>
                       <td><code>{w.timeframe}</code></td>
-                      <td><span className="chip cl-waiting">{show(w.condition)}</span></td>
+                      <td><span className="chip waiting">{show(w.condition)}</span></td>
                       <td className="num">
                         {w.target_price != null ? num(w.target_price) : w.target_pct != null ? pct(w.target_pct) : '—'}
                       </td>
@@ -444,13 +444,13 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
                   <div className="desk-kpi">
                     <span className="muted">當日損益</span>
                     <b className={tone(pnl.latest.daily_pnl_usd)}>
-                      USD {signed(pnl.latest.daily_pnl_usd)} ({pct(pnl.latest.daily_pnl_pct, { sign: true })})
+                      USD {signed(pnl.latest.daily_pnl_usd)} ({pct(pnl.latest.daily_pnl_pct, { sign: true, arrow: true })})
                     </b>
                   </div>
                   <div className="desk-kpi">
                     <span className="muted">累計損益 (相對首日)</span>
                     <b className={tone(pnl.latest.cum_pnl_usd)}>
-                      USD {signed(pnl.latest.cum_pnl_usd)} ({pct(pnl.latest.cum_pnl_pct, { sign: true })})
+                      USD {signed(pnl.latest.cum_pnl_usd)} ({pct(pnl.latest.cum_pnl_pct, { sign: true, arrow: true })})
                     </b>
                   </div>
                   <div className="desk-kpi">
@@ -488,13 +488,13 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
                               {signed(r.daily_pnl_usd)}
                             </td>
                             <td className={`num ${tone(dNum)}`}>
-                              {pct(r.daily_pnl_pct, { sign: true })}
+                              {pct(r.daily_pnl_pct, { sign: true, arrow: true })}
                             </td>
                             <td className={`num ${tone(cNum)}`}>
                               {signed(r.cum_pnl_usd)}
                             </td>
                             <td className={`num ${tone(cNum)}`}>
-                              {pct(r.cum_pnl_pct, { sign: true })}
+                              {pct(r.cum_pnl_pct, { sign: true, arrow: true })}
                             </td>
                             <td className="num">{num(r.fills_count)}</td>
                             <td className="num">
@@ -565,7 +565,7 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
                   <span className="chip cl-locked">
                     主力 AI：{reg.llm.effective_provider} ({reg.llm.routing?.fast_model || reg.llm.model} / {reg.llm.routing?.intraday_model || reg.llm.model})
                   </span>
-                  <span className={`chip ${(Array.isArray(reg.llm.configured_fallbacks) ? reg.llm.configured_fallbacks : []).length > 0 ? 'cl-done' : 'cl-waiting'}`}>
+                  <span className={`chip ${(Array.isArray(reg.llm.configured_fallbacks) ? reg.llm.configured_fallbacks : []).length > 0 ? 'cl-done' : 'caution'}`}>
                     額度備援：{(Array.isArray(reg.llm.configured_fallbacks) ? reg.llm.configured_fallbacks : []).length > 0
                       ? reg.llm.configured_fallbacks.join(' → ')
                       : '未設定備援 Key'}
@@ -615,7 +615,7 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
                       {reg.calendar.events.slice(0, 4).map((ev) => (
                         <span
                           key={`${ev.event}-${ev.time_utc}`}
-                          className={`chip ${ev.impact === 'HIGH' ? 'cl-waiting' : 'cl-locked'}`}
+                          className={`chip ${ev.impact === 'HIGH' ? 'caution' : 'cl-locked'}`}
                         >
                           {ev.event} · {ev.time_taipei} ({ev.hours_until}h)
                         </span>
@@ -650,7 +650,7 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
                     if (!m) return null
                     const crowdMap = {
                       CROWDED_LONG: ['過度擁擠', 'cl-blocked'],
-                      ELEVATED_LONG: ['偏高', 'cl-waiting'],
+                      ELEVATED_LONG: ['偏高', 'caution'],
                       WASHED_OUT: ['籌碼洗清', 'cl-done'],
                       LIGHT_LONG: ['偏輕', 'cl-done'],
                       NEUTRAL: ['中性', 'cl-locked'],
@@ -698,10 +698,10 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
                             <td>{s.bias}</td>
                             <td className="num">{num(s.samples)}</td>
                             <td className={`num ${tone(s.avg_1d_pct)}`}>
-                              {pct(s.avg_1d_pct, { sign: true })}
+                              {pct(s.avg_1d_pct, { sign: true, arrow: true })}
                             </td>
                             <td className={`num ${tone(s.avg_horizon_pct)}`}>
-                              {pct(s.avg_horizon_pct, { sign: true })}
+                              {pct(s.avg_horizon_pct, { sign: true, arrow: true })}
                             </td>
                             <td className="num">{pct(s.win_rate_pct)}</td>
                           </tr>
@@ -759,7 +759,7 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
                     <td>{show(e.asof)}</td>
                     <td className="num">{num(e.close)}</td>
                     <td className={`num ${tone(e.chg_1d_pct)}`}>
-                      {pct(e.chg_1d_pct, { sign: true })}
+                      {pct(e.chg_1d_pct, { sign: true, arrow: true })}
                     </td>
                     <td className="num">
                       {e.ann_vol_pct != null ? `${pct(e.ann_vol_pct)} / ~${pct(e.est_weekly_decay_pct)}` : '—'}

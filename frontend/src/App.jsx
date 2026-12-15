@@ -1,22 +1,13 @@
 import { useEffect, useState } from 'react'
 import useFetch from './useFetch.js'
+import { THEMES, THEME_STORAGE_KEY, readStoredTheme, resolveTheme } from './theme.js'
 import ApiBanner from './components/ApiBanner.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import ChartView from './event_desk/ChartView.jsx'
 import DecisionsView from './event_desk/DecisionsView.jsx'
 import PositionsView from './event_desk/PositionsView.jsx'
 
-const THEMES = ['system', 'light', 'dark']
 const THEME_LABELS = { system: '主題：系統', light: '主題：淺色', dark: '主題：深色' }
-
-function readTheme() {
-  try {
-    const t = window.localStorage.getItem('desk-theme')
-    return THEMES.includes(t) ? t : 'system'
-  } catch {
-    return 'system'
-  }
-}
 
 function readAutoRefresh() {
   try {
@@ -27,14 +18,21 @@ function readAutoRefresh() {
 }
 
 export default function App() {
-  const [theme, setTheme] = useState(readTheme)
+  const [theme, setTheme] = useState(() => readStoredTheme())
   const [autoRefresh, setAutoRefresh] = useState(readAutoRefresh)
   const universe = useFetch('/api/desk/universe', { pollMs: 60000, enabled: autoRefresh })
   useEffect(() => {
-    const root = document.documentElement
-    if (theme === 'system') root.removeAttribute('data-theme')
-    else root.setAttribute('data-theme', theme)
-    try { window.localStorage.setItem('desk-theme', theme) } catch { /* storage unavailable */ }
+    try { window.localStorage.setItem(THEME_STORAGE_KEY, theme) } catch { /* storage unavailable */ }
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    const apply = () => {
+      document.documentElement.setAttribute('data-theme', resolveTheme(theme, Boolean(mq?.matches)))
+    }
+    apply()
+    if (theme === 'system' && mq?.addEventListener) {
+      mq.addEventListener('change', apply)
+      return () => mq.removeEventListener('change', apply)
+    }
+    return undefined
   }, [theme])
   useEffect(() => {
     try { window.localStorage.setItem('desk-auto-refresh', autoRefresh ? '1' : '0') } catch { /* storage unavailable */ }

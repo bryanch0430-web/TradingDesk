@@ -35,7 +35,7 @@ const BIAS_TONE = {
   BEAR: 'cl-blocked',
   DOWN: 'cl-blocked',
   NEUTRAL: 'cl-locked',
-  MIXED: 'cl-waiting',
+  MIXED: 'caution',
   UNKNOWN: 'cl-locked',
 }
 
@@ -43,7 +43,7 @@ const VERDICT_LABEL = {
   HIT: ['命中賺錢', 'cl-done'],
   MISS: ['判斷失誤', 'cl-blocked'],
   GOOD_AVOID: ['成功避險', 'cl-done'],
-  MISSED_OPPORTUNITY: ['錯失漲幅', 'cl-waiting'],
+  MISSED_OPPORTUNITY: ['錯失漲幅', 'caution'],
   NEUTRAL_HOLD: ['盤整觀望', 'cl-locked'],
   PENDING_CLOSE: ['尚未收盤結算', 'cl-locked'],
 }
@@ -253,7 +253,7 @@ function ToolSnapshotSummary({ tc }) {
         {evs.length > 0 && (
           <div className="tool-mini-list">
             {evs.slice(0, 5).map((ev) => (
-              <span key={`${ev.event}-${ev.time_utc}`} className={`chip ${ev.impact === 'HIGH' ? 'cl-waiting' : 'cl-locked'}`}>
+              <span key={`${ev.event}-${ev.time_utc}`} className={`chip ${ev.impact === 'HIGH' ? 'caution' : 'cl-locked'}`}>
                 {ev.event} · {ev.time_taipei} ({ev.hours_until}h)
               </span>
             ))}
@@ -503,7 +503,7 @@ function ToolSnapshotSummary({ tc }) {
     return ws.length ? (
       <div className="tool-mini-list">
         {ws.map((w) => (
-          <span key={w.watch_id} className="chip cl-waiting">
+          <span key={w.watch_id} className="chip waiting">
             {w.symbol} [{w.timeframe}] {w.condition}
             {w.target_price != null ? ` ${num(w.target_price)}` : w.target_pct != null ? ` ${w.target_pct}%` : ''}
           </span>
@@ -528,22 +528,22 @@ const TRIGGER_LABELS = {
 }
 
 const OUTCOME_BADGE = {
-  RUNNING: ['執行中', 'cl-waiting'],
-  BUY: ['提案買入', 'cl-done'],
-  SELL: ['提案賣出', 'cl-waiting'],
+  RUNNING: ['執行中', 'waiting'],
+  BUY: ['提案買入', ''],
+  SELL: ['提案賣出', ''],
   HOLD: ['觀望 HOLD', 'cl-locked'],
-  INSUFFICIENT_DATA: ['資料不足', 'cl-waiting'],
-  STALE_DATA: ['行情過期', 'cl-waiting'],
+  INSUFFICIENT_DATA: ['資料不足', 'caution'],
+  STALE_DATA: ['行情過期', 'caution'],
   TIMEOUT: ['研究逾時', 'cl-blocked'],
   INTERRUPTED: ['中斷回收', 'cl-locked'],
   FAILED: ['執行失敗', 'cl-blocked'],
 }
 
 const ORDER_BADGE = {
-  PENDING_SEND: ['待送出', 'cl-waiting'],
-  PRE_SUBMITTED: ['已送出 (PreSubmitted)', 'cl-waiting'],
-  SUBMITTED: ['已送出 (待成交)', 'cl-waiting'],
-  PARTIALLY_FILLED: ['部分成交', 'warn'],
+  PENDING_SEND: ['待送出', 'waiting'],
+  PRE_SUBMITTED: ['已送出 (PreSubmitted)', 'waiting'],
+  SUBMITTED: ['已送出 (待成交)', 'waiting'],
+  PARTIALLY_FILLED: ['部分成交', 'waiting'],
   FILLED: ['完全成交', 'cl-done'],
   PENDING_RECONCILE: ['待核對 (斷線不明)', 'cl-blocked'],
   RECONCILE_NOT_FOUND: ['對帳無委託', 'cl-locked'],
@@ -555,8 +555,8 @@ const ORDER_BADGE = {
 const RISK_STATUS_META = {
   APPROVED: ['放行送單', 'cl-done'],
   HOLD_NO_ORDER: ['AI 觀望（未要求下單）', 'cl-locked'],
-  DEFERRED: ['暫緩至開盤再驗證', 'cl-waiting'],
-  EXPIRED: ['提案逾時作廢', 'cl-waiting'],
+  DEFERRED: ['暫緩至開盤再驗證', 'waiting'],
+  EXPIRED: ['提案逾時作廢', 'caution'],
   REJECTED: ['風控攔截（禁止送單）', 'cl-blocked'],
   BLOCKED: ['安全開關／模式攔截', 'cl-blocked'],
   DUPLICATE: ['重複事件已略過', 'cl-locked'],
@@ -572,8 +572,8 @@ const RISK_POLICY_META = {
 }
 
 const ACTION_META = {
-  BUY: ['提案買入 BUY', 'cl-done'],
-  SELL: ['提案賣出 SELL', 'cl-waiting'],
+  BUY: ['提案買入 BUY', ''],
+  SELL: ['提案賣出 SELL', ''],
   HOLD: ['觀望 HOLD', 'cl-locked'],
 }
 
@@ -735,7 +735,7 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
         <div className="controls">
           <span className="muted"><code>{researchId}</code></span>
           {nextPollMs === 30000 && (
-            <span className="chip cl-waiting" role="status">待核對 — 每 30 秒檢查</span>
+            <span className="chip waiting" role="status">待核對 — 每 30 秒檢查</span>
           )}
           {(detail.pollMs > 0 || detail.stale) && <SyncStatus res={detail} />}
           {heroSymbol && (
@@ -771,7 +771,7 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
                 </span>
                 <span className="chip">{TRIGGER_LABELS[d.trigger_type] || d.trigger_type}</span>
                 <span className="muted">模型：<code>{show(d.model)}</code> ({show(d.prompt_version)})</span>
-                {d.is_replay && <span className="chip warn">歷史回放</span>}
+                {d.is_replay && <span className="chip caution">歷史回放</span>}
               </div>
               <div className="hero-time muted">
                 決策時間：{formatTaipei(d.completed_utc || d.started_utc)}
@@ -950,7 +950,7 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
                       <span className="tc-pills">
                         {nApproved > 0 && <span className="chip cl-done">放行 {nApproved} 筆</span>}
                         {nBlocked > 0 && <span className="chip cl-blocked">攔截 {nBlocked} 筆</span>}
-                        {nDeferred > 0 && <span className="chip cl-waiting">暫緩 {nDeferred} 筆</span>}
+                        {nDeferred > 0 && <span className="chip waiting">暫緩 {nDeferred} 筆</span>}
                         {nHold > 0 && <span className="chip cl-locked">觀望不送單 {nHold} 筆</span>}
                       </span>
                     )
@@ -982,7 +982,7 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
                               <div className="tool-trace-head">
                                 <div className="tool-trace-title">
                                   <b>{rk.symbol}</b>
-                                  <span className={`chip ${actCls}`}>{actLab}</span>
+                                  <span className={actCls ? `chip ${actCls}` : 'chip'}>{actLab}</span>
                                   <span className={`chip ${stCls}`}>{stLab}</span>
                                 </div>
                                 <div className="tool-trace-meta">
@@ -1257,7 +1257,7 @@ export default function DecisionsView({ selectedResearchId, onSelectResearchId, 
                         <span className="chip">{TRIGGER_LABELS[r.trigger_type] || r.trigger_type}</span>
                       </td>
                       <td className="center">
-                        <span className={`chip ${ob[1]}`}>{ob[0]}</span>
+                        <span className={ob[1] ? `chip ${ob[1]}` : 'chip'}>{ob[0]}</span>
                       </td>
                       <td className="num">{num(r.tool_call_count)} 次</td>
                       <td className="center">

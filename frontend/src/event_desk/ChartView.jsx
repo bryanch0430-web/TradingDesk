@@ -8,11 +8,11 @@ import StateBlock from '../components/StateBlock.jsx'
 const MARKER_META = {
   NEWS_ARRIVAL: { label: '新聞抵達', color: 'var(--mk-news)', glyph: '●' },
   KLINE_ALERT: { label: '形態警示', color: 'var(--warn)', glyph: '◆' },
-  MTF_SETUP: { label: '多週期共振', color: 'var(--accent)', glyph: '◈' },
+  MTF_SETUP: { label: '多週期共振', color: 'var(--mk-setup)', glyph: '◈' },
   AI_DECISION: { label: 'AI 決策', color: 'var(--mk-ai)', glyph: '■' },
   ORDER_SUBMITTED: { label: '送出委託', color: 'var(--mk-order)', glyph: '▲' },
   FILL_PARTIAL: { label: '部分成交', color: 'var(--warn)', glyph: '◐' },
-  FILL_FULL: { label: '完全成交', color: 'var(--up)', glyph: '★' },
+  FILL_FULL: { label: '完全成交', color: 'var(--ok)', glyph: '★' },
 }
 
 const ALIGNMENT_BADGE = {
@@ -23,8 +23,8 @@ const ALIGNMENT_BADGE = {
   RSI_DIVERGENCE: ['RSI 底背離確認', 'cl-done'],
   ALIGNED_BULL: ['三週期多頭排列', 'cl-done'],
   ALIGNED_BEAR: ['三週期空頭趨勢', 'cl-blocked'],
-  OVEREXTENDED: ['5m 乖離過高', 'cl-waiting'],
-  COUNTER_TREND: ['逆大週期小心假訊號', 'cl-waiting'],
+  OVEREXTENDED: ['5m 乖離過高', 'caution'],
+  COUNTER_TREND: ['逆大週期小心假訊號', 'caution'],
   CHOPPY: ['多空分歧盤整', 'cl-locked'],
   INSUFFICIENT_DATA: ['多週期資料不足', 'cl-locked'],
 }
@@ -94,8 +94,8 @@ function MtfPanel({ mtf, timeframe, onSelectTimeframe }) {
               <div className="mtf-card-sub">
                 {key === '5m' && pbLabel && <span className="chip">{pbLabel}</span>}
                 {info.squeeze_breakout && <span className="chip cl-done">Squeeze 突破</span>}
-                {!info.squeeze_breakout && info.squeeze_on && <span className="chip cl-waiting">波動壓縮中</span>}
-                {info.rsi_divergence && <span className="chip cl-waiting">{info.rsi_divergence}</span>}
+                {!info.squeeze_breakout && info.squeeze_on && <span className="chip caution">波動壓縮中</span>}
+                {info.rsi_divergence && <span className="chip caution">{info.rsi_divergence}</span>}
                 {orb?.available && (
                   <span className={`chip ${orb.breakout ? 'cl-done' : 'cl-locked'}`}>
                     ORB30 {num(orb.orh)}/{num(orb.orl)}
@@ -149,15 +149,15 @@ function positionLines(p) {
       key: 'stop',
       price: p.stop_level,
       label: p.stop_pct != null ? `停損 -${num(p.stop_pct)}%` : '停損',
-      color: 'var(--down)',
+      color: 'var(--lvl-stop)',
       dash: '6,3',
     },
-    { key: 'trail', price: p.trailing_stop_level, label: '移動停損', color: 'var(--warn)', dash: '2,3' },
+    { key: 'trail', price: p.trailing_stop_level, label: '移動停損', color: 'var(--lvl-trail)', dash: '2,3' },
     {
       key: 'tp',
       price: p.take_profit_level,
       label: p.take_profit_pct != null ? `停利 +${num(p.take_profit_pct)}%` : '停利',
-      color: 'var(--up)',
+      color: 'var(--lvl-target)',
       dash: '6,3',
     },
   ].filter((ln) => ln.price != null)
@@ -280,7 +280,7 @@ function SvgKlineChart({
 
         <path d={smaPath('sma20')} fill="none" style={{ stroke: 'var(--ma-fast)' }} strokeWidth="1.3" />
         {(timeframe === '5m' || timeframe === '1m') && (
-          <path d={smaPath('vwap')} fill="none" style={{ stroke: 'var(--accent)' }} strokeWidth="1.2" strokeDasharray="5,3" />
+          <path d={smaPath('vwap')} fill="none" style={{ stroke: 'var(--line-vwap)' }} strokeWidth="1.2" strokeDasharray="1,3" />
         )}
         {timeframe === '1d' && (
           <path d={smaPath('sma50')} fill="none" style={{ stroke: 'var(--ma-slow)' }} strokeWidth="1.2" strokeDasharray="4,3" />
@@ -334,7 +334,14 @@ function SvgKlineChart({
             <g key={`${b.time ?? ''}-${i}`} style={{ cursor: 'crosshair' }}>
               <rect x={x - step / 2} y={PAD_T} width={step} height={volBottom - PAD_T} fill="transparent" />
               <line x1={x} x2={x} y1={yPrice(h)} y2={yPrice(l)} style={{ stroke: col }} strokeWidth="1.2" />
-              <rect x={x - bodyW / 2} y={top} width={bodyW} height={rectH} style={{ fill: col }} />
+              <rect
+                x={x - bodyW / 2}
+                y={top}
+                width={bodyW}
+                height={rectH}
+                style={up ? { fill: 'var(--surface)', stroke: 'var(--up)' } : { fill: 'var(--down)' }}
+                strokeWidth={up ? '1.2' : undefined}
+              />
               <rect
                 x={x - bodyW / 2}
                 y={volTop + (VOL_H - vh)}
@@ -670,7 +677,7 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
                 <div className="desk-status-row" style={{ marginBottom: 8 }}>
                   <span className="muted">AI K線追蹤：</span>
                   {d.watches.map((w) => (
-                    <span key={w.watch_id} className="chip cl-waiting" title={w.note || ''}>
+                    <span key={w.watch_id} className="chip waiting" title={w.note || ''}>
                       [{w.timeframe}] {w.condition}
                       {w.target_price != null ? ` ${num(w.target_price)}` : w.target_pct != null ? ` ${pct(w.target_pct)}` : ''}
                       {w.note ? ` · ${w.note}` : ''}
@@ -694,13 +701,13 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
                       </span>
                     ))}
                   {d.position.holding_days != null && (
-                    <span className={`chip ${d.position.time_stop_due ? 'cl-waiting' : 'cl-locked'}`}>
+                    <span className={`chip ${d.position.time_stop_due ? 'waiting' : 'cl-locked'}`}>
                       持有第 {num(d.position.trading_days_held)} / {num(d.position.holding_days)} 個交易日
                       {d.position.time_stop_due ? ' · 時間停損已到' : ''}
                     </span>
                   )}
                   {d.position.exit_by_utc && (
-                    <span className="chip cl-waiting" title="計畫持有的最後一個交易日，收盤前由程式提醒 AI 出場；若仍持有，下一個交易日開盤再觸發時間停損">
+                    <span className="chip waiting" title="計畫持有的最後一個交易日，收盤前由程式提醒 AI 出場；若仍持有，下一個交易日開盤再觸發時間停損">
                       收盤前出場 {formatTaipei(d.position.exit_by_utc)} 起
                     </span>
                   )}
