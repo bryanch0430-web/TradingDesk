@@ -33,6 +33,16 @@ test('daily bar_date wins over time_utc', () => {
   assert.equal(placeMarkers(daily, [m], '1d', NY).placed[0].index, 2)
 })
 
+test('blank bar_date falls back to nyTradingDate(time_utc)', () => {
+  const m1 = { bar_date: '', time_utc: '2026-12-12T00:30:00Z' }
+  const m2 = { bar_date: '   ', time_utc: '2026-12-14T16:52:00Z' }
+  const r = placeMarkers(daily, [m1, m2], '1d', NY)
+  assert.equal(r.outside, 0)
+  assert.equal(r.placed.length, 2)
+  assert.equal(r.placed[0].index, 1)
+  assert.equal(r.placed[1].index, 2)
+})
+
 test('daily marker before the window or on a non-bar day is outside, never pinned', () => {
   const r = placeMarkers(
     daily,

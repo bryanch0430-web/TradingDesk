@@ -312,7 +312,7 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
 .chip.chip-lvl-target { color: var(--lvl-target); }
 .cot-chip { margin-left: 4px; }
 .badge.warn, .chip.warn, .chip.caution, .chip.waiting { color: var(--warn); background: var(--warn-soft); border-color: var(--warn); }
-.chip.caution::before { content: "⚠ "; flex-shrink: 0; }
+.badge.warn::before, .badge.is-stale::before, .chip.warn::before, .chip.caution::before { content: "⚠ "; flex-shrink: 0; }
 .chip.waiting::before { content: "◷ "; flex-shrink: 0; }
 .badge.danger, .chip.cl-blocked { color: var(--bad); background: var(--down-soft); border-color: var(--bad); font-weight: 600; }
 .metric-pill { color: var(--text); font-family: var(--mono); font-variant-numeric: tabular-nums; }

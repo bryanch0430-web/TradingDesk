@@ -12,6 +12,7 @@ const EMPTY = Object.freeze({
   url: null,
   data: null,
   error: null,
+  errorStatus: null,
   loading: false,
   refreshing: false,
   stale: false,
@@ -71,9 +72,13 @@ export function createResource({
     current = null
     return { loading: false, refreshing: false, manual: false, inFlightSince: null }
   }
-  const fail = (url, message) => {
-    set({ ...settle(), error: message, stale: state.data !== null })
-    report(false, now(), url)
+  const fail = (url, message, status = null) => {
+    const errorStatus = typeof status === 'number' && Number.isFinite(status) ? status : null
+    set({ ...settle(), error: message, errorStatus, stale: state.data !== null })
+    // 4xx responses mean the API answered; only network errors, 5xx, and malformed JSON count as down.
+    if (errorStatus === null || errorStatus < 400 || errorStatus >= 500) {
+      report(false, now(), url, errorStatus)
+    }
     return 'done'
   }
 
@@ -116,7 +121,8 @@ export function createResource({
     }
     if (!isCurrent(id)) return 'aborted'
     if (!response || !response.ok) {
-      return fail(url, `HTTP ${response ? response.status : '?'}`)
+      const status = response && typeof response.status === 'number' ? response.status : null
+      return fail(url, `HTTP ${status ?? '?'}`, status)
     }
 
     let data
@@ -130,9 +136,20 @@ export function createResource({
 
     const at = now()
     cache.set(url, { data, lastSuccessAt: at })
-    set({ ...settle(), data, error: null, stale: false, lastSuccessAt: at })
+    set({ ...settle(), data, error: null, errorStatus: null, stale: false, lastSuccessAt: at })
     report(true, at, url)
     return 'done'
+  }
+
+  function cancel() {
+    if (current !== null) {
+      current.ctrl.abort()
+      current = null
+    }
+    if (state !== EMPTY) {
+      state = EMPTY
+      if (!disposed) onState(state)
+    }
   }
 
   function dispose() {
@@ -143,6 +160,7 @@ export function createResource({
 
   return {
     load,
+    cancel,
     dispose,
     get state() { return state },
   }

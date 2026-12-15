@@ -22,9 +22,11 @@ export default function StateBlock({
     )
   }
 
+  const dimmed = Boolean(res?.stale || res?.slow)
+
   if (isEmpty) {
     return (
-      <div className={res?.stale ? 'state-block is-stale' : 'state-block'}>
+      <div className={dimmed ? 'state-block is-stale' : 'state-block'}>
         <p className="muted state-empty">{emptyText}</p>
       </div>
     )
@@ -33,7 +35,7 @@ export default function StateBlock({
   if (!hasData) return null
 
   return (
-    <div className={res?.stale ? 'state-block is-stale' : 'state-block'}>
+    <div className={dimmed ? 'state-block is-stale' : 'state-block'}>
       {children}
     </div>
   )

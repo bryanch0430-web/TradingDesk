@@ -11,7 +11,13 @@ export default function SyncStatus({ res }) {
 
   if (res.slow) {
     isWarn = true
-    text = res.stale && time ? `⚠ ${time} 之後未更新 · 回應緩慢…` : '回應緩慢…'
+    if (res.stale && time) {
+      text = `⚠ ${time} 之後未更新 · 回應緩慢…`
+    } else if (time) {
+      text = `⚠ 同步 ${time} · 回應緩慢…`
+    } else {
+      text = '⚠ 回應緩慢…'
+    }
   } else if (res.stale && time) {
     isWarn = true
     text = `⚠ ${time} 之後未更新 · ${secs ? '重試中' : '自動更新暫停'}`

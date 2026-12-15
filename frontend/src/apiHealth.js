@@ -11,12 +11,16 @@ export function createHealth() {
   }
 
   return {
-    report(ok, atMs) {
+    report(ok, atMs, status = null) {
       if (ok) {
         if (snap.downSince === null && snap.lastOkAt === atMs) return
         publish({ downSince: null, lastOkAt: atMs })
-      } else if (snap.downSince === null) {
-        publish({ downSince: atMs, lastOkAt: snap.lastOkAt })
+      } else {
+        // 4xx means the API responded and is up; do not count it as a down signal.
+        if (typeof status === 'number' && status >= 400 && status < 500) return
+        if (snap.downSince === null) {
+          publish({ downSince: atMs, lastOkAt: snap.lastOkAt })
+        }
       }
     },
     subscribe(fn) {

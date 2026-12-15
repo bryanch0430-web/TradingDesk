@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import useFetch from '../useFetch.js'
+import { VALID_RANGES, VALID_TIMEFRAMES } from '../route.js'
 import { num, show, formatTaipei, formatTaipeiTime } from '../format.js'
 import { MARKER_META, watchTargetText } from '../labels.js'
 import { placeMarkers, focusIndex } from '../chartLogic.js'
@@ -15,6 +16,7 @@ import MarkerTable from './chart/MarkerTable.jsx'
 const MARKER_KINDS = Object.keys(MARKER_META)
 const EMPTY_ARRAY = []
 const RANGE_OPTIONS = ['30', '90', '180', '500']
+const VALID_SYMBOL = /^[A-Z0-9.-]{1,10}$/
 
 const TIMEFRAME_BUTTONS = [
   ['1d', '日 K (1D)'],
@@ -54,8 +56,9 @@ export default function ChartView({
     [universeEtfs],
   )
   const symbol = target?.symbol || etfs[0] || ''
-  const timeframe = target?.timeframe || '1d'
-  const limit = target?.range || '90'
+  const symbolValid = Boolean(symbol && VALID_SYMBOL.test(symbol))
+  const timeframe = VALID_TIMEFRAMES.has(target?.timeframe) ? target.timeframe : '1d'
+  const limit = VALID_RANGES.has(target?.range) ? target.range : '90'
   const focusTimeUtc = target?.focusTimeUtc || null
   const researchId = target?.researchId || null
   const hiddenList = Array.isArray(target?.hidden) ? target.hidden : EMPTY_ARRAY
@@ -68,11 +71,18 @@ export default function ChartView({
   const [appliedFocusSpec, setAppliedFocusSpec] = useState(null)
 
   const chartPollMs = timeframe === '1m' || timeframe === '5m' ? 10000 : timeframe === '1h' ? 20000 : 60000
+  const chartUrl = symbolValid
+    ? `/api/desk/chart?${new URLSearchParams({ symbol, timeframe, limit }).toString()}`
+    : null
   const chart = useFetch(
-    symbol ? `/api/desk/chart?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=${limit}` : null,
+    chartUrl,
     { pollMs: chartPollMs, enabled: autoRefresh },
   )
   const d = chart.data
+  const barsMissing = Boolean(d?.available && !Array.isArray(d.bars))
+  const chartRes = barsMissing
+    ? { ...chart, data: null, loading: false, error: '資料缺少此欄位' }
+    : chart
   const bars = Array.isArray(d?.bars) ? d.bars : EMPTY_ARRAY
   const allMarkers = Array.isArray(d?.markers) ? d.markers : EMPTY_ARRAY
   const zone = d?.timezone
@@ -161,16 +171,17 @@ export default function ChartView({
   return (
     <section className="card">
       <div className="card-head">
-        <h2>K 線圖與事件時間軸：{symbol || '—'}</h2>
+        <h2>K 線圖與事件時間軸：{symbolValid ? symbol : '—'}</h2>
         <div className="controls">
           <label>
             ETF{' '}
             <select
-              value={symbol}
-              disabled={!etfs.length && !symbol}
+              value={symbolValid ? symbol : ''}
+              disabled={!etfs.length && !symbolValid}
               onChange={(e) => onChangeSymbol(e.target.value)}
             >
-              {symbol && !etfs.includes(symbol) && <option value={symbol}>{symbol}</option>}
+              {!symbolValid && <option value="" disabled>選擇 ETF</option>}
+              {symbolValid && !etfs.includes(symbol) && <option value={symbol}>{symbol}</option>}
               {etfs.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
           </label>
@@ -196,7 +207,7 @@ export default function ChartView({
             </select>
           </label>
           <SyncStatus res={chart} />
-          <button type="button" onClick={() => chart.reload()} disabled={chart.loading || chart.manual}>
+          <button type="button" onClick={() => chart.reload()} disabled={!symbolValid || chart.loading || chart.manual}>
             重新整理
           </button>
         </div>
@@ -209,8 +220,13 @@ export default function ChartView({
           emptyText="目前沒有可顯示的 ETF。"
           errorText="無法載入觀察池"
         />
+      ) : !symbolValid ? (
+        <StateBlock
+          res={{ data: null, loading: false, error: '無效的標的代號' }}
+          errorText=""
+        />
       ) : (
-        <StateBlock res={chart} errorText={`無法載入 ${symbol} K 線`}>
+        <StateBlock res={chartRes} errorText={barsMissing ? '' : `無法載入 ${symbol} K 線`}>
           {d && (
             <>
               <p className="muted">

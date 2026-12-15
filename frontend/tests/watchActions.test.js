@@ -49,3 +49,17 @@ test('cancelWatch encodes slash in watchId', async () => {
   assert.deepEqual(res, { ok: true })
   assert.equal(seenUrl, '/api/desk/watches/a%2Fb/cancel')
 })
+
+test('cancelWatch rejects blank, null, undefined, and whitespace watchId without calling fetchImpl', async () => {
+  let called = 0
+  const fakeFetch = async () => {
+    called += 1
+    return { ok: true, status: 200 }
+  }
+
+  for (const badId of ['', '   ', null, undefined, NaN]) {
+    const res = await cancelWatch(badId, fakeFetch)
+    assert.deepEqual(res, { ok: false, error: '無效的追蹤編號' })
+  }
+  assert.equal(called, 0)
+})

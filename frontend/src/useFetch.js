@@ -3,7 +3,7 @@ import { createResource, initialState, isSlow, onRetryAll } from './fetchCore.js
 import { health } from './apiHealth.js'
 
 // Thin React wrapper over fetchCore's resource (state machine and precedence rules live there).
-// Returns { data, error, loading, refreshing, stale, slow, manual, lastUpdated, pollMs, reload }.
+// Returns { data, error, errorStatus, loading, refreshing, stale, slow, manual, lastUpdated, pollMs, reload }.
 // - `data` is only ever data for the current `url`; a new url shows its cached data or loading.
 // - `pollMs` in the result is the effective interval: 0 when polling is off (`enabled` false or no url).
 // - Polling pauses while the tab is hidden; returning to the tab fires one poll.
@@ -12,8 +12,8 @@ import { health } from './apiHealth.js'
 
 const DESK_PREFIX = '/api/desk'
 
-function reportDesk(ok, atMs, url) {
-  if (typeof url === 'string' && url.startsWith(DESK_PREFIX)) health.report(ok, atMs)
+function reportDesk(ok, atMs, url, status) {
+  if (typeof url === 'string' && url.startsWith(DESK_PREFIX)) health.report(ok, atMs, status)
 }
 
 function isHidden() {
@@ -45,6 +45,7 @@ export default function useFetch(url, options = {}) {
   useEffect(() => {
     urlRef.current = target
     if (target) resRef.current?.load(target, 'initial')
+    else resRef.current?.cancel()
   }, [target])
 
   useEffect(() => {
@@ -89,6 +90,7 @@ export default function useFetch(url, options = {}) {
   return {
     data: view.data,
     error: view.error,
+    errorStatus: view.errorStatus,
     loading: view.loading,
     refreshing: view.refreshing,
     stale: view.stale,

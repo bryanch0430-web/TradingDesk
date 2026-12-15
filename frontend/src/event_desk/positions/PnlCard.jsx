@@ -6,11 +6,16 @@ import StateBlock from '../../components/StateBlock.jsx'
 import KpiTile from '../../components/KpiTile.jsx'
 import TableScroll from '../../components/TableScroll.jsx'
 
+function finiteNum(v) {
+  const n = Number(v)
+  return Number.isFinite(n) ? n : 0
+}
+
 function DailyPnlChartInner({ items }) {
   const measureRef = useRef(null)
   const W = useElementWidth(measureRef)
   const ordered = [...items].reverse()
-  const maxAbs = Math.max(1, ...ordered.map((r) => Math.abs(Number(r.daily_pnl_usd || 0))))
+  const maxAbs = Math.max(1, ...ordered.map((r) => Math.abs(finiteNum(r.daily_pnl_usd))))
   const H = 120
   const PAD_X = 8
   const midY = H / 2
@@ -32,7 +37,7 @@ function DailyPnlChartInner({ items }) {
           >
             <line x1={PAD_X} x2={W - PAD_X} y1={midY} y2={midY} style={{ stroke: 'var(--grid)' }} strokeDasharray="3,3" />
             {ordered.map((r, i) => {
-              const v = Number(r.daily_pnl_usd || 0)
+              const v = finiteNum(r.daily_pnl_usd)
               const barH = Math.max(2, (Math.abs(v) / maxAbs) * (midY - 14))
               const x = PAD_X + i * step + (step - barW) / 2
               const y = v >= 0 ? midY - barH : midY
@@ -121,8 +126,8 @@ export default function PnlCard({ dailyPnl }) {
                   </thead>
                   <tbody>
                     {pnlItems.map((r) => {
-                      const dNum = Number(r.daily_pnl_usd || 0)
-                      const cNum = Number(r.cum_pnl_usd || 0)
+                      const dNum = finiteNum(r.daily_pnl_usd)
+                      const cNum = finiteNum(r.cum_pnl_usd)
                       return (
                         <tr key={r.trade_date}>
                           <td className="nowrap"><b>{show(r.trade_date)}</b></td>

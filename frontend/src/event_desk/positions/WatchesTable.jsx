@@ -10,6 +10,12 @@ function missingFieldRes(res) {
   return { ...(res || {}), data: null, loading: false, error: '資料缺少此欄位' }
 }
 
+function normalizeWatchId(id) {
+  if (typeof id === 'string') return id.trim()
+  if (typeof id === 'number' && Number.isFinite(id)) return String(id).trim()
+  return ''
+}
+
 export default function WatchesTable({ watches, onLocateChart }) {
   const [cancelling, setCancelling] = useState({})
   const [cancelErrors, setCancelErrors] = useState({})
@@ -18,8 +24,8 @@ export default function WatchesTable({ watches, onLocateChart }) {
   const activeWatches = Array.isArray(watches.data?.items) ? watches.data.items : []
 
   const handleCancelWatch = async (w) => {
-    const id = w.watch_id
-    if (cancelling[id]) return
+    const id = normalizeWatchId(w.watch_id)
+    if (!id || cancelling[id]) return
     if (!window.confirm(`取消追蹤 ${show(w.symbol)} ${show(w.condition)}？`)) return
     setCancelling((prev) => ({ ...prev, [id]: true }))
     setCancelErrors((prev) => {
@@ -70,11 +76,13 @@ export default function WatchesTable({ watches, onLocateChart }) {
               </tr>
             </thead>
             <tbody>
-              {activeWatches.map((w) => {
-                const isPending = Boolean(cancelling[w.watch_id])
-                const rowError = cancelErrors[w.watch_id]
+              {activeWatches.map((w, idx) => {
+                const watchId = normalizeWatchId(w.watch_id)
+                const hasWatchId = Boolean(watchId)
+                const isPending = hasWatchId && Boolean(cancelling[watchId])
+                const rowError = hasWatchId ? cancelErrors[watchId] : null
                 return (
-                  <tr key={w.watch_id}>
+                  <tr key={watchId || `watch-${idx}`}>
                     <td>
                       <button
                         type="button"
@@ -96,7 +104,7 @@ export default function WatchesTable({ watches, onLocateChart }) {
                       <button
                         type="button"
                         className="link-btn"
-                        disabled={isPending}
+                        disabled={!hasWatchId || isPending}
                         onClick={() => handleCancelWatch(w)}
                       >
                         {isPending ? '取消中…' : '取消追蹤'}

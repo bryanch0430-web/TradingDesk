@@ -115,3 +115,34 @@ test('mergeRoute patches fields without clobbering siblings', () => {
   const decNext = mergeRoute(decStart, { filters: { outcome: 'BUY' } })
   assert.equal(formatHash(decNext), '#/decisions/abc?symbol=TNA&outcome=BUY')
 })
+
+test('chart tf and range reject injected or unknown values and accept allowlisted options', () => {
+  const injRange = parseHash('#/chart/TNA?range=90%26refresh%3D1')
+  assert.equal(injRange.view, 'chart')
+  assert.equal(injRange.symbol, 'TNA')
+  assert.equal(injRange.range, null)
+
+  const injTf = parseHash('#/chart/TNA?tf=5m%26refresh%3D1')
+  assert.equal(injTf.view, 'chart')
+  assert.equal(injTf.symbol, 'TNA')
+  assert.equal(injTf.tf, null)
+
+  const unknown = parseHash('#/chart/FAZ?tf=2h&range=999')
+  assert.equal(unknown.tf, null)
+  assert.equal(unknown.range, null)
+  assert.equal(
+    formatHash({ ...defaultRoute(), view: 'chart', symbol: 'FAZ', tf: '2h', range: '999' }),
+    '#/chart/FAZ',
+  )
+
+  for (const tf of ['1d', '1h', '5m', '1m']) {
+    const r = parseHash(`#/chart/UPRO?tf=${tf}`)
+    assert.equal(r.tf, tf)
+    assert.equal(formatHash(r), `#/chart/UPRO?tf=${tf}`)
+  }
+  for (const range of ['30', '90', '180', '500']) {
+    const r = parseHash(`#/chart/TMF?range=${range}`)
+    assert.equal(r.range, range)
+    assert.equal(formatHash(r), `#/chart/TMF?range=${range}`)
+  }
+})

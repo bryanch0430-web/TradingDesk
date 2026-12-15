@@ -11,7 +11,7 @@ function toNumericString(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null
   if (typeof v === 'string') {
     const s = v.trim()
-    return NUMERIC.test(s) ? s : null
+    return NUMERIC.test(s) && Number.isFinite(Number(s)) ? s : null
   }
   return null
 }
@@ -35,12 +35,18 @@ export function num(v) {
   return s === null ? EMPTY : group(s)
 }
 
-/** Signed: keeps API decimals; positive gets "+", zero and negatives are left alone. */
+/** Signed: keeps API decimals; positive gets "+", zero omits leading "+" (and "-0" -> "0"). */
 export function signed(v) {
   const s = toNumericString(v)
   if (s === null) return EMPTY
+  const n = Number(s)
+  if (n === 0) {
+    if (s.startsWith('+')) return group(s.slice(1))
+    if (s === '-0') return '0'
+    return group(s)
+  }
   const g = group(s)
-  return Number(s) > 0 && !s.startsWith('+') ? `+${g}` : g
+  return n > 0 && !s.startsWith('+') ? `+${g}` : g
 }
 
 /** Percent with optional sign and optional up / down arrow. */
@@ -65,7 +71,8 @@ export function tone(v) {
 export function asPercent(v, { digits = 0 } = {}) {
   const s = toNumericString(v)
   if (s === null) return EMPTY
-  return new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: digits }).format(Number(s))
+  const out = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: digits }).format(Number(s))
+  return /^[-−]0(?:\.0+)?%$/.test(out) ? out.slice(1) : out
 }
 
 const WALL = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/
@@ -101,6 +108,7 @@ function offsetAt(zone, ms) {
 
 /** Zone-less "YYYY-MM-DDTHH:mm[:ss]" read as wall time in IANA `zone` -> UTC ms (NaN if invalid). */
 export function zonedToUtcMs(wall, zone) {
+  if (typeof zone !== 'string' || zone.trim() === '') return NaN
   const m = typeof wall === 'string' ? wall.trim().match(WALL) : null
   if (!m) return NaN
   const guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0))

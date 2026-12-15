@@ -6,7 +6,14 @@ function errorText(e) {
 }
 
 export async function cancelWatch(watchId, fetchImpl = fetch) {
-  const url = `/api/desk/watches/${encodeURIComponent(String(watchId ?? ''))}/cancel`
+  const raw = typeof watchId === 'string'
+    ? watchId
+    : (typeof watchId === 'number' && Number.isFinite(watchId) ? String(watchId) : '')
+  const id = raw.trim()
+  if (!id) {
+    return { ok: false, error: '無效的追蹤編號' }
+  }
+  const url = `/api/desk/watches/${encodeURIComponent(id)}/cancel`
   let response
   try {
     response = await fetchImpl(url, {

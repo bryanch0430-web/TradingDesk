@@ -121,7 +121,7 @@ export default function DecisionDetail({ researchId, onLocateChart, autoRefresh 
     )
   }
 
-  const isNotFound = detail.status === 404 || (typeof detail.error === 'string' && /^HTTP 404\b/.test(detail.error))
+  const isNotFound = detail.errorStatus === 404
   const detailRes = isNotFound ? { ...detail, error: '找不到這筆決策' } : detail
   const decs = d?.decisions || []
   // Symbols held when this research ran: a HOLD on them means "keep the position", not "stay out".
@@ -172,7 +172,7 @@ export default function DecisionDetail({ researchId, onLocateChart, autoRefresh 
                     {d.status === 'RUNNING'
                       ? '● AI 研究執行中…'
                       : primaryDec
-                        ? `${primaryDec.action} ${primaryDec.symbol}${primaryDec.size_pct ? ` · ${primaryDec.size_pct}%` : ''}`
+                        ? `${show(primaryDec.action)} ${show(primaryDec.symbol)}${primaryDec.size_pct ? ` · ${pct(primaryDec.size_pct)}` : ''}`
                         : d.status === 'OK' ? 'HOLD 觀望' : d.status}
                   </span>
                   <Chip>{TRIGGER_LABELS[d.trigger_type] || show(d.trigger_type)}</Chip>
@@ -189,7 +189,7 @@ export default function DecisionDetail({ researchId, onLocateChart, autoRefresh 
                       <div className="proposal-metrics">
                         {decs.length > 1 && (
                           <button type="button" className="link-btn" onClick={() => onLocateChart({ symbol: dec.symbol, focusTimeUtc: focusTime, researchId: d.research_id })}>
-                            <b>{dec.symbol} {dec.action} {dec.size_pct}%</b>
+                            <b>{show(dec.symbol)} {show(dec.action)}{dec.size_pct != null ? ` ${pct(dec.size_pct)}` : ''}</b>
                           </button>
                         )}
                         <span className="metric-pill">信心 {asPercent(dec.conviction)}</span>
@@ -214,7 +214,7 @@ export default function DecisionDetail({ researchId, onLocateChart, autoRefresh 
 
               {d.market_view && (
                 <div className="reasoning-box">
-                  <button type="button" className="reasoning-toggle" onClick={() => setShowReasoning((v) => !v)}>
+                  <button type="button" className="reasoning-toggle" aria-expanded={showReasoning} onClick={() => setShowReasoning((v) => !v)}>
                     <span>{showReasoning ? '▾' : '▸'} AI 市場脈絡與推理摘要 (Market View / Reasoning)</span>
                   </button>
                   {showReasoning && <p className="reasoning-text">{d.market_view}</p>}
@@ -268,7 +268,7 @@ export default function DecisionDetail({ researchId, onLocateChart, autoRefresh 
                             </div>
                             <div className="tool-trace-meta">
                               <Chip tone={tc.status === 'OK' ? 'ok' : 'bad'}>{tc.status} · {num(tc.duration_ms)}ms</Chip>
-                              <button type="button" className="link-btn" onClick={() => setExpandedTool(isOpen ? null : tc.step)}>
+                              <button type="button" className="link-btn" aria-expanded={isOpen} onClick={() => setExpandedTool(isOpen ? null : tc.step)}>
                                 {isOpen ? '收合原始 JSON' : '原始 JSON'}
                               </button>
                             </div>
@@ -326,7 +326,7 @@ export default function DecisionDetail({ researchId, onLocateChart, autoRefresh 
                                 ['保護限價', rk.limit_price != null ? num(rk.limit_price) : null],
                                 Number(rk.reserved_notional) > 0 ? ['保留資金', `USD ${num(rk.reserved_notional)}`] : null,
                                 q?.bid != null && q?.ask != null ? ['即時 Bid / Ask', `${num(q.bid)} / ${num(q.ask)}`] : null,
-                                q?.spread_bps != null ? ['買賣價差', `${q.spread_bps} bps`] : null,
+                                q?.spread_bps != null ? ['買賣價差', `${num(q.spread_bps)} bps`] : null,
                                 q?.source ? ['報價來源', q.source] : null,
                               ]} />
                             )}

@@ -13,6 +13,7 @@ export default function useHashRoute() {
     if (typeof window === 'undefined') return undefined
     const sync = () => {
       const next = parseHash(window.location.hash)
+      if (formatHash(next) === formatHash(routeRef.current)) return
       routeRef.current = next
       setRoute(next)
     }

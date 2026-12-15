@@ -1,6 +1,8 @@
 // Pure hash-route parser and formatter (no React, no window access at import time).
 
 export const VIEWS = ['positions', 'decisions', 'chart']
+export const VALID_TIMEFRAMES = new Set(['1d', '1h', '5m', '1m'])
+export const VALID_RANGES = new Set(['30', '90', '180', '500'])
 const VALID_VIEWS = new Set(VIEWS)
 const DECISION_FILTER_KEYS = ['date', 'symbol', 'trigger_type', 'outcome']
 
@@ -78,12 +80,15 @@ export function parseHash(hash) {
       ? [...new Set(rawHide.split(',').filter(Boolean))]
       : []
 
+    const rawTf = params.get('tf')
+    const rawRange = params.get('range')
+
     return {
       ...defaultRoute(),
       view: 'chart',
       symbol: seg1 || null,
-      tf: params.get('tf') || null,
-      range: params.get('range') || null,
+      tf: rawTf && VALID_TIMEFRAMES.has(rawTf) ? rawTf : null,
+      range: rawRange && VALID_RANGES.has(rawRange) ? rawRange : null,
       at: params.get('at') || null,
       hidden,
     }
@@ -115,8 +120,8 @@ export function formatHash(route) {
     ? `#/chart/${encodeURIComponent(r.symbol)}`
     : '#/chart'
   const qs = []
-  if (typeof r.tf === 'string' && r.tf) qs.push(`tf=${encodeURIComponent(r.tf)}`)
-  if (typeof r.range === 'string' && r.range) qs.push(`range=${encodeURIComponent(r.range)}`)
+  if (typeof r.tf === 'string' && VALID_TIMEFRAMES.has(r.tf)) qs.push(`tf=${encodeURIComponent(r.tf)}`)
+  if (typeof r.range === 'string' && VALID_RANGES.has(r.range)) qs.push(`range=${encodeURIComponent(r.range)}`)
   if (typeof r.at === 'string' && r.at) qs.push(`at=${encodeURIComponent(r.at)}`)
   const hidden = Array.isArray(r.hidden)
     ? [...new Set(r.hidden.filter((k) => typeof k === 'string' && k))]

@@ -39,6 +39,30 @@ test('asPercent', () => {
   assert.equal(asPercent(0.5), '50%')
   assert.equal(asPercent('0.125', { digits: 1 }), '12.5%')
   assert.equal(asPercent(null), '—')
+  assert.equal(asPercent('1e400'), '—')
+  assert.equal(asPercent(-0.001), '0%')
+  assert.equal(asPercent(-0.0004, { digits: 1 }), '0%')
+  assert.equal(asPercent(-0), '0%')
+  assert.equal(asPercent('-0'), '0%')
+  assert.equal(asPercent(-0.01), '-1%')
+  assert.equal(asPercent(-0.001, { digits: 1 }), '-0.1%')
+})
+
+test('non-finite strings and signed zero edge cases', () => {
+  for (const v of ['1e400', '-1e400']) {
+    assert.equal(num(v), '—')
+    assert.equal(signed(v), '—')
+    assert.equal(pct(v), '—')
+    assert.equal(asPercent(v), '—')
+    assert.equal(tone(v), '')
+  }
+  assert.equal(signed('+0'), '0')
+  assert.equal(signed('+0.00'), '0.00')
+  assert.equal(signed('-0'), '0')
+  assert.equal(signed(-0), '0')
+  assert.equal(pct('+0', { sign: true }), '0%')
+  assert.equal(pct('+0.00', { sign: true }), '0.00%')
+  assert.equal(pct('-0', { sign: true }), '0%')
 })
 
 test('taipei', () => {
@@ -73,6 +97,12 @@ test('bar times', () => {
 test('zonedToUtcMs', () => {
   assert.equal(zonedToUtcMs('2026-07-14T09:30', 'America/New_York'), Date.UTC(2026, 6, 14, 13, 30))
   assert.equal(zonedToUtcMs('2026-12-14T09:30:15', 'America/New_York'), Date.UTC(2026, 11, 14, 14, 30, 15))
+})
+
+test('zonedToUtcMs rejects non-string, blank, or invalid zone', () => {
+  for (const zone of [undefined, null, '', '   ', 42, 'Not/A_Zone']) {
+    assert.equal(Number.isNaN(zonedToUtcMs('2026-12-14T09:30:15', zone)), true)
+  }
 })
 
 test('time formatters reject junk', () => {

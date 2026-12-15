@@ -31,7 +31,7 @@ export default function RegimeCard({ regime, onRefresh }) {
         <h2>市場環境與波動度風控參考 (Market Regime &amp; Signal Edge)</h2>
         <div className="controls">
           <SyncStatus res={regime} />
-          <button type="button" onClick={() => setShowSignals((v) => !v)}>
+          <button type="button" aria-expanded={showSignals} onClick={() => setShowSignals((v) => !v)}>
             {showSignals ? '收合訊號期望值' : '展開 K 線訊號期望值'}
           </button>
           <button type="button" onClick={onRefresh} disabled={regime.manual}>

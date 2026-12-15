@@ -40,3 +40,20 @@ test('custom threshold and singleton', () => {
   assert.equal(typeof health.subscribe, 'function')
   assert.equal(typeof health.snapshot, 'function')
 })
+
+test('4xx status does not mark API down while 5xx and null status do', () => {
+  const h = createHealth()
+  h.report(false, 1000, 404)
+  h.report(false, 2000, 400)
+  h.report(false, 3000, 422)
+  assert.equal(h.snapshot().downSince, null)
+  assert.equal(isApiDown(h.snapshot(), 60000), false)
+
+  h.report(false, 4000, 502)
+  assert.equal(h.snapshot().downSince, 4000)
+  assert.equal(isApiDown(h.snapshot(), 34000), true)
+
+  const h2 = createHealth()
+  h2.report(false, 5000, null)
+  assert.equal(h2.snapshot().downSince, 5000)
+})

@@ -250,3 +250,58 @@ test('retry registry', () => {
   off3()
   assert.equal(activePollMs(), null)
 })
+
+test('4xx exposes errorStatus and does not report API down; 5xx and non-JSON do', async () => {
+  const f = makeFetch()
+  const reports = []
+  const r = createResource({ fetchImpl: f.fetchImpl, now: fixedNow, report: (...a) => reports.push(a) })
+
+  const p404 = r.load('/api/desk/decisions/missing', 'initial')
+  f.calls[0].resolve(httpErr(404))
+  assert.equal(await p404, 'done')
+  assert.equal(r.state.error, 'HTTP 404')
+  assert.equal(r.state.errorStatus, 404)
+  assert.equal(reports.length, 0)
+
+  const p400 = r.load('/api/desk/decisions/bad', 'initial')
+  f.calls[1].resolve(httpErr(400))
+  assert.equal(await p400, 'done')
+  assert.equal(r.state.error, 'HTTP 400')
+  assert.equal(r.state.errorStatus, 400)
+  assert.equal(reports.length, 0)
+
+  const p500 = r.load('/api/desk/decisions/err', 'initial')
+  f.calls[2].resolve(httpErr(500))
+  assert.equal(await p500, 'done')
+  assert.equal(r.state.error, 'HTTP 500')
+  assert.equal(r.state.errorStatus, 500)
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0][0], false)
+  assert.equal(reports[0][3], 500)
+
+  const pOk = r.load('/api/desk/decisions/err', 'retry')
+  f.calls[3].resolve(okJson({ research_id: 'err' }))
+  assert.equal(await pOk, 'done')
+  assert.equal(r.state.error, null)
+  assert.equal(r.state.errorStatus, null)
+  assert.equal(reports.length, 2)
+  assert.equal(reports[1][0], true)
+})
+
+test('cancel aborts in-flight request and allows subsequent load', async () => {
+  const f = makeFetch()
+  const r = createResource({ fetchImpl: f.fetchImpl, now: fixedNow })
+  const pa = r.load(A, 'initial')
+  assert.equal(r.state.loading, true)
+  r.cancel()
+  assert.equal(f.calls[0].signal.aborted, true)
+  assert.equal(await pa, 'aborted')
+  assert.equal(r.state.url, null)
+  assert.equal(r.state.loading, false)
+  assert.equal(r.state.refreshing, false)
+
+  const pb = r.load(B, 'initial')
+  f.calls[1].resolve(okJson({ symbol: 'FAZ' }))
+  assert.equal(await pb, 'done')
+  assert.deepEqual(r.state.data, { symbol: 'FAZ' })
+})

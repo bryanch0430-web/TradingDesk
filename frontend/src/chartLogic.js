@@ -40,7 +40,8 @@ function barMs(time, zone) {
 function indexFor(bars, markerTime, bar_date, timeframe, zone) {
   if (!Array.isArray(bars) || !bars.length) return -1
   if (timeframe === '1d') {
-    const day = bar_date ?? nyTradingDate(markerTime)
+    const rawDate = typeof bar_date === 'string' ? bar_date.trim() : ''
+    const day = rawDate || nyTradingDate(markerTime)
     if (typeof day !== 'string' || !day) return -1
     return bars.findIndex((b) => b && b.time === day)
   }

@@ -36,13 +36,13 @@ const TOOL_RENDERERS = {
     <div className="tool-summary-body">
       <KvItems items={[
         ['波動環境', s.regime || '—'],
-        ['VIX', s.vix],
-        ['VIX/3M', s.vix_term_ratio ? `${s.vix_term_ratio} (${s.vix_term_state || ''})` : null],
-        ['10Y 美債', s.tnx_yield ? `${s.tnx_yield}%` : null],
-        ['10Y 實質利率', s.real_yield_10y ? `${s.real_yield_10y}%` : null],
-        ['美元 DXY', s.dxy],
-        ['原油 WTI', s.wti_crude],
-        ['金銀比', s.gold_silver_ratio],
+        ['VIX', s.vix != null ? num(s.vix) : null],
+        ['VIX/3M', s.vix_term_ratio != null ? `${num(s.vix_term_ratio)}${s.vix_term_state ? ` (${s.vix_term_state})` : ''}` : null],
+        ['10Y 美債', s.tnx_yield != null ? pct(s.tnx_yield) : null],
+        ['10Y 實質利率', s.real_yield_10y != null ? pct(s.real_yield_10y) : null],
+        ['美元 DXY', s.dxy != null ? num(s.dxy) : null],
+        ['原油 WTI', s.wti_crude != null ? num(s.wti_crude) : null],
+        ['金銀比', s.gold_silver_ratio != null ? num(s.gold_silver_ratio) : null],
       ]} />
       {s.guidance && <p className="muted tool-note-spaced">{s.guidance}</p>}
     </div>
@@ -57,7 +57,7 @@ const TOOL_RENDERERS = {
             const tf = tfs[k] || {}
             return (
               <Chip key={k} tone={BIAS_LABELS[tf.bias]?.tone || 'neutral'}>
-                {k.toUpperCase()} {tf.bias || '?'} · 現價 {num(tf.close)} / 20MA {num(tf.sma20)} ({tf.dist_sma20_pct ?? '—'}%)
+                {k.toUpperCase()} {tf.bias || '?'} · 現價 {num(tf.close)} / 20MA {num(tf.sma20)} ({pct(tf.dist_sma20_pct)})
                 {k === '5m' && tf.vwap != null ? ` · VWAP ${num(tf.vwap)}` : ''}
               </Chip>
             )
@@ -78,7 +78,7 @@ const TOOL_RENDERERS = {
           <div className="tool-mini-list">
             {etfs.slice(0, 6).map((e) => (
               <Chip key={e.symbol} className="metric-pill">
-                <b>{e.symbol}</b> · 年化波動 {e.ann_vol_pct ?? '—'}% · 週耗損 {e.est_weekly_decay_pct ?? '—'}% · 建議上限 {e.suggested_max_pct ?? '—'}%
+                <b>{show(e.symbol)}</b> · 年化波動 {pct(e.ann_vol_pct)} · 週耗損 {pct(e.est_weekly_decay_pct)} · 建議上限 {pct(e.suggested_max_pct)}
               </Chip>
             ))}
             {etfs.length > 6 && <span className="muted">…共 {etfs.length} 檔</span>}
@@ -102,11 +102,11 @@ const TOOL_RENDERERS = {
       const als = (it.alerts || []).map((a) => a.code).join(', ')
       return (
         <KvItems items={[
-          ['標的', `${it.symbol} (${it.leverage}x ${it.side})`],
+          ['標的', `${show(it.symbol)} (${show(it.leverage)}x ${show(it.side)})`],
           ['日線日期', it.asof],
-          ['收盤價', f.close],
-          ['1D / 5D / 20D', `${f.chg_1d_pct ?? '—'}% / ${f.chg_5d_pct ?? '—'}% / ${f.chg_20d_pct ?? '—'}%`],
-          ['RSI14', f.rsi14],
+          ['收盤價', f.close != null ? num(f.close) : null],
+          ['1D / 5D / 20D', `${pct(f.chg_1d_pct)} / ${pct(f.chg_5d_pct)} / ${pct(f.chg_20d_pct)}`],
+          ['RSI14', f.rsi14 != null ? num(f.rsi14) : null],
           ['趨勢', f.trend],
           ['形態警示', als || '無'],
         ]} />
@@ -132,10 +132,10 @@ const TOOL_RENDERERS = {
     return (
       <div className="tool-summary-body">
         <KvItems items={[
-          ['相似樣本', `${s.sample_count} 次${s.low_sample_warning ? '（樣本偏少）' : ''}`],
-          ['1D / 3D / 5D 平均', `${s.avg_1d_pct}% / ${s.avg_3d_pct}% / ${s.avg_5d_pct}%`],
-          ['3D / 5D 勝率', `${s.win_rate_3d_pct}% / ${s.win_rate_5d_pct}%`],
-          ['最差 5D 回撤 (MAE)', `${s.worst_mae_5d_pct}%`],
+          ['相似樣本', `${num(s.sample_count)} 次${s.low_sample_warning ? '（樣本偏少）' : ''}`],
+          ['1D / 3D / 5D 平均', `${pct(s.avg_1d_pct)} / ${pct(s.avg_3d_pct)} / ${pct(s.avg_5d_pct)}`],
+          ['3D / 5D 勝率', `${pct(s.win_rate_3d_pct)} / ${pct(s.win_rate_5d_pct)}`],
+          ['最差 5D 回撤 (MAE)', pct(s.worst_mae_5d_pct)],
         ]} />
       </div>
     )
@@ -146,18 +146,18 @@ const TOOL_RENDERERS = {
     return (
       <div className="tool-summary-body">
         <KvItems items={[
-          ['同類新聞數', `${s.sample_count} 則${s.low_sample_warning ? '（樣本偏少）' : ''}`],
-          ['T+1 平均', s.avg_1d_pct != null ? `${s.avg_1d_pct}%` : null],
-          ['T+3 平均 / 勝率', s.avg_3d_pct != null ? `${s.avg_3d_pct}% (${s.win_rate_3d_pct}%)` : null],
-          ['T+5 平均', s.avg_5d_pct != null ? `${s.avg_5d_pct}%` : null],
+          ['同類新聞數', `${num(s.sample_count)} 則${s.low_sample_warning ? '（樣本偏少）' : ''}`],
+          ['T+1 平均', s.avg_1d_pct != null ? pct(s.avg_1d_pct) : null],
+          ['T+3 平均 / 勝率', s.avg_3d_pct != null ? `${pct(s.avg_3d_pct)} (${pct(s.win_rate_3d_pct)})` : null],
+          ['T+5 平均', s.avg_5d_pct != null ? pct(s.avg_5d_pct) : null],
         ]} />
         {(s.matches || []).length > 0 && (
           <div className="tool-mini-list spaced-top">
             {s.matches.slice(0, 3).map((m) => (
               <div key={m.news_id} className="tool-mini-row">
-                <span className="muted">{m.anchor_date}</span>
-                <span>{m.title}</span>
-                <code>1D {m.ret_1d_pct}% · 3D {m.ret_3d_pct ?? '—'}%</code>
+                <span className="muted">{show(m.anchor_date)}</span>
+                <span>{show(m.title)}</span>
+                <code>1D {pct(m.ret_1d_pct)} · 3D {pct(m.ret_3d_pct)}</code>
               </div>
             ))}
           </div>
@@ -175,7 +175,7 @@ const TOOL_RENDERERS = {
           <div className="tool-mini-list">
             {evs.slice(0, 5).map((ev) => (
               <Chip key={`${ev.event}-${ev.time_utc}`} tone={ev.impact === 'HIGH' ? 'caution' : 'neutral'}>
-                {ev.event} · {ev.time_taipei} ({ev.hours_until}h)
+                {show(ev.event)} · {show(ev.time_taipei)}{ev.hours_until != null ? ` (${num(ev.hours_until)}h)` : ''}
               </Chip>
             ))}
           </div>
@@ -191,20 +191,20 @@ const TOOL_RENDERERS = {
       <div className="tool-summary-body">
         {sm && (
           <KvItems items={[
-            ['參考筆數', `${sm.runs_loaded} 筆`],
-            ['已評分買進', sm.scored_buys],
-            ['買進勝率', sm.buy_win_rate_pct != null ? `${sm.buy_win_rate_pct}%` : '—'],
-            ['成功避險 / 錯失', `${sm.good_avoids} / ${sm.missed_opportunities}`],
+            ['參考筆數', `${num(sm.runs_loaded)} 筆`],
+            ['已評分買進', sm.scored_buys != null ? num(sm.scored_buys) : null],
+            ['買進勝率', pct(sm.buy_win_rate_pct)],
+            ['成功避險 / 錯失', `${num(sm.good_avoids)} / ${num(sm.missed_opportunities)}`],
           ]} />
         )}
         {runs.length > 0 && (
           <div className="tool-mini-list spaced-top">
             {runs.slice(0, 4).flatMap((r) =>
               (r.decisions || []).map((dec, idx) => {
-                const v = VERDICT_LABELS[dec.verdict] || { label: dec.verdict || r.status, tone: 'neutral' }
+                const v = VERDICT_LABELS[dec.verdict] || { label: show(dec.verdict || r.status), tone: 'neutral' }
                 return (
                   <Chip key={`${r.research_id}-${idx}`} tone={v.tone}>
-                    {dec.symbol} {dec.action} · T+3 {dec.realized_3d_pct != null ? `${dec.realized_3d_pct}%` : '—'} ({v.label})
+                    {show(dec.symbol)} {show(dec.action)} · T+3 {pct(dec.realized_3d_pct)} ({v.label})
                   </Chip>
                 )
               }),
@@ -220,8 +220,8 @@ const TOOL_RENDERERS = {
     return (
       <KvItems items={[
         ['標的', s.symbol],
-        ['Bid / Ask', `${s.bid} / ${s.ask}`],
-        ['價差', s.spread_bps != null ? `${s.spread_bps} bps` : null],
+        ['Bid / Ask', `${num(s.bid)} / ${num(s.ask)}`],
+        ['價差', s.spread_bps != null ? `${num(s.spread_bps)} bps` : null],
         ['來源', s.source],
       ]} />
     )
@@ -251,8 +251,8 @@ const TOOL_RENDERERS = {
       <div className="tool-summary-body">
         <KvItems items={[
           ['來源', s.source],
-          ['總淨值 (USD)', vals.NetLiquidation ? num(vals.NetLiquidation) : null],
-          ['可用資金 (USD)', vals.AvailableFunds ? num(vals.AvailableFunds) : null],
+          ['總淨值 (USD)', vals.NetLiquidation != null ? num(vals.NetLiquidation) : null],
+          ['可用資金 (USD)', vals.AvailableFunds != null ? num(vals.AvailableFunds) : null],
           ['持倉檔數', `${pos.length} 檔`],
         ]} />
         {pos.length > 0 && (
@@ -270,27 +270,29 @@ const TOOL_RENDERERS = {
     const last = bars[bars.length - 1]
     return (
       <KvItems items={[
-        ['標的 / 週期', `${s.symbol} (${s.timeframe})`],
+        ['標的 / 週期', `${show(s.symbol)} (${show(s.timeframe)})`],
         ['K 棒數量', `${bars.length} 根`],
         ['最新時間', last.date || formatTaipei(last.bar_utc)],
-        ['最新收盤', last.close],
+        ['最新收盤', last.close != null ? num(last.close) : null],
       ]} />
     )
   },
 
   get_extended_session_move: (s) => {
     if (!s.available) return <p className="muted tool-note">{show(s.reason || '無盤前盤後報價')}</p>
-    const gapVal = s.gap_pct != null ? `${pctOrDash(s.gap_pct)} (${s.gap_signal || ''})` : null
+    const gapVal = s.gap_pct != null
+      ? `${pctOrDash(s.gap_pct)}${s.gap_signal ? ` (${s.gap_signal})` : ''}`
+      : null
     const u = s.underlying
     return (
       <div className="tool-summary-body">
         <KvItems items={[
-          ['標的 / 時段', `${s.symbol} (${SESSION_LABELS[s.session_label] || s.session_label})`],
-          ['延伸參考價', s.extended_price],
-          ['前次盤中收盤', s.prev_rth_close],
+          ['標的 / 時段', `${show(s.symbol)} (${SESSION_LABELS[s.session_label] || show(s.session_label)})`],
+          ['延伸參考價', s.extended_price != null ? num(s.extended_price) : null],
+          ['前次盤中收盤', s.prev_rth_close != null ? num(s.prev_rth_close) : null],
           ['跳空幅度', gapVal],
           ['時段成交量', s.extended_volume != null ? num(s.extended_volume) : null],
-          u?.available ? [`基準 ${u.symbol} 跳空`, pctOrDash(u.gap_pct)] : null,
+          u?.available ? [`基準 ${show(u.symbol)} 跳空`, pctOrDash(u.gap_pct)] : null,
         ]} />
         {s.execution_warning_zh && <p className="muted tool-note-spaced">{s.execution_warning_zh}</p>}
       </div>
@@ -307,11 +309,11 @@ const TOOL_RENDERERS = {
           {s.iv_state && <Chip className="metric-pill">IV 狀態：{s.iv_state}</Chip>}
         </div>
         <KvItems items={[
-          ['P/C 成交量比', s.put_call_vol_ratio],
-          ['P/C 未平倉比', s.oi_available ? s.put_call_oi_ratio : '盤前未更新'],
-          ['ATM 隱含波動率', s.atm_iv_pct != null ? `${s.atm_iv_pct}%` : null],
-          ['20 日歷史波動率', s.hv20_pct != null ? `${s.hv20_pct}%` : null],
-          ['IV / HV20 倍數', s.iv_hv_ratio],
+          ['P/C 成交量比', s.put_call_vol_ratio != null ? num(s.put_call_vol_ratio) : null],
+          ['P/C 未平倉比', s.oi_available ? (s.put_call_oi_ratio != null ? num(s.put_call_oi_ratio) : null) : '盤前未更新'],
+          ['ATM 隱含波動率', s.atm_iv_pct != null ? pct(s.atm_iv_pct) : null],
+          ['20 日歷史波動率', s.hv20_pct != null ? pct(s.hv20_pct) : null],
+          ['IV / HV20 倍數', s.iv_hv_ratio != null ? num(s.iv_hv_ratio) : null],
         ]} />
       </div>
     )
@@ -321,8 +323,8 @@ const TOOL_RENDERERS = {
     const rs = s.sector_rs || {}
     const cot = s.cftc_cot || {}
     const cotRow = (label, m) => m && [
-      `${label} (${m.report_date})`,
-      `${num(m.mm_net_long)} 口 · 52W ${m.percentile_52w}% (${CROWDING_LABELS[m.crowding_state]?.label || show(m.crowding_state)})`,
+      `${label} (${show(m.report_date)})`,
+      `${num(m.mm_net_long)} 口 · 52W ${pct(m.percentile_52w)} (${CROWDING_LABELS[m.crowding_state]?.label || show(m.crowding_state)})`,
     ]
     return (
       <div className="tool-summary-body">
@@ -352,8 +354,8 @@ const TOOL_RENDERERS = {
         ['週期', s.timeframe],
         ['條件', s.condition],
         ['目標價', s.target_price != null ? num(s.target_price) : null],
-        ['漲跌幅門檻', s.target_pct != null ? `${s.target_pct}%` : null],
-        ['最小量比', Number(s.min_vol_ratio || 0) > 0 ? `${s.min_vol_ratio}x` : null],
+        ['漲跌幅門檻', s.target_pct != null ? pct(s.target_pct) : null],
+        ['最小量比', Number(s.min_vol_ratio || 0) > 0 ? `${num(s.min_vol_ratio)}x` : null],
         ['狀態', s.status],
         ['到期', formatTaipei(s.expires_utc)],
       ]} />
