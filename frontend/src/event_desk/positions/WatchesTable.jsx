@@ -1,0 +1,118 @@
+import { useState } from 'react'
+import { num, pct, show, formatTaipei } from '../../format.js'
+import SyncStatus from '../../components/SyncStatus.jsx'
+import StateBlock from '../../components/StateBlock.jsx'
+import Chip from '../../components/Chip.jsx'
+import { cancelWatch } from '../watchActions.js'
+
+function missingFieldRes(res) {
+  return { ...(res || {}), data: null, loading: false, error: '資料缺少此欄位' }
+}
+
+export default function WatchesTable({ watches, onLocateChart }) {
+  const [cancelling, setCancelling] = useState({})
+  const [cancelErrors, setCancelErrors] = useState({})
+
+  const watchesMissing = watches.data != null && !Array.isArray(watches.data.items)
+  const activeWatches = Array.isArray(watches.data?.items) ? watches.data.items : []
+
+  const handleCancelWatch = async (w) => {
+    const id = w.watch_id
+    if (cancelling[id]) return
+    if (!window.confirm(`取消追蹤 ${show(w.symbol)} ${show(w.condition)}？`)) return
+    setCancelling((prev) => ({ ...prev, [id]: true }))
+    setCancelErrors((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    const res = await cancelWatch(id)
+    setCancelling((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    if (res.ok) {
+      watches.reload()
+    } else {
+      setCancelErrors((prev) => ({ ...prev, [id]: res.error }))
+    }
+  }
+
+  return (
+    <>
+      <div className="desk-status-row section-head">
+        <h3>
+          AI K 線價格／形態追蹤器{Array.isArray(watches.data?.items) ? ` (${activeWatches.length})` : ''}
+        </h3>
+        <SyncStatus res={watches} />
+      </div>
+      <StateBlock
+        res={watchesMissing ? missingFieldRes(watches) : watches}
+        isEmpty={watches.data != null && !watchesMissing && activeWatches.length === 0}
+        emptyText="目前沒有追蹤器"
+        errorText={watchesMissing ? '' : '無法載入追蹤器'}
+      >
+        <div className="scroll">
+          <table className="wl">
+            <thead>
+              <tr>
+                <th>ETF</th>
+                <th>週期</th>
+                <th>條件</th>
+                <th className="num">目標價 / 幅度</th>
+                <th className="num">最小量比</th>
+                <th>AI 觀察原因</th>
+                <th>到期 (台北)</th>
+                <th className="center">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {activeWatches.map((w) => {
+                const isPending = Boolean(cancelling[w.watch_id])
+                const rowError = cancelErrors[w.watch_id]
+                return (
+                  <tr key={w.watch_id}>
+                    <td>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => onLocateChart({ symbol: w.symbol, timeframe: w.timeframe })}
+                      >
+                        <b>{w.symbol}</b>
+                      </button>
+                    </td>
+                    <td><code>{w.timeframe}</code></td>
+                    <td><Chip tone="waiting">{show(w.condition)}</Chip></td>
+                    <td className="num">
+                      {w.target_price != null ? num(w.target_price) : w.target_pct != null ? pct(w.target_pct) : '—'}
+                    </td>
+                    <td className="num">{Number(w.min_vol_ratio || 0) > 0 ? `${num(w.min_vol_ratio)}x` : '—'}</td>
+                    <td>{show(w.note)}</td>
+                    <td className="nowrap">{formatTaipei(w.expires_utc)}</td>
+                    <td className="center">
+                      <button
+                        type="button"
+                        className="link-btn"
+                        disabled={isPending}
+                        onClick={() => handleCancelWatch(w)}
+                      >
+                        {isPending ? '取消中…' : '取消追蹤'}
+                      </button>
+                      {rowError && (
+                        <div className="down" role="alert">
+                          取消失敗：{rowError}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      </StateBlock>
+    </>
+  )
+}

@@ -1,4 +1,5 @@
-// Decision polling status rules and arrival counting (no React imports: node --test loads it).
+// Shared display labels, decision polling rules, and pure text helpers (no React imports: node --test loads it).
+import { num, pct } from './format.js'
 
 export const FINAL_ORDER_STATUSES = new Set([
   'FILLED',
@@ -9,6 +10,191 @@ export const FINAL_ORDER_STATUSES = new Set([
   'RECONCILE_NOT_FOUND',
   'BLOCKED',
 ])
+
+export const ORDER_STATUS_LABELS = {
+  PENDING_SEND: { label: '待送出', tone: 'waiting' },
+  PRE_SUBMITTED: { label: '已送出 (PreSubmitted)', tone: 'waiting' },
+  SUBMITTED: { label: '已送出 (待成交)', tone: 'waiting' },
+  PARTIALLY_FILLED: { label: '部分成交', tone: 'waiting' },
+  FILLED: { label: '完全成交', tone: 'ok' },
+  PENDING_RECONCILE: { label: '待核對 (斷線不明)', tone: 'bad' },
+  RECONCILE_NOT_FOUND: { label: '對帳無委託', tone: 'neutral' },
+  CANCELLED: { label: '已撤單', tone: 'neutral' },
+  INACTIVE: { label: '已失效 (Inactive)', tone: 'neutral' },
+  EXPIRED: { label: '已過期', tone: 'neutral' },
+  REJECTED: { label: '遭拒絕', tone: 'bad' },
+  BLOCKED: { label: '風控/開關攔截', tone: 'bad' },
+}
+
+export const CROWDING_LABELS = {
+  CROWDED_LONG: { label: '過度擁擠', tone: 'bad' },
+  ELEVATED_LONG: { label: '多單偏高', tone: 'caution' },
+  WASHED_OUT: { label: '籌碼洗清', tone: 'ok' },
+  LIGHT_LONG: { label: '多單偏輕', tone: 'ok' },
+  NEUTRAL: { label: '中性', tone: 'neutral' },
+}
+
+export const BIAS_LABELS = {
+  BULL: { label: 'BULL', tone: 'up' },
+  UP: { label: 'UP', tone: 'up' },
+  BEAR: { label: 'BEAR', tone: 'down' },
+  DOWN: { label: 'DOWN', tone: 'down' },
+  NEUTRAL: { label: 'NEUTRAL', tone: 'neutral' },
+  MIXED: { label: 'MIXED', tone: 'caution' },
+  UNKNOWN: { label: 'UNKNOWN', tone: 'neutral' },
+}
+
+export const TRIGGER_LABELS = {
+  NEWS: '新聞即時觸發',
+  KLINE_ALERT: 'K 線形態警示',
+  MTF_SETUP: '多週期 20MA 共振',
+  KLINE_WATCH: 'AI K 線追蹤觸發',
+  REVALIDATE_RTH: '開盤再驗證',
+  POSITION_EXIT: '停損／到期出場',
+  LEGACY_BATCH: '批次研究紀錄',
+}
+
+export const OUTCOME_LABELS = {
+  RUNNING: { label: '執行中', tone: 'waiting', optionLabel: '執行中 (RUNNING)' },
+  BUY: { label: '提案買入', tone: 'neutral', optionLabel: 'BUY' },
+  SELL: { label: '提案賣出', tone: 'neutral', optionLabel: 'SELL' },
+  HOLD: { label: '觀望 HOLD', tone: 'neutral', optionLabel: 'HOLD' },
+  INSUFFICIENT_DATA: { label: '資料不足', tone: 'caution', optionLabel: 'INSUFFICIENT_DATA' },
+  STALE_DATA: { label: '行情過期', tone: 'caution', optionLabel: 'STALE_DATA' },
+  TIMEOUT: { label: '研究逾時', tone: 'bad', optionLabel: 'TIMEOUT' },
+  INTERRUPTED: { label: '中斷回收', tone: 'neutral', optionLabel: '中斷回收 (INTERRUPTED)' },
+  FAILED: { label: '執行失敗', tone: 'bad', optionLabel: 'FAILED' },
+}
+
+export const MARKER_META = {
+  NEWS_ARRIVAL: { label: '新聞抵達', color: 'var(--mk-news)', glyph: '●' },
+  KLINE_ALERT: { label: '形態警示', color: 'var(--warn)', glyph: '◆' },
+  MTF_SETUP: { label: '多週期共振', color: 'var(--mk-setup)', glyph: '◈' },
+  AI_DECISION: { label: 'AI 決策', color: 'var(--mk-ai)', glyph: '■' },
+  ORDER_SUBMITTED: { label: '送出委託', color: 'var(--mk-order)', glyph: '▲' },
+  FILL_PARTIAL: { label: '部分成交', color: 'var(--warn)', glyph: '◐' },
+  FILL_FULL: { label: '完全成交', color: 'var(--ok)', glyph: '★' },
+}
+
+export const TOOL_META = {
+  get_holdings: { title: '查詢帳戶持倉與資金', short: '持倉資金' },
+  get_quote: { title: '查詢即時盤中報價', short: '即時報價' },
+  get_kline_summary: { title: '查詢日線技術指標與形態', short: '日線形態' },
+  get_bars: { title: '讀取歷史 K 棒序列', short: 'K棒序列' },
+  get_mtf_summary: { title: '檢查多週期 20MA 共振 (1D/1H/5m)', short: '多週期共振' },
+  search_news: { title: '搜尋歷史相關新聞', short: '搜尋新聞' },
+  get_market_regime: { title: '檢查總經與 VIX 波動環境', short: '總經波動' },
+  get_macro_calendar: { title: '檢查未來總經／財報日曆', short: '總經日曆' },
+  get_signal_stats: { title: '查詢波動建議倉位與形態勝率', short: '波動倉位' },
+  get_kline_analogs: { title: '比對歷史最相似 K 線走勢', short: '歷史K線比對' },
+  get_event_analogs: { title: '比對過去同類新聞漲跌反應', short: '同類新聞反應' },
+  get_past_decisions: { title: '檢視過往 AI 決策事後成績單', short: '過往成績單' },
+  get_extended_session_move: { title: '查詢盤前／盤後跳空與延伸成交量', short: '盤前盤後跳空' },
+  get_options_sentiment: { title: '查詢標的選擇權情緒與隱含波動率', short: '選擇權情緒IV' },
+  get_sector_rs_and_cot: { title: '檢查全板塊相對強弱 RS ＋ 金銀 COT 籌碼', short: '板塊RS與COT' },
+  set_kline_watch: { title: '設定 AI K 線價格／形態追蹤器', short: '設定K線追蹤' },
+  list_kline_watches: { title: '查詢進行中 AI K 線追蹤', short: '查詢K線追蹤' },
+  cancel_kline_watch: { title: '取消 AI K 線追蹤', short: '取消K線追蹤' },
+  list_universe: { title: '列出全觀察池概況', short: '觀察池概況' },
+  get_symbol: { title: '查詢單一 ETF 完整日線特徵', short: '單一標的' },
+}
+
+export const RISK_STATUS_META = {
+  APPROVED: { label: '放行送單', tone: 'ok' },
+  HOLD_NO_ORDER: { label: 'AI 觀望（未要求下單）', tone: 'neutral' },
+  DEFERRED: { label: '暫緩至開盤再驗證', tone: 'waiting' },
+  EXPIRED: { label: '提案逾時作廢', tone: 'caution' },
+  REJECTED: { label: '風控攔截（禁止送單）', tone: 'bad' },
+  BLOCKED: { label: '安全開關／模式攔截', tone: 'bad' },
+  DUPLICATE: { label: '重複事件已略過', tone: 'neutral' },
+  REPLAY_LOG_ONLY: { label: '回放模式僅紀錄', tone: 'neutral' },
+}
+
+export const RISK_POLICY_META = {
+  INTRADAY_LMT: '盤中即時限價單 (LMT/DAY)',
+  EXTENDED_LMT: '盤前盤後限價單',
+  NEXT_SESSION_MOO: '次日開盤市價單 (MKT/OPG)',
+  MOO_NEXT_OPEN: '次日開盤市價單 (MKT/OPG)',
+  NONE: '無需下單',
+}
+
+export const ACTION_META = {
+  BUY: { label: '提案買入 BUY', tone: 'neutral' },
+  SELL: { label: '提案賣出 SELL', tone: 'neutral' },
+  HOLD: { label: '觀望 HOLD', tone: 'neutral' },
+}
+
+export const VERDICT_LABELS = {
+  HIT: { label: '命中賺錢', tone: 'ok' },
+  MISS: { label: '判斷失誤', tone: 'bad' },
+  GOOD_AVOID: { label: '成功避險', tone: 'ok' },
+  MISSED_OPPORTUNITY: { label: '錯失漲幅', tone: 'caution' },
+  NEUTRAL_HOLD: { label: '盤整觀望', tone: 'neutral' },
+  PENDING_CLOSE: { label: '尚未收盤結算', tone: 'neutral' },
+}
+
+export const SESSION_LABELS = {
+  PRE_MARKET: '盤前',
+  AFTER_HOURS: '盤後',
+  RTH: '盤中',
+  EXTENDED: '延伸時段',
+}
+
+export const SENTIMENT_LABELS = {
+  FEAR_PUT_HEAVY: { label: '避險看空偏重 (Put 偏高)', tone: 'bad' },
+  GREED_CALL_HEAVY: { label: '追多偏熱 (Call 偏高)', tone: 'ok' },
+  NEUTRAL: { label: '多空均衡', tone: 'neutral' },
+  UNKNOWN: { label: '情緒未知', tone: 'neutral' },
+}
+
+export function resolveRiskMeta(rk, heldSyms) {
+  const held = rk.action === 'HOLD' && heldSyms.has(String(rk.symbol || '').toUpperCase())
+  const act = held
+    ? { label: '續抱 HOLD（持有中）', tone: 'neutral' }
+    : (ACTION_META[rk.action] || { label: String(rk.action ?? '—'), tone: 'neutral' })
+  const st = held && rk.decision_status === 'HOLD_NO_ORDER'
+    ? { label: 'AI 續抱（持有中，未要求下單）', tone: 'neutral' }
+    : (RISK_STATUS_META[rk.decision_status] || {
+        label: String(rk.decision_status ?? '—'),
+        tone: rk.approved ? 'ok' : 'bad',
+      })
+  const policy = RISK_POLICY_META[rk.execution_policy] || String(rk.execution_policy ?? '—')
+  return { held, act, st, policy }
+}
+
+/** Format a watch target summary such as "TNA [5m] ABOVE 47.5" or "TNA [5m] ABOVE 2%". */
+export function watchTargetText(w) {
+  if (!w || typeof w !== 'object') return '—'
+  const parts = []
+  if (w.symbol) parts.push(String(w.symbol))
+  if (w.timeframe) parts.push(`[${w.timeframe}]`)
+  if (w.condition) parts.push(String(w.condition))
+  if (w.target_price != null && w.target_price !== '') {
+    parts.push(num(w.target_price))
+  } else if (w.target_pct != null && w.target_pct !== '') {
+    parts.push(pct(w.target_pct))
+  }
+  return parts.length ? parts.join(' ') : '—'
+}
+
+/** Human-readable tool call argument summary. */
+export function formatToolArgs(name, args) {
+  const a = args && typeof args === 'object' ? args : {}
+  const parts = []
+  if (a.symbol) parts.push(String(a.symbol).toUpperCase())
+  if (a.timeframe) parts.push(String(a.timeframe))
+  if (a.n != null) parts.push(`近 ${a.n} 筆`)
+  if (a.window != null) parts.push(`${a.window} 日窗口`)
+  if (a.query) parts.push(`關鍵字「${a.query}」`)
+  if (a.horizon_hours != null) parts.push(`未來 ${a.horizon_hours} 小時`)
+  if (a.hours != null && name !== 'get_macro_calendar') parts.push(`過去 ${a.hours} 小時`)
+  if (parts.length > 0) return parts.join(' · ')
+  if (name === 'get_kline_summary' || name === 'get_signal_stats' || name === 'list_universe') return '全部 ETF'
+  if (name === 'get_market_regime' || name === 'get_holdings') return '當下快照'
+  if (name === 'get_sector_rs_and_cot') return '全板塊 RS ＋ 金銀 COT'
+  if (name === 'get_macro_calendar') return '排程事件'
+  return '預設條件'
+}
 
 /**
  * Polling interval (ms) for a decision detail record:

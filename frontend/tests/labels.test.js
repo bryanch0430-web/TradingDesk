@@ -1,6 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { FINAL_ORDER_STATUSES, detailPollMs, countArrivals } from '../src/labels.js'
+import {
+  FINAL_ORDER_STATUSES,
+  ORDER_STATUS_LABELS,
+  CROWDING_LABELS,
+  BIAS_LABELS,
+  TRIGGER_LABELS,
+  OUTCOME_LABELS,
+  MARKER_META,
+  detailPollMs,
+  countArrivals,
+  watchTargetText,
+} from '../src/labels.js'
 
 test('FINAL_ORDER_STATUSES contains expected terminal statuses', () => {
   for (const status of [
@@ -77,4 +88,47 @@ test('countArrivals handles top, third, absent, and null', () => {
   assert.equal(countArrivals(items, null), 0)
   assert.equal(countArrivals(null, 'r-3'), 0)
   assert.equal(countArrivals([], 'r-3'), 0)
+})
+
+test('watchTargetText formats target price and target pct', () => {
+  assert.equal(
+    watchTargetText({ symbol: 'TNA', timeframe: '5m', condition: 'ABOVE', target_price: '47.5' }),
+    'TNA [5m] ABOVE 47.5',
+  )
+  assert.equal(
+    watchTargetText({ symbol: 'TNA', timeframe: '5m', condition: 'ABOVE', target_pct: '2' }),
+    'TNA [5m] ABOVE 2%',
+  )
+  assert.equal(
+    watchTargetText({ symbol: 'FAZ', timeframe: '1h', condition: 'BREAKOUT' }),
+    'FAZ [1h] BREAKOUT',
+  )
+  assert.equal(
+    watchTargetText({ timeframe: '5m', condition: 'BELOW', target_price: '1200.5' }),
+    '[5m] BELOW 1,200.5',
+  )
+  assert.equal(watchTargetText(null), '—')
+})
+
+test('ORDER_STATUS_LABELS covers every FINAL_ORDER_STATUSES key and PENDING_RECONCILE', () => {
+  for (const status of [...FINAL_ORDER_STATUSES, 'PENDING_RECONCILE']) {
+    const entry = ORDER_STATUS_LABELS[status]
+    assert.ok(entry, `Missing ORDER_STATUS_LABELS entry for ${status}`)
+    assert.equal(typeof entry.label, 'string')
+    assert.ok(entry.label.length > 0)
+    assert.equal(typeof entry.tone, 'string')
+  }
+})
+
+test('shared label maps expose expected entries', () => {
+  for (const key of ['CROWDED_LONG', 'ELEVATED_LONG', 'WASHED_OUT', 'LIGHT_LONG', 'NEUTRAL']) {
+    assert.ok(CROWDING_LABELS[key]?.label)
+    assert.ok(CROWDING_LABELS[key]?.tone)
+  }
+  for (const key of ['BULL', 'UP', 'BEAR', 'DOWN', 'NEUTRAL', 'MIXED', 'UNKNOWN']) {
+    assert.ok(BIAS_LABELS[key]?.tone)
+  }
+  assert.equal(TRIGGER_LABELS.NEWS, '新聞即時觸發')
+  assert.equal(OUTCOME_LABELS.RUNNING.tone, 'waiting')
+  assert.equal(MARKER_META.AI_DECISION.glyph, '■')
 })
