@@ -1,4 +1,5 @@
 // Held position and the exit monitor's levels (event_desk/exits.position_plan), drawn as horizontal lines.
+import { num } from '../../format.js'
 export function positionLines(p) {
   if (!p) return []
   return [
