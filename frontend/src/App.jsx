@@ -171,7 +171,7 @@ export default function App() {
   }, [navigate])
 
   const handleCloseTrade = useCallback(() => {
-    navigate({ view: 'trades', tradeId: null })
+    navigate({ view: 'trades', tradeId: null }, { replace: true })
   }, [navigate])
 
   const chartTarget = useMemo(() => ({

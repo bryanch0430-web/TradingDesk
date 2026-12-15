@@ -1,4 +1,4 @@
-import { num, signed, pct, tone, show, formatTaipei, formatDuration } from '../../format.js'
+import { num, signed, pct, tone, show, formatTaipei, formatDuration, formatMonthDay } from '../../format.js'
 import { TRADE_STATUS, reasonText } from '../../labels.js'
 import Chip from '../../components/Chip.jsx'
 import TableScroll from '../../components/TableScroll.jsx'
@@ -51,6 +51,9 @@ export default function TradesTable({ items, onOpenTrade }) {
             const showOpenSplit = t.status === 'OPEN'
               && t.sold_qty > 0
               && (t.realized_pnl_usd != null || t.unrealized_pnl_usd != null)
+            const markMmDd = t.status === 'OPEN' && t.mark_source === 'daily_close'
+              ? formatMonthDay(t.mark_date)
+              : null
             return (
               <tr key={t.trade_id || `${t.symbol || 'trade'}-${t.opened_utc || idx}`}>
                 <td className="nowrap">
@@ -85,6 +88,12 @@ export default function TradesTable({ items, onOpenTrade }) {
                       <small className="muted">
                         已實現 {signed(t.realized_pnl_usd)} / 未實現 {signed(t.unrealized_pnl_usd)}
                       </small>
+                    </>
+                  )}
+                  {markMmDd && (
+                    <>
+                      <br />
+                      <small className="muted">收盤 {markMmDd}</small>
                     </>
                   )}
                 </td>

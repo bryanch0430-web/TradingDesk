@@ -1,4 +1,4 @@
-import { num, signed, pct, tone } from '../../format.js'
+import { num, signed, pct, tone, formatMonthDay } from '../../format.js'
 import { reasonText } from '../../labels.js'
 import KpiTile from '../../components/KpiTile.jsx'
 
@@ -24,6 +24,8 @@ export default function TradeSummary({ summary }) {
       : `已平倉 ${num(summary.closed_count)} 筆`
     : undefined
   const openSub = summary.open_count != null ? `持倉中 ${num(summary.open_count)} 筆` : undefined
+  const todayMmDd = formatMonthDay(summary.today_date)
+  const todayLabel = todayMmDd ? `當日交易損益 (${todayMmDd} 美東)` : '當日交易損益'
 
   return (
     <>
@@ -46,7 +48,7 @@ export default function TradeSummary({ summary }) {
           tone={tone(summary.cumulative_usd)}
         />
         <KpiTile
-          label="今日交易損益"
+          label={todayLabel}
           value={formatMoneyWithPct(summary.today_usd, summary.today_pct)}
           tone={tone(summary.today_usd)}
         />

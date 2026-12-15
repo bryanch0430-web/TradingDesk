@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   show, num, signed, pct, tone, asPercent,
-  zonedToUtcMs, formatTaipei, formatTaipeiTime, formatBarTime, formatDuration,
+  zonedToUtcMs, formatTaipei, formatTaipeiTime, formatBarTime, formatDuration, formatMonthDay,
 } from '../src/format.js'
 
 test('missing values', () => {
@@ -131,4 +131,12 @@ test('formatDuration formats minutes, hours, days, open trades, and invalid inpu
   assert.equal(formatDuration(null, '2026-12-15T10:00:00Z'), '—')
   assert.equal(formatDuration('2026-12-15T10:00:00Z', 'not-a-date'), '—')
   assert.equal(formatDuration('2026-12-15T10:00:00Z', '2026-12-15T09:00:00Z'), '—')
+})
+
+test('formatMonthDay extracts MM-DD from ISO dates and rejects invalid inputs', () => {
+  assert.equal(formatMonthDay('2026-12-15'), '12-15')
+  assert.equal(formatMonthDay(' 2026-01-05 '), '01-05')
+  for (const v of [null, undefined, '', '2026-12-15T10:00:00Z', '12-15', 20261215, {}]) {
+    assert.equal(formatMonthDay(v), null)
+  }
 })

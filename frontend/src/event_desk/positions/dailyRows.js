@@ -53,3 +53,38 @@ export function mergeDailyRows(days, nlvItems) {
     }
   })
 }
+
+function parseFinite(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null
+  if (typeof v === 'string') {
+    const s = v.trim()
+    if (s === '') return null
+    const n = Number(s)
+    return Number.isFinite(n) ? n : null
+  }
+  return null
+}
+
+/**
+ * Prepare oldest-first chart slots from newest-first merged daily rows.
+ * Null/missing days keep their x-slot index (so the chart shows a gap) and are
+ * omitted from `bars` instead of drawing a zero bar.
+ */
+export function buildDailyChartBars(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { count: 0, maxAbs: 1, bars: [] }
+  }
+  const ordered = [...rows].reverse()
+  const bars = []
+  let maxAbs = 1
+  for (let i = 0; i < ordered.length; i += 1) {
+    const row = ordered[i]
+    if (!row || typeof row !== 'object') continue
+    const value = parseFinite(row.tradePnlUsd)
+    if (value === null) continue
+    const abs = Math.abs(value)
+    if (abs > maxAbs) maxAbs = abs
+    bars.push({ index: i, value, row })
+  }
+  return { count: ordered.length, maxAbs, bars }
+}

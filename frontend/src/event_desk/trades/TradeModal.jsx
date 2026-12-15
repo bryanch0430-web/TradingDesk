@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import useFetch from '../../useFetch.js'
-import { num, signed, pct, tone, show, formatTaipei, formatDuration } from '../../format.js'
+import { num, signed, pct, tone, show, formatTaipei, formatDuration, formatMonthDay } from '../../format.js'
 import { TRADE_STATUS, MARKER_META, reasonText } from '../../labels.js'
 import { placeMarkers } from '../../chartLogic.js'
 import StateBlock from '../../components/StateBlock.jsx'
@@ -72,7 +72,7 @@ function formatQty(trade) {
   return num(trade.bought_qty)
 }
 
-export default function TradeModal({ tradeId, onClose, onOpenDecision }) {
+export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpenDecision }) {
   const titleId = useId()
   const dialogRef = useRef(null)
   const closeBtnRef = useRef(null)
@@ -83,7 +83,8 @@ export default function TradeModal({ tradeId, onClose, onOpenDecision }) {
   const setCrosshairIdx = (idx) => setCrosshairState({ tradeId, idx })
 
   const url = tradeId ? `/api/desk/trades/${encodeURIComponent(tradeId)}` : null
-  const detail = useFetch(url, { pollMs: 0, enabled: Boolean(tradeId) })
+  const [pollMs, setPollMs] = useState(0)
+  const detail = useFetch(url, { pollMs, enabled: Boolean(autoRefresh && url) })
 
   useEffect(() => {
     onCloseRef.current = onClose
@@ -189,14 +190,19 @@ export default function TradeModal({ tradeId, onClose, onOpenDecision }) {
   }, [decisions])
 
   const chartPosition = useMemo(() => {
-    const avgCost = d?.position?.avg_cost ?? trade?.avg_entry ?? null
+    const avgCost = d?.position?.avg_cost ?? trade?.avg_cost ?? trade?.avg_entry ?? null
     return avgCost != null ? { avg_cost: avgCost } : null
-  }, [d?.position?.avg_cost, trade?.avg_entry])
+  }, [d?.position?.avg_cost, trade?.avg_cost, trade?.avg_entry])
 
   const timelineRows = useMemo(
     () => buildTimeline(trade?.legs, decisions),
     [trade?.legs, decisions],
   )
+
+  // pollMs depends on the loaded trade status, which useFetch needs as input:
+  // adjust it during render (React's derived-state pattern), not in an effect.
+  const nextPollMs = trade?.status === 'OPEN' ? 30000 : 0
+  if (nextPollMs !== pollMs) setPollMs(nextPollMs)
 
   if (!tradeId) return null
 
@@ -209,7 +215,11 @@ export default function TradeModal({ tradeId, onClose, onOpenDecision }) {
   const showOpenSplit = trade?.status === 'OPEN'
     && trade.sold_qty > 0
     && (trade.realized_pnl_usd != null || trade.unrealized_pnl_usd != null)
-  const fillMeta = MARKER_META.FILL_FULL || { glyph: '★', color: 'var(--ok)', label: '完全成交' }
+  const markMmDd = trade?.status === 'OPEN' && trade.mark_source === 'daily_close'
+    ? formatMonthDay(trade.mark_date)
+    : null
+  const buyMeta = MARKER_META.FILL_BUY || { glyph: '▲', color: 'var(--up)', label: '買進成交' }
+  const sellMeta = MARKER_META.FILL_SELL || { glyph: '▼', color: 'var(--down)', label: '賣出成交' }
 
   const handleSelectMarker = (m) => {
     if (!m?.research_id) return
@@ -301,7 +311,10 @@ export default function TradeModal({ tradeId, onClose, onOpenDecision }) {
                       <div className="trade-modal-meta">
                         <span>週期：{timeframe}</span>
                         <span>
-                          <span style={{ color: fillMeta.color }}>{fillMeta.glyph}</span> 成交標記
+                          <span style={{ color: buyMeta.color }}>{buyMeta.glyph}</span> {buyMeta.label}
+                        </span>
+                        <span>
+                          <span style={{ color: sellMeta.color }}>{sellMeta.glyph}</span> {sellMeta.label}
                         </span>
                         {outside > 0 && <span>{outside} 個標記在範圍外</span>}
                       </div>
@@ -386,7 +399,11 @@ export default function TradeModal({ tradeId, onClose, onOpenDecision }) {
                     <KpiTile
                       label="股數"
                       value={formatQty(trade)}
-                      sub={trade.status === 'OPEN' && trade.mark != null ? `現價 ${num(trade.mark)}` : undefined}
+                      sub={
+                        trade.status === 'OPEN' && trade.mark != null
+                          ? (markMmDd ? `收盤 ${markMmDd} · ${num(trade.mark)}` : `現價 ${num(trade.mark)}`)
+                          : undefined
+                      }
                     />
                   </div>
                 </>

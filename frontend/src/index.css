@@ -340,18 +340,18 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
 .order-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; margin-bottom: 8px; min-width: 0; }
 
 /* ---------- charts ---------- */
-.chart-measure { width: 100%; }
+.chart-measure { width: 100%; min-width: 0; }
 .kline-measure { min-height: 360px; }
 .pnl-measure { min-height: 120px; }
-.kline-wrap { margin: 10px 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 6px; }
-.kline-svg { display: block; max-width: 100%; }
+.kline-wrap { margin: 10px 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 6px; max-width: 100%; min-width: 0; overflow: hidden; }
+.kline-svg { display: block; width: 100%; max-width: 100%; height: auto; }
 .kline-bar { cursor: crosshair; }
 .kline-marker { cursor: pointer; }
 .kline-tooltip { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--border); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
 .desk-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; margin: 6px 0; color: var(--text-dim); }
 .legend-item { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
-.pnl-chart-wrap { border: 1px solid var(--border); border-radius: var(--radius); padding: 6px; margin-bottom: 12px; background: var(--surface); }
-.pnl-svg { display: block; max-width: 100%; }
+.pnl-chart-wrap { border: 1px solid var(--border); border-radius: var(--radius); padding: 6px; margin-bottom: 12px; background: var(--surface); max-width: 100%; min-width: 0; overflow: hidden; }
+.pnl-svg { display: block; width: 100%; max-width: 100%; height: auto; }
 
 /* ---------- decision detail ---------- */
 .audit-detail { display: flex; flex-direction: column; gap: 14px; }
@@ -443,6 +443,7 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
 /* ---------- status / resilience components ---------- */
 .sync-status { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sync-status.sync-stale { color: var(--warn); font-weight: 500; }
+.pnl-stale-note { margin: 4px 0 10px; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--warn); overflow-wrap: break-word; }
 .api-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   margin-bottom: 16px; padding: 10px 14px;
@@ -627,6 +628,7 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
 }
 .trade-modal {
   width: min(960px, 100%);
+  max-width: 100%;
   max-height: calc(100vh - 48px);
   display: flex;
   flex-direction: column;
@@ -637,6 +639,10 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
   overflow: hidden;
 }
 .trade-modal-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -644,19 +650,28 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
   padding: 12px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+  min-width: 0;
+  max-width: 100%;
 }
 .trade-modal-title {
+  flex: 1 1 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   margin: 0;
   font-size: 14px;
   font-weight: 600;
   color: var(--text-strong);
   min-width: 0;
+  overflow-wrap: break-word;
 }
 .trade-modal-close {
+  position: sticky;
+  top: 0;
+  right: 0;
+  z-index: 3;
+  align-self: flex-start;
   flex-shrink: 0;
   min-width: 32px;
   height: 32px;
@@ -678,9 +693,11 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
 .trade-modal-body {
   padding: 14px 16px 18px;
   overflow-y: auto;
+  overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
   flex: 1;
   min-height: 0;
+  min-width: 0;
 }
 .trade-modal-meta {
   display: flex;
@@ -705,6 +722,8 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
   border-radius: var(--radius-sm);
   padding: 8px 12px;
   background: var(--surface);
+  min-width: 0;
+  max-width: 100%;
 }
 .trade-timeline-item.is-buy { border-left-color: var(--up); }
 .trade-timeline-item.is-sell { border-left-color: var(--down); }
@@ -714,6 +733,7 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 .trade-timeline-main {
   display: flex;
@@ -747,13 +767,15 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
   }
   .trade-modal {
     width: 100%;
+    max-width: 100%;
     height: 100%;
     max-height: 100vh;
     max-height: 100dvh;
     border: none;
     border-radius: 0;
   }
-  .trade-modal-head { padding: 10px 12px; }
+  .trade-modal-head { padding: 10px 12px; gap: 8px; }
+  .trade-modal-title { font-size: 13px; gap: 4px 6px; }
   .trade-modal-close { min-width: 40px; min-height: 40px; height: 40px; }
   .trade-modal-body { padding: 12px; }
 }

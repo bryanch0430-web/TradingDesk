@@ -76,8 +76,16 @@ export function asPercent(v, { digits = 0 } = {}) {
 }
 
 const WALL = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/
+const ISO_DATE = /^\d{4}-(\d{2}-\d{2})$/
 const HAS_ZONE = /(Z|[+-]\d{2}:?\d{2})$/i
 const UNKNOWN_ZONE = '(時區不明)'
+
+/** "YYYY-MM-DD" -> "MM-DD"; null for missing or non-ISO-date inputs. */
+export function formatMonthDay(isoDate) {
+  if (typeof isoDate !== 'string') return null
+  const m = isoDate.trim().match(ISO_DATE)
+  return m ? m[1] : null
+}
 
 const zoneFmtCache = new Map()
 function zoneFormatter(zone) {

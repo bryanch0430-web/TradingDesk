@@ -1,18 +1,18 @@
 import { useRef } from 'react'
-import { num, signed, pct, tone, show, formatTaipei } from '../../format.js'
+import { num, signed, pct, tone, show, formatTaipei, formatTaipeiTime, formatMonthDay } from '../../format.js'
 import { reasonText } from '../../labels.js'
 import useElementWidth from '../../useElementWidth.js'
 import SyncStatus from '../../components/SyncStatus.jsx'
 import StateBlock from '../../components/StateBlock.jsx'
 import KpiTile from '../../components/KpiTile.jsx'
 import TableScroll from '../../components/TableScroll.jsx'
-import { mergeDailyRows } from './dailyRows.js'
+import { mergeDailyRows, buildDailyChartBars } from './dailyRows.js'
 
 const TRADE_SUBTITLE = '僅計交易・不含利息・未扣佣金'
 
-function finiteNum(v) {
-  const n = Number(v)
-  return Number.isFinite(n) ? n : 0
+function formatTaipeiHHMM(iso) {
+  const t = formatTaipeiTime(iso)
+  return /^\d{2}:\d{2}:\d{2}$/.test(t) ? t.slice(0, 5) : null
 }
 
 function formatNlv(usd) {
@@ -51,13 +51,12 @@ function chartBarTitle(r) {
 function DailyPnlChartInner({ items }) {
   const measureRef = useRef(null)
   const W = useElementWidth(measureRef)
-  const ordered = [...items].reverse()
-  const maxAbs = Math.max(1, ...ordered.map((r) => Math.abs(finiteNum(r.tradePnlUsd))))
+  const { count, maxAbs, bars } = buildDailyChartBars(items)
   const H = 120
   const PAD_X = 8
   const midY = H / 2
   const plotW = Math.max(1, W - PAD_X * 2)
-  const step = plotW / ordered.length
+  const step = plotW / count
   const barW = Math.max(1, step * 0.7)
 
   return (
@@ -70,18 +69,17 @@ function DailyPnlChartInner({ items }) {
             viewBox={`0 0 ${W} ${H}`}
             className="pnl-svg"
             role="img"
-            aria-label={`每日交易損益，最近 ${ordered.length} 天`}
+            aria-label={`每日交易損益，最近 ${count} 天`}
           >
             <line x1={PAD_X} x2={W - PAD_X} y1={midY} y2={midY} style={{ stroke: 'var(--grid)' }} strokeDasharray="3,3" />
-            {ordered.map((r, i) => {
-              const v = finiteNum(r.tradePnlUsd)
-              const barH = Math.max(2, (Math.abs(v) / maxAbs) * (midY - 14))
-              const x = PAD_X + i * step + (step - barW) / 2
-              const y = v >= 0 ? midY - barH : midY
-              const col = v > 0 ? 'var(--up)' : v < 0 ? 'var(--down)' : 'var(--text-faint)'
+            {bars.map(({ index, value, row }) => {
+              const barH = Math.max(2, (Math.abs(value) / maxAbs) * (midY - 14))
+              const x = PAD_X + index * step + (step - barW) / 2
+              const y = value >= 0 ? midY - barH : midY
+              const col = value > 0 ? 'var(--up)' : value < 0 ? 'var(--down)' : 'var(--text-faint)'
               return (
-                <g key={r.date}>
-                  <title>{chartBarTitle(r)}</title>
+                <g key={row.date}>
+                  <title>{chartBarTitle(row)}</title>
                   <rect x={x} y={y} width={barW} height={barH} rx="1" style={{ fill: col }} />
                 </g>
               )
@@ -113,6 +111,11 @@ export default function PnlCard({ dailyPnl, trades }) {
 
   const tradesLoading = !tradesData && Boolean(trades?.loading)
   const tradesError = !tradesData && Boolean(trades?.error)
+  const tradesStale = Boolean(tradesData && (trades?.stale || trades?.error))
+  const staleHhMm = tradesStale ? formatTaipeiHHMM(trades?.lastUpdated) : null
+  const tradesStaleText = staleHhMm ? `⚠ 交易資料 ${staleHhMm} 之後未更新` : '⚠ 交易資料更新失敗'
+  const todayMmDd = formatMonthDay(summary?.today_date)
+  const todayLabel = todayMmDd ? `當日損益 (${todayMmDd} 美東)` : '當日損益'
   const tradeSub = tradesLoading
     ? `${TRADE_SUBTITLE}（載入中…）`
     : tradesError
@@ -155,22 +158,33 @@ export default function PnlCard({ dailyPnl, trades }) {
                   value={pnl.latest ? formatNlv(pnl.latest.nlv_usd) : '—'}
                 />
                 <KpiTile
-                  label="當日損益"
+                  label={todayLabel}
                   value={summary ? formatMoneyWithPct(summary.today_usd, summary.today_pct) : '—'}
                   sub={tradeSub}
                   tone={summary ? tone(summary.today_usd) : ''}
+                  className={tradesStale ? 'is-stale' : ''}
                 />
                 <KpiTile
                   label="累計損益"
                   value={summary ? formatMoneyWithPct(summary.cumulative_usd, summary.cumulative_pct) : '—'}
                   sub={tradeSub}
                   tone={summary ? tone(summary.cumulative_usd) : ''}
+                  className={tradesStale ? 'is-stale' : ''}
                 />
                 <KpiTile
                   label="已記錄交易日數"
                   value={pnl.count != null ? `${num(pnl.count)} 天` : '—'}
                 />
               </div>
+            )}
+            {tradesStale && (
+              <p
+                className="pnl-stale-note"
+                aria-live="polite"
+                title={trades?.error || undefined}
+              >
+                {tradesStaleText}
+              </p>
             )}
             {tradesError && (
               <div className="error state-error" style={{ marginBottom: 12 }} aria-live="polite">
@@ -185,63 +199,66 @@ export default function PnlCard({ dailyPnl, trades }) {
             )}
             {tradeDays.length > 0 && <DailyPnlChart items={rows} />}
             {rows.length > 0 && (
-              <TableScroll>
-                <table className="wl">
-                  <thead>
-                    <tr>
-                      <th>日期 (美東)</th>
-                      <th className="num">淨清算價值</th>
-                      <th className="num">交易損益</th>
-                      <th className="num">交易 %</th>
-                      <th className="num">累計交易損益</th>
-                      <th className="num">累計 %</th>
-                      <th className="num">淨值變化（含利息、佣金）</th>
-                      <th className="num">成交筆數</th>
-                      <th>更新時間 (台北)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((r) => {
-                      const reasonTip = formatReasons(r.reasons)
-                      return (
-                        <tr key={r.date}>
-                          <td className="nowrap"><b>{show(r.date)}</b></td>
-                          <td className="num">{num(r.nlvUsd)}</td>
-                          <td
-                            className={numToneClass(r.tradePnlUsd)}
-                            title={r.tradePnlUsd == null && reasonTip ? reasonTip : undefined}
-                          >
-                            {signed(r.tradePnlUsd)}
-                          </td>
-                          <td
-                            className={numToneClass(r.tradePnlPct)}
-                            title={r.tradePnlPct == null && reasonTip ? reasonTip : undefined}
-                          >
-                            {pct(r.tradePnlPct, { sign: true, arrow: true })}
-                          </td>
-                          <td
-                            className={numToneClass(r.tradeCumUsd)}
-                            title={r.tradeCumUsd == null && reasonTip ? reasonTip : undefined}
-                          >
-                            {signed(r.tradeCumUsd)}
-                          </td>
-                          <td
-                            className={numToneClass(r.tradeCumPct)}
-                            title={r.tradeCumPct == null && reasonTip ? reasonTip : undefined}
-                          >
-                            {pct(r.tradeCumPct, { sign: true, arrow: true })}
-                          </td>
-                          <td className={numToneClass(r.nlvChangeUsd)}>
-                            {signed(r.nlvChangeUsd)}
-                          </td>
-                          <td className="num">{num(r.fillsCount)}</td>
-                          <td className="nowrap">{formatTaipei(r.updatedUtc)}</td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </TableScroll>
+              <>
+                <TableScroll>
+                  <table className="wl">
+                    <thead>
+                      <tr>
+                        <th>日期 (美東)</th>
+                        <th className="num">淨清算價值</th>
+                        <th className="num">交易損益</th>
+                        <th className="num">交易 %</th>
+                        <th className="num">累計交易損益</th>
+                        <th className="num">累計 %</th>
+                        <th className="num">淨值變化（含利息、佣金）</th>
+                        <th className="num">成交筆數</th>
+                        <th>更新時間 (台北)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((r) => {
+                        const reasonTip = formatReasons(r.reasons)
+                        return (
+                          <tr key={r.date}>
+                            <td className="nowrap"><b>{show(r.date)}</b></td>
+                            <td className="num">{num(r.nlvUsd)}</td>
+                            <td
+                              className={numToneClass(r.tradePnlUsd)}
+                              title={r.tradePnlUsd == null && reasonTip ? reasonTip : undefined}
+                            >
+                              {signed(r.tradePnlUsd)}
+                            </td>
+                            <td
+                              className={numToneClass(r.tradePnlPct)}
+                              title={r.tradePnlPct == null && reasonTip ? reasonTip : undefined}
+                            >
+                              {pct(r.tradePnlPct, { sign: true, arrow: true })}
+                            </td>
+                            <td
+                              className={numToneClass(r.tradeCumUsd)}
+                              title={r.tradeCumUsd == null && reasonTip ? reasonTip : undefined}
+                            >
+                              {signed(r.tradeCumUsd)}
+                            </td>
+                            <td
+                              className={numToneClass(r.tradeCumPct)}
+                              title={r.tradeCumPct == null && reasonTip ? reasonTip : undefined}
+                            >
+                              {pct(r.tradeCumPct, { sign: true, arrow: true })}
+                            </td>
+                            <td className={numToneClass(r.nlvChangeUsd)}>
+                              {signed(r.nlvChangeUsd)}
+                            </td>
+                            <td className="num">{num(r.fillsCount)}</td>
+                            <td className="nowrap">{formatTaipei(r.updatedUtc)}</td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </TableScroll>
+                <p className="muted">每日損益以還原權息後收盤價估算，可能與淨值變化略有差異</p>
+              </>
             )}
           </>
         )}

@@ -134,6 +134,8 @@ test('shared label maps expose expected entries', () => {
   assert.equal(TRIGGER_LABELS.NEWS, '新聞即時觸發')
   assert.equal(OUTCOME_LABELS.RUNNING.tone, 'waiting')
   assert.equal(MARKER_META.AI_DECISION.glyph, '■')
+  assert.deepEqual(MARKER_META.FILL_BUY, { label: '買進成交', color: 'var(--up)', glyph: '▲' })
+  assert.deepEqual(MARKER_META.FILL_SELL, { label: '賣出成交', color: 'var(--down)', glyph: '▼' })
 })
 
 test('TRADE_STATUS and LEG_ROLE expose expected labels', () => {
@@ -150,10 +152,13 @@ test('TRADE_STATUS and LEG_ROLE expose expected labels', () => {
   })
 })
 
-test('reasonText translates known codes, NO_CLOSE patterns, and preserves unknown codes', () => {
+test('reasonText translates known codes, NO_CLOSE/STALE_MARK patterns, and preserves unknown codes', () => {
   assert.equal(reasonText('NO_MARK'), '缺少即時價格')
   assert.equal(reasonText('SELL_EXCEEDS_POSITION'), '賣出數量超過持倉（成交紀錄不完整）')
   assert.equal(reasonText('NO_CLOSE:TNA:2026-12-11'), 'TNA 2026-12-11 缺少收盤價')
   assert.equal(reasonText('NO_CACHED_BARS'), '沒有快取的 K 線資料')
+  assert.equal(reasonText('STALE_MARK:TNA'), 'TNA 今日價格尚未更新')
+  assert.equal(reasonText('QTY_MISMATCH'), '持倉數量與券商紀錄不符')
+  assert.equal(reasonText('BAD_FILL_TIME'), '有成交時間無法解析，已略過')
   assert.equal(reasonText('UNKNOWN_CODE'), 'UNKNOWN_CODE')
 })

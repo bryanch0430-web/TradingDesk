@@ -74,6 +74,8 @@ export const MARKER_META = {
   ORDER_SUBMITTED: { label: '送出委託', color: 'var(--mk-order)', glyph: '▲' },
   FILL_PARTIAL: { label: '部分成交', color: 'var(--warn)', glyph: '◐' },
   FILL_FULL: { label: '完全成交', color: 'var(--ok)', glyph: '★' },
+  FILL_BUY: { label: '買進成交', color: 'var(--up)', glyph: '▲' },
+  FILL_SELL: { label: '賣出成交', color: 'var(--down)', glyph: '▼' },
 }
 
 export const TOOL_META = {
@@ -247,15 +249,20 @@ const REASON_LABELS = {
   NO_MARK: '缺少即時價格',
   SELL_EXCEEDS_POSITION: '賣出數量超過持倉（成交紀錄不完整）',
   NO_CACHED_BARS: '沒有快取的 K 線資料',
+  QTY_MISMATCH: '持倉數量與券商紀錄不符',
+  BAD_FILL_TIME: '有成交時間無法解析，已略過',
 }
 
 const NO_CLOSE_RE = /^NO_CLOSE:([^:]+):([^:]+)$/
+const STALE_MARK_RE = /^STALE_MARK:([^:]+)$/
 
-/** Map an API reason code (e.g. NO_MARK, NO_CLOSE:TNA:2026-12-11) to Traditional Chinese copy. */
+/** Map an API reason code (e.g. NO_MARK, NO_CLOSE:TNA:2026-12-11, STALE_MARK:TNA) to Traditional Chinese copy. */
 export function reasonText(code) {
   if (typeof code !== 'string') return code == null ? '' : String(code)
   if (Object.hasOwn(REASON_LABELS, code)) return REASON_LABELS[code]
   const m = code.match(NO_CLOSE_RE)
   if (m) return `${m[1]} ${m[2]} 缺少收盤價`
+  const stale = code.match(STALE_MARK_RE)
+  if (stale) return `${stale[1]} 今日價格尚未更新`
   return code
 }

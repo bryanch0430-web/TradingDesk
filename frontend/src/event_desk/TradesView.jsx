@@ -46,6 +46,7 @@ export default function TradesView({
       {tradeId && (
         <TradeModal
           tradeId={tradeId}
+          autoRefresh={autoRefresh}
           onClose={onCloseTrade}
           onOpenDecision={onOpenDecision}
         />

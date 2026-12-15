@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeDailyRows } from '../src/event_desk/positions/dailyRows.js'
+import { mergeDailyRows, buildDailyChartBars } from '../src/event_desk/positions/dailyRows.js'
 
 test('mergeDailyRows joins matching dates and fills null for missing trade side, newest first', () => {
   const rows = mergeDailyRows(
@@ -181,4 +181,39 @@ test('mergeDailyRows preserves zero fills_count from days and falls back to nlv 
 
   assert.equal(rows[0].fillsCount, 0)
   assert.equal(rows[1].fillsCount, 2)
+})
+
+test('buildDailyChartBars omits null days as gaps while keeping real zero bars and oldest-first indices', () => {
+  const newestFirst = [
+    { date: '2026-12-15', tradePnlUsd: null, reasons: ['STALE_MARK:TNA'] },
+    { date: '2026-12-14', tradePnlUsd: '233.47', reasons: [] },
+    { date: '2026-12-11', tradePnlUsd: null, reasons: ['NO_CLOSE:TNA:2026-12-11'] },
+    { date: '2026-12-10', tradePnlUsd: '0.00', reasons: [] },
+    { date: '2026-12-09', tradePnlUsd: '-42.10', reasons: [] },
+  ]
+  const chart = buildDailyChartBars(newestFirst)
+  assert.equal(chart.count, 5)
+  assert.equal(chart.maxAbs, 233.47)
+  assert.deepEqual(
+    chart.bars.map(({ index, value, row }) => ({ index, value, date: row.date })),
+    [
+      { index: 0, value: -42.1, date: '2026-12-09' },
+      { index: 1, value: 0, date: '2026-12-10' },
+      { index: 3, value: 233.47, date: '2026-12-14' },
+    ],
+  )
+})
+
+test('buildDailyChartBars handles empty, all-null, and malformed inputs', () => {
+  assert.deepEqual(buildDailyChartBars(null), { count: 0, maxAbs: 1, bars: [] })
+  assert.deepEqual(buildDailyChartBars([]), { count: 0, maxAbs: 1, bars: [] })
+
+  const allNull = buildDailyChartBars([
+    { date: '2026-12-15', tradePnlUsd: null },
+    { date: '2026-12-14', tradePnlUsd: '' },
+    { date: '2026-12-11', tradePnlUsd: 'NaN' },
+  ])
+  assert.equal(allNull.count, 3)
+  assert.equal(allNull.maxAbs, 1)
+  assert.deepEqual(allNull.bars, [])
 })
