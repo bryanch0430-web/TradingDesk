@@ -1,129 +1,101 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createResource, initialState, isSlow, onRetryAll } from './fetchCore.js'
+import { health } from './apiHealth.js'
 
-// Fetch JSON from `url`; exposes loading/refreshing/error/lastUpdated and reload(overrideUrl?).
-// Optional `{ pollMs, enabled }`: silently refreshes in background without wiping existing UI data.
+// Thin React wrapper over fetchCore's resource (state machine and precedence rules live there).
+// Returns { data, error, loading, refreshing, stale, slow, manual, lastUpdated, pollMs, reload }.
+// - `data` is only ever data for the current `url`; a new url shows its cached data or loading.
+// - `pollMs` in the result is the effective interval: 0 when polling is off (`enabled` false or no url).
+// - Polling pauses while the tab is hidden; returning to the tab fires one poll.
+// - `reload()` = manual reload of the current url; `reload(requestUrl)` sends that url instead
+//   (e.g. '?refresh=1') and stores the answer under the current url. Non-string args are ignored.
+
+const DESK_PREFIX = '/api/desk'
+
+function reportDesk(ok, atMs, url) {
+  if (typeof url === 'string' && url.startsWith(DESK_PREFIX)) health.report(ok, atMs)
+}
+
+function isHidden() {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
+
 export default function useFetch(url, options = {}) {
   const { pollMs = 0, enabled = true } = options || {}
-  const [state, setState] = useState({
-    data: null,
-    error: null,
-    loading: Boolean(url),
-    refreshing: false,
-    lastUpdated: null,
-    loadedUrl: null,
-  })
-  const [tick, setTick] = useState(0)
-  const ctrlRef = useRef(null)
-  const mountedRef = useRef(true)
-  const urlRef = useRef(url)
-  urlRef.current = url
+  const target = url || null
+  const activePollMs = target && enabled && pollMs > 0 ? pollMs : 0
 
+  const [snap, setSnap] = useState(() => initialState(target))
+  const [nowMs, setNowMs] = useState(0)
+  const resRef = useRef(null)
+  const urlRef = useRef(target)
+
+  // One resource per mounted hook, created here (not during render) so StrictMode's
+  // dev remount gets a live resource after the first one is disposed.
   useEffect(() => {
-    mountedRef.current = true
+    const res = createResource({ onState: setSnap, report: reportDesk })
+    resRef.current = res
     return () => {
-      mountedRef.current = false
-      ctrlRef.current?.abort()
+      res.dispose()
+      if (resRef.current === res) resRef.current = null
     }
   }, [])
 
-  const doFetch = useCallback(async (targetUrl, { silent = false } = {}) => {
-    if (!targetUrl) return
-    ctrlRef.current?.abort()
-    const ctrl = new AbortController()
-    ctrlRef.current = ctrl
-    const canonicalUrl = urlRef.current || targetUrl
-    setState((s) => {
-      const hasData = s.loadedUrl === canonicalUrl && s.data !== null
-      if (silent && hasData) {
-        return { ...s, refreshing: true }
-      }
-      return { ...s, loading: true, refreshing: true, error: null }
-    })
-    try {
-      const r = await fetch(targetUrl, { signal: ctrl.signal })
-      if (!r.ok) {
-        const body = await r.text().catch(() => '')
-        throw new Error(`HTTP ${r.status} ${body.slice(0, 200)}`)
-      }
-      const data = await r.json()
-      if (!mountedRef.current || ctrl.signal.aborted) return
-      setState({
-        data,
-        error: null,
-        loading: false,
-        refreshing: false,
-        lastUpdated: new Date().toISOString(),
-        loadedUrl: canonicalUrl,
-      })
-    } catch (e) {
-      if (e.name === 'AbortError' || !mountedRef.current) return
-      setState((s) => {
-        const hasData = s.loadedUrl === canonicalUrl && s.data !== null
-        if (silent && hasData) {
-          return { ...s, refreshing: false }
-        }
-        return {
-          ...s,
-          data: hasData ? s.data : null,
-          error: String(e.message || e),
-          loading: false,
-          refreshing: false,
-        }
-      })
-    }
-  }, [])
+  // Initial load for each url (runs whether or not polling is enabled).
+  useEffect(() => {
+    urlRef.current = target
+    if (target) resRef.current?.load(target, 'initial')
+  }, [target])
 
   useEffect(() => {
-    if (!url) {
-      ctrlRef.current?.abort()
-      setState({
-        data: null,
-        error: null,
-        loading: false,
-        refreshing: false,
-        lastUpdated: null,
-        loadedUrl: null,
-      })
-      return undefined
+    if (!activePollMs) return undefined
+    const tick = () => {
+      if (isHidden()) return
+      resRef.current?.load(target, 'poll')
     }
-    doFetch(url, { silent: false })
-    return () => {
-      ctrlRef.current?.abort()
+    const id = setInterval(tick, activePollMs)
+    const onVisibility = () => {
+      if (!isHidden()) tick()
     }
-  }, [url, tick, doFetch])
-
-  useEffect(() => {
-    if (!url || !pollMs || pollMs <= 0 || !enabled) {
-      return undefined
-    }
-    const triggerSilent = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      if (urlRef.current) doFetch(urlRef.current, { silent: true })
-    }
-    const id = setInterval(triggerSilent, pollMs)
-    const onVis = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        triggerSilent()
-      }
-    }
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVis)
-    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
     return () => {
       clearInterval(id)
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVis)
-      }
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [url, pollMs, enabled, doFetch])
+  }, [target, activePollMs])
+
+  useEffect(() => onRetryAll(() => {
+    if (target) resRef.current?.load(target, 'retry')
+  }, activePollMs), [target, activePollMs])
+
+  const view = snap.url === target ? snap : initialState(target)
+
+  // Re-evaluate `slow` once per second, only while a request is in flight.
+  const inFlight = view.inFlightSince != null
+  useEffect(() => {
+    if (!inFlight || !activePollMs) return undefined
+    const id = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [inFlight, activePollMs])
 
   const reload = useCallback((overrideUrl) => {
-    if (typeof overrideUrl === 'string' && overrideUrl) {
-      doFetch(overrideUrl, { silent: false })
-      return
-    }
-    setTick((t) => t + 1)
-  }, [doFetch])
+    const current = urlRef.current
+    const res = resRef.current
+    if (!current || !res) return
+    const requestUrl = typeof overrideUrl === 'string' && overrideUrl ? overrideUrl : current
+    res.load(current, 'manual', { requestUrl })
+  }, [])
 
-  return { ...state, reload }
+  return {
+    data: view.data,
+    error: view.error,
+    loading: view.loading,
+    refreshing: view.refreshing,
+    stale: view.stale,
+    slow: isSlow(view, nowMs, activePollMs),
+    manual: view.manual,
+    lastUpdated: view.lastSuccessAt != null ? new Date(view.lastSuccessAt).toISOString() : null,
+    pollMs: activePollMs,
+    reload,
+  }
 }
