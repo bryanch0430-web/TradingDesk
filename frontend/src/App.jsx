@@ -170,6 +170,10 @@ export default function App() {
     navigate({ view: 'trades', tradeId })
   }, [navigate])
 
+  const handleCloseTrade = useCallback(() => {
+    navigate({ view: 'trades', tradeId: null })
+  }, [navigate])
+
   const chartTarget = useMemo(() => ({
     symbol: route.symbol || '',
     timeframe: route.tf || '1d',
@@ -272,7 +276,10 @@ export default function App() {
           <ErrorBoundary label="交易紀錄">
             <TradesView
               autoRefresh={autoRefresh}
+              tradeId={route.tradeId}
               onOpenTrade={handleOpenTrade}
+              onCloseTrade={handleCloseTrade}
+              onOpenDecision={openDecision}
             />
           </ErrorBoundary>
         )}
