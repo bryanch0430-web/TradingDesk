@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import useFetch from '../useFetch.js'
-import { num, show, formatTaipei } from '../format.js'
+import { asPercent, num, pct, show, signed, formatTaipei } from '../format.js'
+import { countArrivals, detailPollMs } from '../labels.js'
+import StateBlock from '../components/StateBlock.jsx'
 import SyncStatus from '../components/SyncStatus.jsx'
 
 
@@ -152,7 +154,10 @@ function ToolSnapshotSummary({ tc }) {
             歷史形態 3 日期望報酬（前 3 名）：
             {sigs
               .slice(0, 3)
-              .map((x) => `${x.code} (${x.avg_horizon_pct > 0 ? '+' : ''}${x.avg_horizon_pct}%, 勝率 ${x.win_rate_pct}%)`)
+              .map((x) => {
+                const avg = signed(x.avg_horizon_pct)
+                return `${x.code} (${avg === '—' ? avg : `${avg}%`}, 勝率 ${pct(x.win_rate_pct)})`
+              })
               .join(' ｜ ')}
           </p>
         )}
@@ -366,8 +371,12 @@ function ToolSnapshotSummary({ tc }) {
   if (name === 'get_extended_session_move') {
     if (!s.available) return <p className="muted" style={{ margin: 0 }}>{show(s.reason || '無盤前盤後報價')}</p>
     const sessMap = { PRE_MARKET: '盤前', AFTER_HOURS: '盤後', RTH: '盤中', EXTENDED: '延伸時段' }
-    const gapVal = s.gap_pct != null ? `${s.gap_pct > 0 ? '+' : ''}${s.gap_pct}% (${s.gap_signal || ''})` : null
+    const gapSigned = signed(s.gap_pct)
+    const gapVal = s.gap_pct != null
+      ? `${gapSigned === '—' ? gapSigned : `${gapSigned}%`} (${s.gap_signal || ''})`
+      : null
     const u = s.underlying
+    const uGapSigned = u?.available ? signed(u.gap_pct) : null
     return (
       <div className="tool-summary-body">
         <KvItems
@@ -377,7 +386,9 @@ function ToolSnapshotSummary({ tc }) {
             { label: '前次盤中收盤', val: s.prev_rth_close },
             { label: '跳空幅度', val: gapVal },
             { label: '時段成交量', val: s.extended_volume != null ? num(s.extended_volume) : null },
-            u?.available ? { label: `基準 ${u.symbol} 跳空`, val: `${u.gap_pct > 0 ? '+' : ''}${u.gap_pct}%` } : null,
+            u?.available
+              ? { label: `基準 ${u.symbol} 跳空`, val: uGapSigned === '—' ? uGapSigned : `${uGapSigned}%` }
+              : null,
           ]}
         />
         {s.execution_warning_zh && <p className="muted" style={{ margin: '4px 0 0' }}>{s.execution_warning_zh}</p>}
@@ -427,16 +438,22 @@ function ToolSnapshotSummary({ tc }) {
       <div className="tool-summary-body">
         {rs.available && (
           <div className="tool-mini-list" style={{ marginBottom: 4 }}>
-            {(rs.leaders || []).slice(0, 3).map((r) => (
-              <span key={`lead-${r.theme}`} className="chip cl-done">
-                領漲 {r.theme} ({r.symbol}) · RS 20D {r.rs_20d_pct > 0 ? '+' : ''}{r.rs_20d_pct}%
-              </span>
-            ))}
-            {(rs.laggards || []).slice(-2).map((r) => (
-              <span key={`lag-${r.theme}`} className="chip cl-blocked">
-                落後 {r.theme} ({r.symbol}) · RS 20D {r.rs_20d_pct > 0 ? '+' : ''}{r.rs_20d_pct}%
-              </span>
-            ))}
+            {(rs.leaders || []).slice(0, 3).map((r) => {
+              const rsVal = signed(r.rs_20d_pct)
+              return (
+                <span key={`lead-${r.theme}`} className="chip cl-done">
+                  領漲 {r.theme} ({r.symbol}) · RS 20D {rsVal === '—' ? rsVal : `${rsVal}%`}
+                </span>
+              )
+            })}
+            {(rs.laggards || []).slice(-2).map((r) => {
+              const rsVal = signed(r.rs_20d_pct)
+              return (
+                <span key={`lag-${r.theme}`} className="chip cl-blocked">
+                  落後 {r.theme} ({r.symbol}) · RS 20D {rsVal === '—' ? rsVal : `${rsVal}%`}
+                </span>
+              )
+            })}
           </div>
         )}
         {cot.available && (
@@ -624,10 +641,10 @@ function ExecutionConsequenceGate({ d }) {
           return (
             <div key={o.order_ref} className="gate-order-row">
               <div className="gate-order-main">
-                <b>{o.symbol} {o.action} {o.quantity} 股</b>
+                <b>{o.symbol} {o.action} {num(o.quantity)} 股</b>
                 <span className="chip">{o.order_type}/{o.tif}</span>
                 <span className={`chip ${st[1]}`}>{st[0]}</span>
-                <span className="muted">已成 {o.filled_qty} / 剩餘 {o.remaining_qty}</span>
+                <span className="muted">已成 {num(o.filled_qty)} / 剩餘 {num(o.remaining_qty)}</span>
               </div>
               <div className="gate-prices">
                 <span>決策參考價：<b>{num(o.decision_ref_price)}</b></span>
@@ -666,22 +683,16 @@ function ExecutionConsequenceGate({ d }) {
 
 function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
   const detailUrl = researchId ? `/api/desk/decisions/${encodeURIComponent(researchId)}` : null
-  const [livePoll, setLivePoll] = useState(true)
-  const detail = useFetch(detailUrl, { pollMs: 4000, enabled: Boolean(autoRefresh && detailUrl && livePoll) })
+  const [pollMs, setPollMs] = useState(0)
+  const detail = useFetch(detailUrl, { pollMs, enabled: Boolean(autoRefresh && detailUrl) })
   const [showReasoning, setShowReasoning] = useState(false)
   const [expandedTool, setExpandedTool] = useState(null)
 
   const d = detail.data
-  useEffect(() => {
-    if (!d) {
-      setLivePoll(true)
-      return
-    }
-    const pendingOrder = (d.orders || []).some(
-      (o) => !['FILLED', 'CANCELLED', 'INACTIVE', 'REJECTED', 'EXPIRED', 'RECONCILE_NOT_FOUND'].includes(String(o.status || '').toUpperCase()),
-    )
-    setLivePoll(d.status === 'RUNNING' || pendingOrder)
-  }, [d])
+  // pollMs depends on the fetched detail, which useFetch needs as input:
+  // adjust it during render (React's derived-state pattern), not in an effect.
+  const nextPollMs = detailPollMs(d)
+  if (nextPollMs !== pollMs) setPollMs(nextPollMs)
 
   if (!researchId) {
     return (
@@ -690,6 +701,9 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
       </section>
     )
   }
+
+  const isNotFound = detail.status === 404 || (typeof detail.error === 'string' && /^HTTP 404\b/.test(detail.error))
+  const detailRes = isNotFound ? { ...detail, error: '找不到這筆決策' } : detail
 
   const decs = d?.decisions || []
   // Symbols held when this research ran: a HOLD on them means "keep the position", not "stay out".
@@ -720,6 +734,10 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
         <h2>決策詳情與思維鏈稽核</h2>
         <div className="controls">
           <span className="muted"><code>{researchId}</code></span>
+          {nextPollMs === 30000 && (
+            <span className="chip cl-waiting" role="status">待核對 — 每 30 秒檢查</span>
+          )}
+          {(detail.pollMs > 0 || detail.stale) && <SyncStatus res={detail} />}
           {heroSymbol && (
             <button
               onClick={() => onLocateChart({
@@ -731,15 +749,13 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
               在 K 線圖定位 ({heroSymbol})
             </button>
           )}
-          <button onClick={detail.reload} disabled={detail.loading}>重新整理</button>
+          <button onClick={() => detail.reload()} disabled={detail.loading || detail.manual}>重新整理</button>
         </div>
       </div>
 
-      {detail.loading && !d && <p className="muted">載入詳情中…</p>}
-      {detail.error && <p className="error">載入失敗：{detail.error}</p>}
-
-      {d && (
-        <div className="audit-detail">
+      <StateBlock res={detailRes} errorText={isNotFound ? '' : '無法載入決策詳情'}>
+        {d && (
+          <div className="audit-detail">
           {/* 1. Explainable Rationale Hero (Top Priority) */}
           <div className={`decision-hero ${heroTone}`}>
             <div className="hero-top">
@@ -780,9 +796,9 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
                           <b>{dec.symbol} {dec.action} {dec.size_pct}%</b>
                         </button>
                       )}
-                      <span className="metric-pill">信心 {Math.round(Number(dec.conviction || 0) * 100)}%</span>
-                      <span className="metric-pill">預計持有 {dec.holding_days} 交易日</span>
-                      <span className="metric-pill">參考停損 {dec.stop_pct}%</span>
+                      <span className="metric-pill">信心 {asPercent(dec.conviction)}</span>
+                      <span className="metric-pill">預計持有 {show(dec.holding_days)} 交易日</span>
+                      <span className="metric-pill">參考停損 {pct(dec.stop_pct)}</span>
                     </div>
 
                     <p className="hero-rationale">{show(dec.rationale)}</p>
@@ -1021,38 +1037,40 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
                 orders.map((o) => (
                   <div key={o.order_ref} className="order-card">
                     <p>
-                      <b>{o.symbol} {o.action} {o.quantity} 股</b> ({o.order_type}/{o.tif}) ·
+                      <b>{o.symbol} {o.action} {num(o.quantity)} 股</b> ({o.order_type}/{o.tif}) ·
                       狀態：<b>{o.status}</b> ·
-                      已成 {o.filled_qty} / 剩餘 {o.remaining_qty} ·
+                      已成 {num(o.filled_qty)} / 剩餘 {num(o.remaining_qty)} ·
                       決策參考價 <b>{num(o.decision_ref_price)}</b> ·
                       實際成交均價 <b>{num(o.avg_fill_price)}</b>
                     </p>
                     {o.messages?.length > 0 && <p className="muted">訊息：{o.messages.join(' | ')}</p>}
                     {o.fills?.length > 0 && (
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>Fill ID</th>
-                            <th>成交時間 (台北)</th>
-                            <th className="num">股數</th>
-                            <th className="num">成交價</th>
-                            <th className="num">累計 / 剩餘</th>
-                            <th>交易所</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {o.fills.map((fl) => (
-                            <tr key={fl.fill_id}>
-                              <td><code>{fl.fill_id}</code></td>
-                              <td>{formatTaipei(fl.fill_utc)}</td>
-                              <td className="num">{fl.filled_qty}</td>
-                              <td className="num">{num(fl.fill_price)}</td>
-                              <td className="num">{fl.cumulative_qty} / {fl.remaining_qty}</td>
-                              <td>{show(fl.exchange)}</td>
+                      <div className="scroll">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Fill ID</th>
+                              <th>成交時間 (台北)</th>
+                              <th className="num">股數</th>
+                              <th className="num">成交價</th>
+                              <th className="num">累計 / 剩餘</th>
+                              <th>交易所</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody>
+                            {o.fills.map((fl) => (
+                              <tr key={fl.fill_id}>
+                                <td><code>{fl.fill_id}</code></td>
+                                <td>{formatTaipei(fl.fill_utc)}</td>
+                                <td className="num">{num(fl.filled_qty)}</td>
+                                <td className="num">{num(fl.fill_price)}</td>
+                                <td className="num">{num(fl.cumulative_qty)} / {num(fl.remaining_qty)}</td>
+                                <td>{show(fl.exchange)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     )}
                   </div>
                 ))
@@ -1074,7 +1092,8 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
             </ThoughtNode>
           </div>
         </div>
-      )}
+        )}
+      </StateBlock>
     </section>
   )
 }
@@ -1092,13 +1111,49 @@ export default function DecisionsView({ selectedResearchId, onSelectResearchId, 
   if (symbol) qs.set('symbol', symbol)
   if (triggerType) qs.set('trigger_type', triggerType)
   if (outcome) qs.set('outcome', outcome)
+  const listUrl = `/api/desk/decisions${qs.toString() ? `?${qs.toString()}` : ''}`
 
-  const list = useFetch(
-    `/api/desk/decisions${qs.toString() ? `?${qs.toString()}` : ''}`,
-    { pollMs: 8000, enabled: autoRefresh },
-  )
-  const items = list.data?.items || []
-  const activeId = selectedResearchId || (items.length > 0 ? items[0].research_id : null)
+  const list = useFetch(listUrl, { pollMs: 8000, enabled: autoRefresh })
+  const listMissing = list.data != null && !Array.isArray(list.data.items)
+  const items = Array.isArray(list.data?.items) ? list.data.items : []
+  const topId = items.length > 0 ? items[0].research_id : null
+  const activeId = selectedResearchId || null
+
+  const [seenTop, setSeenTop] = useState({ url: listUrl, id: null })
+  const seenTopId = seenTop.url === listUrl ? seenTop.id : null
+  const autoSelectedRef = useRef(false)
+
+  useEffect(() => {
+    if (selectedResearchId) {
+      autoSelectedRef.current = true
+      return
+    }
+    if (!autoSelectedRef.current && topId) {
+      autoSelectedRef.current = true
+      onSelectResearchId?.(topId)
+    }
+  }, [selectedResearchId, topId, onSelectResearchId])
+
+  useEffect(() => {
+    if (seenTopId === null && topId) {
+      setSeenTop({ url: listUrl, id: topId })
+    }
+  }, [listUrl, seenTopId, topId])
+
+  const arrivals = countArrivals(items, seenTopId)
+  const handleJumpArrivals = () => {
+    if (!topId) return
+    onSelectResearchId?.(topId)
+    setSeenTop({ url: listUrl, id: topId })
+  }
+  const handleSelectRow = (id) => {
+    onSelectResearchId?.(id)
+    if (id === topId) setSeenTop({ url: listUrl, id: topId })
+  }
+
+  const listRes = listMissing
+    ? { ...list, data: null, loading: false, error: '資料缺少此欄位' }
+    : list
 
   const extra = (
     <>
@@ -1146,84 +1201,91 @@ export default function DecisionsView({ selectedResearchId, onSelectResearchId, 
     <>
       <section className="card">
         <div className="card-head">
-          <h2>行動稽核紀錄 ({items.length})</h2>
+          <h2>行動稽核紀錄{Array.isArray(list.data?.items) ? ` (${items.length})` : ''}</h2>
           <div className="controls">
+            {arrivals > 0 && (
+              <button type="button" className="active-btn" onClick={handleJumpArrivals}>
+                {arrivals} 筆新決策
+              </button>
+            )}
             {extra}
             <SyncStatus res={list} />
-            <button onClick={() => list.reload()} disabled={list.loading}>重新整理</button>
+            <button onClick={() => list.reload()} disabled={list.loading || list.manual}>重新整理</button>
           </div>
         </div>
-        {list.loading && !list.data && <p className="muted">載入中…</p>}
-        {list.error && <p className="error">載入失敗：{list.error}</p>}
-        <div className="scroll">
-          <table className="wl">
-            <thead>
-              <tr>
-                <th className="nowrap">時間 (台北)</th>
-                <th>決策摘要</th>
-                <th className="center">觸發來源</th>
-                <th className="center">狀態</th>
-                <th className="num">工具查詢</th>
-                <th className="center">執行閘門</th>
-                <th className="center">檢視</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((r) => {
-                const isRunning = r.status === 'RUNNING'
-                const ob = isRunning
-                  ? OUTCOME_BADGE.RUNNING
-                  : (OUTCOME_BADGE[r.outcome] || [r.outcome, 'cl-locked'])
-                const isSel = activeId === r.research_id
-                return (
-                  <tr
-                    key={r.research_id}
-                    className={isSel ? 'desk-row-selected' : undefined}
-                    onClick={() => onSelectResearchId(r.research_id)}
-                    style={{ cursor: 'pointer' }}
-                  >
-                    <td className="nowrap">{formatTaipei(r.started_utc)}</td>
-                    <td>
-                      <div style={{ maxWidth: 560 }}>
-                        <b>{summarizeRun(r)}</b>
-                        {r.headline && <div className="muted clip" title={r.headline}>{r.headline}</div>}
-                      </div>
-                    </td>
-                    <td className="center">
-                      <span className="chip">{TRIGGER_LABELS[r.trigger_type] || r.trigger_type}</span>
-                    </td>
-                    <td className="center">
-                      <span className={`chip ${ob[1]}`}>{ob[0]}</span>
-                    </td>
-                    <td className="num">{num(r.tool_call_count)} 次</td>
-                    <td className="center">
-                      {isRunning
-                        ? '等待決策…'
-                        : r.orders?.length
-                          ? r.orders.map((o) => `${o.symbol} ${o.action} [${o.status}]`).join(', ')
-                          : '無送單'}
-                    </td>
-                    <td className="center nowrap">
-                      <button
-                        type="button"
-                        className="link-btn"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onSelectResearchId(r.research_id)
-                        }}
-                      >
-                        {isSel ? '檢視中' : '時間線詳情'}
-                      </button>
-                    </td>
-                  </tr>
-                )
-              })}
-              {items.length === 0 && !list.loading && (
-                <tr><td colSpan={7} className="muted">查無符合條件的決策紀錄。</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+        <StateBlock
+          res={listRes}
+          isEmpty={list.data != null && !listMissing && items.length === 0}
+          emptyText="目前沒有符合條件的決策"
+          errorText={listMissing ? '' : '無法載入決策'}
+        >
+          <div className="scroll">
+            <table className="wl">
+              <thead>
+                <tr>
+                  <th className="nowrap">時間 (台北)</th>
+                  <th>決策摘要</th>
+                  <th className="center">觸發來源</th>
+                  <th className="center">狀態</th>
+                  <th className="num">工具查詢</th>
+                  <th className="center">執行閘門</th>
+                  <th className="center">檢視</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((r) => {
+                  const isRunning = r.status === 'RUNNING'
+                  const ob = isRunning
+                    ? OUTCOME_BADGE.RUNNING
+                    : (OUTCOME_BADGE[r.outcome] || [r.outcome, 'cl-locked'])
+                  const isSel = activeId === r.research_id
+                  return (
+                    <tr
+                      key={r.research_id}
+                      className={isSel ? 'desk-row-selected' : undefined}
+                      onClick={() => handleSelectRow(r.research_id)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <td className="nowrap">{formatTaipei(r.started_utc)}</td>
+                      <td>
+                        <div style={{ maxWidth: 560 }}>
+                          <b>{summarizeRun(r)}</b>
+                          {r.headline && <div className="muted clip" title={r.headline}>{r.headline}</div>}
+                        </div>
+                      </td>
+                      <td className="center">
+                        <span className="chip">{TRIGGER_LABELS[r.trigger_type] || r.trigger_type}</span>
+                      </td>
+                      <td className="center">
+                        <span className={`chip ${ob[1]}`}>{ob[0]}</span>
+                      </td>
+                      <td className="num">{num(r.tool_call_count)} 次</td>
+                      <td className="center">
+                        {isRunning
+                          ? '等待決策…'
+                          : r.orders?.length
+                            ? r.orders.map((o) => `${o.symbol} ${o.action} [${o.status}]`).join(', ')
+                            : '無送單'}
+                      </td>
+                      <td className="center nowrap">
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleSelectRow(r.research_id)
+                          }}
+                        >
+                          {isSel ? '檢視中' : '時間線詳情'}
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </StateBlock>
       </section>
 
       <DetailPanel
