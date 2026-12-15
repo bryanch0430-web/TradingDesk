@@ -74,3 +74,13 @@ test('zonedToUtcMs', () => {
   assert.equal(zonedToUtcMs('2026-07-14T09:30', 'America/New_York'), Date.UTC(2026, 6, 14, 13, 30))
   assert.equal(zonedToUtcMs('2026-12-14T09:30:15', 'America/New_York'), Date.UTC(2026, 11, 14, 14, 30, 15))
 })
+
+test('time formatters reject junk', () => {
+  for (const v of [NaN, {}, true, 'not-a-date', new Date(NaN), Infinity]) {
+    assert.equal(formatTaipei(v), '—')
+    assert.equal(formatTaipeiTime(v), '—')
+    assert.equal(formatBarTime(v, { timeframe: '5m', zone: 'America/New_York' }), '—')
+    if (typeof v !== 'string') assert.equal(formatBarTime(v, { timeframe: '1d' }), '—')
+  }
+  assert.equal(formatBarTime('not-a-date', { timeframe: '5m' }), '—')
+})

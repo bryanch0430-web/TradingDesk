@@ -4,8 +4,6 @@
 
 const EMPTY = '—'
 
-const isBlank = (v) => v === null || v === undefined || v === ''
-
 const NUMERIC = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
 
 // A usable number: finite number, or a trimmed numeric string. Everything else is "missing".
@@ -121,36 +119,48 @@ function taipeiParts(ms) {
 
 const hasZone = (s) => HAS_ZONE.test(s.trim())
 
+// Parse a time input. Returns { ms } when it has a zone (or is a finite number / valid Date),
+// { naive: string } for a parseable zone-less string, or null for anything unusable.
+function parseTime(v) {
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : { ms: v.getTime() }
+  if (typeof v === 'number') return Number.isFinite(v) ? { ms: v } : null
+  if (typeof v !== 'string' || v.trim() === '') return null
+  if (hasZone(v)) {
+    const ms = new Date(v).getTime()
+    return Number.isNaN(ms) ? null : { ms }
+  }
+  return Number.isNaN(new Date(v).getTime()) ? null : { naive: v }
+}
+
 /** UTC ISO string -> "YYYY-MM-DD HH:mm" in Asia/Taipei. */
 export function formatTaipei(iso) {
-  if (isBlank(iso)) return EMPTY
-  if (typeof iso === 'string' && !hasZone(iso)) return `${iso} ${UNKNOWN_ZONE}`
-  const ms = new Date(iso).getTime()
-  if (Number.isNaN(ms)) return String(iso)
-  const p = taipeiParts(ms)
+  const t = parseTime(iso)
+  if (!t) return EMPTY
+  if (t.naive !== undefined) return `${t.naive} ${UNKNOWN_ZONE}`
+  const p = taipeiParts(t.ms)
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`
 }
 
 /** UTC ISO string -> "HH:mm:ss" in Asia/Taipei. */
 export function formatTaipeiTime(iso) {
-  if (isBlank(iso)) return EMPTY
-  if (typeof iso === 'string' && !hasZone(iso)) return `${iso} ${UNKNOWN_ZONE}`
-  const ms = new Date(iso).getTime()
-  if (Number.isNaN(ms)) return String(iso)
-  const p = taipeiParts(ms)
+  const t = parseTime(iso)
+  if (!t) return EMPTY
+  if (t.naive !== undefined) return `${t.naive} ${UNKNOWN_ZONE}`
+  const p = taipeiParts(t.ms)
   return `${p.hour}:${p.minute}:${p.second}`
 }
 
 /** Chart bar time label. Daily bars are New York dates and shown as-is; intraday shows Taipei. */
 export function formatBarTime(time, { timeframe, zone } = {}) {
-  if (isBlank(time)) return EMPTY
+  if (typeof time !== 'string' || time.trim() === '') return EMPTY
   if (timeframe === '1d') return time
-  const s = String(time)
+  const t = parseTime(time)
+  if (!t) return EMPTY
   let ms
-  if (hasZone(s)) ms = new Date(s).getTime()
-  else if (zone) ms = zonedToUtcMs(s, zone)
-  else return `${s} ${UNKNOWN_ZONE}`
-  if (Number.isNaN(ms)) return s
+  if (t.ms !== undefined) ms = t.ms
+  else if (zone) ms = zonedToUtcMs(time, zone)
+  else return `${time} ${UNKNOWN_ZONE}`
+  if (Number.isNaN(ms)) return time
   const p = taipeiParts(ms)
   return `${p.month}-${p.day} ${p.hour}:${p.minute}`
 }
