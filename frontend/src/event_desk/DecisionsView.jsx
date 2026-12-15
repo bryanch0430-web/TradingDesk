@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
-import useFetch, { formatTaipei, formatTaipeiTime } from '../useFetch.js'
-import { num } from '../format.js'
+import useFetch from '../useFetch.js'
+import { num, show, formatTaipei, formatTaipeiTime } from '../format.js'
 
-const show = (v) => (v === null || v === undefined || v === '' ? '—' : String(v))
 
 const TOOL_META = {
   get_holdings: { title: '查詢帳戶持倉與資金', short: '持倉資金' },

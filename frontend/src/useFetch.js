@@ -127,32 +127,3 @@ export default function useFetch(url, options = {}) {
 
   return { ...state, reload }
 }
-
-const fmt = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Asia/Taipei',
-  year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-})
-
-const fmtTime = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Taipei',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-})
-
-// UTC ISO string -> "YYYY-MM-DD HH:mm" in Asia/Taipei.
-export function formatTaipei(iso) {
-  if (!iso) return '—'
-  if (typeof iso === 'string' && !/(Z|[+-]\d{2}:?\d{2})$/i.test(iso.trim())) return `${iso} (無時區)`
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return String(iso)
-  const p = Object.fromEntries(fmt.formatToParts(d).map((x) => [x.type, x.value]))
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`
-}
-
-// UTC ISO string -> "HH:mm:ss" in Asia/Taipei (for background sync status labels).
-export function formatTaipeiTime(iso) {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return String(iso)
-  return fmtTime.format(d)
-}

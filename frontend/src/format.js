@@ -6,36 +6,151 @@ const EMPTY = '—'
 
 const isBlank = (v) => v === null || v === undefined || v === ''
 
-function group(str) {
-  const s = String(str).trim()
+const NUMERIC = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
+
+// A usable number: finite number, or a trimmed numeric string. Everything else is "missing".
+function toNumericString(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null
+  if (typeof v === 'string') {
+    const s = v.trim()
+    return NUMERIC.test(s) ? s : null
+  }
+  return null
+}
+
+function group(s) {
   const m = s.match(/^([+-]?)(\d+)(\.\d+)?$/)
   if (!m) return s
   return m[1] + m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (m[3] || '')
 }
 
-/** 127717.41 -> "127,717.41"; non-numeric values are returned unchanged. */
+/** Any value to text; missing or object -> dash. */
+export function show(v) {
+  if (v === null || v === undefined || v === '' || typeof v === 'object') return EMPTY
+  if (typeof v === 'number' && !Number.isFinite(v)) return EMPTY
+  return String(v)
+}
+
+/** 127717.41 -> "127,717.41"; missing or non-numeric -> dash. */
 export function num(v) {
-  return isBlank(v) ? EMPTY : group(v)
+  const s = toNumericString(v)
+  return s === null ? EMPTY : group(s)
 }
 
-/** Signed: 12.5 -> "+12.50"-style (keeps API decimals); 0 has no sign. */
+/** Signed: keeps API decimals; positive gets "+", zero and negatives are left alone. */
 export function signed(v) {
-  if (isBlank(v)) return EMPTY
-  const n = Number(v)
-  const g = group(v)
-  return n > 0 && !String(v).trim().startsWith('+') ? `+${g}` : g
+  const s = toNumericString(v)
+  if (s === null) return EMPTY
+  const g = group(s)
+  return Number(s) > 0 && !s.startsWith('+') ? `+${g}` : g
 }
 
-/** Percent with optional sign. */
-export function pct(v, { sign = false } = {}) {
-  if (isBlank(v)) return EMPTY
-  return `${sign ? signed(v) : group(v)}%`
+/** Percent with optional sign and optional up / down arrow. */
+export function pct(v, { sign = false, arrow = false } = {}) {
+  const s = toNumericString(v)
+  if (s === null) return EMPTY
+  const n = Number(s)
+  const prefix = arrow ? (n > 0 ? '▲ ' : n < 0 ? '▼ ' : '') : ''
+  return `${prefix}${sign ? signed(s) : group(s)}%`
 }
 
 /** CSS class for up / down colouring. */
 export function tone(v) {
-  if (isBlank(v)) return ''
-  const n = Number(v)
-  if (Number.isNaN(n) || n === 0) return ''
+  const s = toNumericString(v)
+  if (s === null) return ''
+  const n = Number(s)
+  if (n === 0) return ''
   return n > 0 ? 'up' : 'down'
+}
+
+/** Fraction -> percent text: 0.125 -> "12.5%" with digits 1. */
+export function asPercent(v, { digits = 0 } = {}) {
+  const s = toNumericString(v)
+  if (s === null) return EMPTY
+  return new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: digits }).format(Number(s))
+}
+
+const WALL = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/
+const HAS_ZONE = /(Z|[+-]\d{2}:?\d{2})$/i
+const UNKNOWN_ZONE = '(時區不明)'
+
+const zoneFmtCache = new Map()
+function zoneFormatter(zone) {
+  let f = zoneFmtCache.get(zone)
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    })
+    zoneFmtCache.set(zone, f)
+  }
+  return f
+}
+
+function partsIn(zone, ms) {
+  const p = {}
+  for (const x of zoneFormatter(zone).formatToParts(new Date(ms))) p[x.type] = x.value
+  return p
+}
+
+// Zone offset (ms, wall minus UTC) at instant `ms`.
+function offsetAt(zone, ms) {
+  const p = partsIn(zone, ms)
+  const asUtc = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second)
+  return asUtc - Math.floor(ms / 1000) * 1000
+}
+
+/** Zone-less "YYYY-MM-DDTHH:mm[:ss]" read as wall time in IANA `zone` -> UTC ms (NaN if invalid). */
+export function zonedToUtcMs(wall, zone) {
+  const m = typeof wall === 'string' ? wall.trim().match(WALL) : null
+  if (!m) return NaN
+  const guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0))
+  try {
+    let ms = guess - offsetAt(zone, guess)
+    ms = guess - offsetAt(zone, ms) // re-check once: the offset can differ near a DST change
+    return ms
+  } catch {
+    return NaN
+  }
+}
+
+function taipeiParts(ms) {
+  return partsIn('Asia/Taipei', ms)
+}
+
+const hasZone = (s) => HAS_ZONE.test(s.trim())
+
+/** UTC ISO string -> "YYYY-MM-DD HH:mm" in Asia/Taipei. */
+export function formatTaipei(iso) {
+  if (isBlank(iso)) return EMPTY
+  if (typeof iso === 'string' && !hasZone(iso)) return `${iso} ${UNKNOWN_ZONE}`
+  const ms = new Date(iso).getTime()
+  if (Number.isNaN(ms)) return String(iso)
+  const p = taipeiParts(ms)
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`
+}
+
+/** UTC ISO string -> "HH:mm:ss" in Asia/Taipei. */
+export function formatTaipeiTime(iso) {
+  if (isBlank(iso)) return EMPTY
+  if (typeof iso === 'string' && !hasZone(iso)) return `${iso} ${UNKNOWN_ZONE}`
+  const ms = new Date(iso).getTime()
+  if (Number.isNaN(ms)) return String(iso)
+  const p = taipeiParts(ms)
+  return `${p.hour}:${p.minute}:${p.second}`
+}
+
+/** Chart bar time label. Daily bars are New York dates and shown as-is; intraday shows Taipei. */
+export function formatBarTime(time, { timeframe, zone } = {}) {
+  if (isBlank(time)) return EMPTY
+  if (timeframe === '1d') return time
+  const s = String(time)
+  let ms
+  if (hasZone(s)) ms = new Date(s).getTime()
+  else if (zone) ms = zonedToUtcMs(s, zone)
+  else return `${s} ${UNKNOWN_ZONE}`
+  if (Number.isNaN(ms)) return s
+  const p = taipeiParts(ms)
+  return `${p.month}-${p.day} ${p.hour}:${p.minute}`
 }

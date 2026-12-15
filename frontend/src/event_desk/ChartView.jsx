@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
-import useFetch, { formatTaipei, formatTaipeiTime } from '../useFetch.js'
-import { num, tone } from '../format.js'
+import useFetch from '../useFetch.js'
+import { num, tone, show, formatTaipei, formatTaipeiTime } from '../format.js'
 
 const MARKER_META = {
   NEWS_ARRIVAL: { label: '新聞抵達', color: 'var(--mk-news)', glyph: '●' },
@@ -106,7 +106,6 @@ function MtfPanel({ mtf, timeframe, onSelectTimeframe }) {
   )
 }
 
-const show = (v) => (v === null || v === undefined || v === '' ? '—' : String(v))
 
 function matchBarIndex(bars, marker, timeframe) {
   if (!bars.length) return -1

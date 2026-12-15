@@ -1,8 +1,7 @@
 import { useState } from 'react'
-import useFetch, { formatTaipei, formatTaipeiTime } from '../useFetch.js'
-import { num, signed, pct, tone } from '../format.js'
+import useFetch from '../useFetch.js'
+import { num, signed, pct, tone, show, formatTaipei, formatTaipeiTime } from '../format.js'
 
-const show = (v) => (v === null || v === undefined || v === '' ? '—' : String(v))
 
 const ORDER_STATUS_LABELS = {
   PENDING_SEND: ['待送出', 'cl-waiting'],

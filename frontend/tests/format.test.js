@@ -1,0 +1,76 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  show, num, signed, pct, tone, asPercent,
+  zonedToUtcMs, formatTaipei, formatTaipeiTime, formatBarTime,
+} from '../src/format.js'
+
+test('missing values', () => {
+  for (const v of [null, undefined, '', NaN, Infinity, {}, true]) {
+    assert.equal(num(v), '—')
+    assert.equal(pct(v), '—')
+    assert.equal(signed(v), '—')
+    assert.equal(tone(v), '')
+  }
+  assert.equal(show({}), '—')
+  assert.equal(show(null), '—')
+  assert.equal(show('x'), 'x')
+  assert.equal(show(0), '0')
+})
+
+test('decimal edge strings', () => {
+  assert.equal(signed('-0.00'), '-0.00')
+  assert.equal(signed('0'), '0')
+  assert.equal(signed('+1.5'), '+1.5')
+  assert.equal(signed('1.5'), '+1.5')
+  assert.equal(num(' 12 '), '12')
+  assert.equal(num('NaN'), '—')
+  assert.equal(num('abc'), '—')
+  assert.equal(num('1e-5'), '1e-5')
+  assert.equal(num(1234567.5), '1,234,567.5')
+  assert.equal(tone('-0.00'), '')
+  assert.equal(pct('2.5', { sign: true }), '+2.5%')
+  assert.equal(pct('4.23', { sign: true, arrow: true }), '▲ +4.23%')
+  assert.equal(pct('-1.64', { sign: true, arrow: true }), '▼ -1.64%')
+  assert.equal(pct('0', { arrow: true }), '0%')
+})
+
+test('asPercent', () => {
+  assert.equal(asPercent(0.5), '50%')
+  assert.equal(asPercent('0.125', { digits: 1 }), '12.5%')
+  assert.equal(asPercent(null), '—')
+})
+
+test('taipei', () => {
+  assert.equal(formatTaipei('2026-12-14T18:23:31Z'), '2026-12-15 02:23')
+  assert.equal(formatTaipeiTime('2026-12-14T18:23:31Z'), '02:23:31')
+  assert.equal(formatTaipeiTime('2026-12-14T18:23:31'), '2026-12-14T18:23:31 (時區不明)')
+  assert.equal(formatTaipei('2026-12-14T18:23:31'), '2026-12-14T18:23:31 (時區不明)')
+  assert.equal(formatTaipei(null), '—')
+  assert.equal(formatTaipeiTime(''), '—')
+})
+
+test('bar times', () => {
+  assert.equal(formatBarTime('2026-12-11', { timeframe: '1d' }), '2026-12-11')
+  assert.equal(
+    formatBarTime('2026-12-14T11:30:00', { timeframe: '5m', zone: 'America/New_York' }),
+    '12-15 00:30',
+  )
+  assert.equal(
+    formatBarTime('2026-07-14T11:30:00', { timeframe: '5m', zone: 'America/New_York' }),
+    '07-14 23:30',
+  )
+  assert.equal(
+    formatBarTime('2026-12-14T11:30:00', { timeframe: '5m' }),
+    '2026-12-14T11:30:00 (時區不明)',
+  )
+  assert.equal(
+    formatBarTime('2026-12-14T11:30:00Z', { timeframe: '1m' }),
+    '12-14 19:30',
+  )
+})
+
+test('zonedToUtcMs', () => {
+  assert.equal(zonedToUtcMs('2026-07-14T09:30', 'America/New_York'), Date.UTC(2026, 6, 14, 13, 30))
+  assert.equal(zonedToUtcMs('2026-12-14T09:30:15', 'America/New_York'), Date.UTC(2026, 11, 14, 14, 30, 15))
+})
