@@ -347,6 +347,35 @@ tr.row-muted { opacity: 0.55; }
 .tool-mini-list { display: flex; flex-wrap: wrap; gap: 5px; }
 .tool-mini-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; width: 100%; font-size: 12px; }
 
+/* ---------- status / resilience components ---------- */
+.sync-status { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sync-status.sync-stale { color: var(--warn); font-weight: 500; }
+.api-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin-bottom: 16px; padding: 10px 14px;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--warn); border-left: 3px solid var(--warn); border-radius: var(--radius);
+  font-size: 13px;
+}
+.api-banner-text { color: var(--warn); font-weight: 500; font-variant-numeric: tabular-nums; }
+.api-banner button, .state-error button {
+  height: 28px; padding: 0 12px; font-size: 12px; flex-shrink: 0;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+}
+.api-banner button:hover, .state-error button:hover { background: var(--row-hover); }
+.is-stale { opacity: 0.72; }
+.badge.is-stale {
+  opacity: 1;
+  color: var(--warn);
+  border-color: var(--warn);
+  border-style: dashed;
+}
+.state-error {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.error-boundary .error { margin: 0; }
+
 @media (max-width: 760px) {
   .app { padding: 0 12px 32px; }
   header { margin: 0 -12px 14px; padding: 0 12px; height: auto; flex-wrap: wrap; }

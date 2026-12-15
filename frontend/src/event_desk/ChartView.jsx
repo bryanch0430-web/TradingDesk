@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import useFetch from '../useFetch.js'
-import { num, tone, show, formatTaipei, formatTaipeiTime } from '../format.js'
+import { num, tone, show, formatTaipei } from '../format.js'
+import SyncStatus from '../components/SyncStatus.jsx'
 
 const MARKER_META = {
   NEWS_ARRIVAL: { label: '新聞抵達', color: 'var(--mk-news)', glyph: '●' },
@@ -412,11 +413,7 @@ export default function ChartView({ target, onChangeSymbol, onOpenDecision, auto
               <option value="500">全部</option>
             </select>
           </label>
-          {chart.lastUpdated && (
-            <span className="muted">
-              同步 {formatTaipeiTime(chart.lastUpdated)}{autoRefresh ? ` (${chartPollMs / 1000}s)` : ''}
-            </span>
-          )}
+          <SyncStatus res={chart} />
           <button onClick={() => chart.reload()} disabled={chart.loading}>重新整理</button>
         </div>
       </div>

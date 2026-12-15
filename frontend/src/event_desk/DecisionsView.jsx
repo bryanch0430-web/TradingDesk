@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import useFetch from '../useFetch.js'
-import { num, show, formatTaipei, formatTaipeiTime } from '../format.js'
+import { num, show, formatTaipei } from '../format.js'
+import SyncStatus from '../components/SyncStatus.jsx'
 
 
 const TOOL_META = {
@@ -82,43 +83,7 @@ function ToolSnapshotSummary({ tc }) {
   const name = tc.tool_name
   const s = tc.result_snapshot
   if (!s || typeof s !== 'object') {
-    if (name === 'set_kline_watch') {
-    return (
-      <div className="tool-summary-body">
-        <KvItems
-          items={[
-            { label: '標的', val: s.symbol },
-            { label: '週期', val: s.timeframe },
-            { label: '條件', val: s.condition },
-            { label: '目標價', val: s.target_price != null ? num(s.target_price) : null },
-            { label: '漲跌幅門檻', val: s.target_pct != null ? `${s.target_pct}%` : null },
-            { label: '最小量比', val: Number(s.min_vol_ratio || 0) > 0 ? `${s.min_vol_ratio}x` : null },
-            { label: '狀態', val: s.status },
-            { label: '到期', val: formatTaipei(s.expires_utc) },
-          ]}
-        />
-        {s.note && <p className="muted" style={{ margin: '4px 0 0' }}>備註：{s.note}</p>}
-      </div>
-    )
-  }
-
-  if (name === 'list_kline_watches') {
-    const ws = s.items || []
-    return ws.length ? (
-      <div className="tool-mini-list">
-        {ws.map((w) => (
-          <span key={w.watch_id} className="chip cl-waiting">
-            {w.symbol} [{w.timeframe}] {w.condition}
-            {w.target_price != null ? ` ${num(w.target_price)}` : w.target_pct != null ? ` ${w.target_pct}%` : ''}
-          </span>
-        ))}
-      </div>
-    ) : (
-      <p className="muted" style={{ margin: 0 }}>目前無進行中的 K 線追蹤器。</p>
-    )
-  }
-
-  return <p className="muted" style={{ margin: 0 }}>{show(tc.result_summary)}</p>
+    return <p className="muted" style={{ margin: 0 }}>{show(tc.result_summary)}</p>
   }
   if (s.error) {
     return <p className="error" style={{ margin: 0 }}>錯誤：{s.error}</p>
@@ -1185,11 +1150,7 @@ export default function DecisionsView({ selectedResearchId, onSelectResearchId, 
           <h2>行動稽核紀錄 ({items.length})</h2>
           <div className="controls">
             {extra}
-            {list.lastUpdated && (
-              <span className="muted">
-                同步 {formatTaipeiTime(list.lastUpdated)}{autoRefresh ? ' (8s)' : ''}
-              </span>
-            )}
+            <SyncStatus res={list} />
             <button onClick={() => list.reload()} disabled={list.loading}>重新整理</button>
           </div>
         </div>

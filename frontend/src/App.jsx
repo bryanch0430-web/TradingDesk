@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import ApiBanner from './components/ApiBanner.jsx'
+import ErrorBoundary from './components/ErrorBoundary.jsx'
 import ChartView from './event_desk/ChartView.jsx'
 import DecisionsView from './event_desk/DecisionsView.jsx'
 import PositionsView from './event_desk/PositionsView.jsx'
@@ -94,29 +96,36 @@ export default function App() {
         </button>
         </div>
       </header>
+      <ApiBanner />
       <main>
         {subView === 'positions' && (
-          <PositionsView
-            onOpenDecision={openDecision}
-            onLocateChart={locateChart}
-            autoRefresh={autoRefresh}
-          />
+          <ErrorBoundary label="持倉總覽">
+            <PositionsView
+              onOpenDecision={openDecision}
+              onLocateChart={locateChart}
+              autoRefresh={autoRefresh}
+            />
+          </ErrorBoundary>
         )}
         {subView === 'history' && (
-          <DecisionsView
-            selectedResearchId={selectedResearchId}
-            onSelectResearchId={setSelectedResearchId}
-            onLocateChart={locateChart}
-            autoRefresh={autoRefresh}
-          />
+          <ErrorBoundary label="決策歷史與詳情">
+            <DecisionsView
+              selectedResearchId={selectedResearchId}
+              onSelectResearchId={setSelectedResearchId}
+              onLocateChart={locateChart}
+              autoRefresh={autoRefresh}
+            />
+          </ErrorBoundary>
         )}
         {subView === 'chart' && (
-          <ChartView
-            target={chartTarget}
-            onChangeSymbol={(sym) => setChartTarget((t) => ({ ...t, symbol: sym, focusTimeUtc: null, researchId: null }))}
-            onOpenDecision={openDecision}
-            autoRefresh={autoRefresh}
-          />
+          <ErrorBoundary label="K 線圖與標記">
+            <ChartView
+              target={chartTarget}
+              onChangeSymbol={(sym) => setChartTarget((t) => ({ ...t, symbol: sym, focusTimeUtc: null, researchId: null }))}
+              onOpenDecision={openDecision}
+              autoRefresh={autoRefresh}
+            />
+          </ErrorBoundary>
         )}
       </main>
     </div>

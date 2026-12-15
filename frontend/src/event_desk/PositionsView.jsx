@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import useFetch from '../useFetch.js'
 import { num, signed, pct, tone, show, formatTaipei, formatTaipeiTime } from '../format.js'
+import SyncStatus from '../components/SyncStatus.jsx'
 
 
 const ORDER_STATUS_LABELS = {
@@ -23,8 +24,8 @@ const CONN_LABELS = {
   REPLAY: ['回放模式', 'off'],
 }
 
-function StatusBadge({ label, tone }) {
-  return <span className={`badge ${tone}`}>{label}</span>
+function StatusBadge({ label, tone, stale = false }) {
+  return <span className={`badge ${tone}${stale ? ' is-stale' : ''}`}>{label}</span>
 }
 
 function DailyPnlChart({ items }) {
@@ -94,6 +95,10 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
   }
 
   const connInfo = d ? (CONN_LABELS[d.connection_status] || [show(d.connection_status), 'off']) : ['—', 'off']
+  const statusStale = overview.stale || overview.slow
+  const staleSuffix = statusStale && overview.lastUpdated
+    ? `（${formatTaipeiTime(overview.lastUpdated).slice(0, 5)} 的狀態）`
+    : ''
 
   return (
     <>
@@ -101,11 +106,7 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
         <div className="card-head">
           <h2>IBKR Paper 持倉與帳戶總覽</h2>
           <div className="controls">
-            {overview.lastUpdated && (
-              <span className="muted">
-                同步 {formatTaipeiTime(overview.lastUpdated)}{autoRefresh ? ' (10s)' : ''}
-              </span>
-            )}
+            <SyncStatus res={overview} />
             <button onClick={handleRefresh} disabled={overview.loading}>
               重新整理
             </button>
@@ -118,10 +119,11 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
         {d && (
           <>
             <div className="desk-status-row">
-              <StatusBadge label={connInfo[0]} tone={connInfo[1]} />
+              <StatusBadge label={`${connInfo[0]}${staleSuffix}`} tone={connInfo[1]} stale={statusStale} />
               <StatusBadge
-                label={d.kill_switch ? '停止開關：已啟動 (STOP_ORDERS)' : '停止開關：關閉'}
+                label={`${d.kill_switch ? '停止開關：已啟動 (STOP_ORDERS)' : '停止開關：關閉'}${staleSuffix}`}
                 tone={d.kill_switch ? 'danger' : 'on'}
+                stale={statusStale}
               />
               <StatusBadge
                 label={`執行模式：${d.execution_mode === 'paper_submit' ? 'Paper 自動送單' : '僅記錄'}`}
