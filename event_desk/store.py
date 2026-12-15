@@ -1856,6 +1856,20 @@ class DeskStore:
             ).fetchall()
             return [self._row_to_order(r) for r in rows]
 
+    def list_fills(self, symbol: str | None = None) -> list[dict]:
+        """Execution fills as plain dicts, in no guaranteed order (callers sort by parsed time)."""
+        sql = (
+            "SELECT fill_id, order_ref, research_id, symbol, action, filled_qty, fill_price, fill_utc, commission "
+            "FROM order_fills"
+        )
+        params: tuple = ()
+        if symbol:
+            sql += " WHERE symbol = ?"
+            params = (symbol.upper(),)
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+
     def _row_to_order(self, row: sqlite3.Row) -> dict:
         d = dict(row)
         d["messages"] = _jload(d.pop("messages_json"), [])
