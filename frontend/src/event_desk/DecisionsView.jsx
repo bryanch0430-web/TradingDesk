@@ -1079,14 +1079,13 @@ function DetailPanel({ researchId, onLocateChart, autoRefresh = true }) {
   )
 }
 
-export default function DecisionsView({ selectedResearchId, onSelectResearchId, onLocateChart, autoRefresh = true }) {
+export default function DecisionsView({ selectedResearchId, onSelectResearchId, onLocateChart, autoRefresh = true, universe }) {
   const [date, setDate] = useState('')
   const [symbol, setSymbol] = useState('')
   const [triggerType, setTriggerType] = useState('')
   const [outcome, setOutcome] = useState('')
 
-  const universe = useFetch('/api/desk/universe', { pollMs: 60000, enabled: autoRefresh })
-  const etfs = (universe.data?.etfs || []).map((e) => e.symbol)
+  const etfs = Array.isArray(universe?.data?.etfs) ? universe.data.etfs.map((e) => e.symbol) : []
 
   const qs = new URLSearchParams()
   if (date) qs.set('date', date)

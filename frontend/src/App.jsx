@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import useFetch from './useFetch.js'
 import ApiBanner from './components/ApiBanner.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import ChartView from './event_desk/ChartView.jsx'
@@ -28,6 +29,7 @@ function readAutoRefresh() {
 export default function App() {
   const [theme, setTheme] = useState(readTheme)
   const [autoRefresh, setAutoRefresh] = useState(readAutoRefresh)
+  const universe = useFetch('/api/desk/universe', { pollMs: 60000, enabled: autoRefresh })
   useEffect(() => {
     const root = document.documentElement
     if (theme === 'system') root.removeAttribute('data-theme')
@@ -104,6 +106,7 @@ export default function App() {
               onOpenDecision={openDecision}
               onLocateChart={locateChart}
               autoRefresh={autoRefresh}
+              universe={universe}
             />
           </ErrorBoundary>
         )}
@@ -114,6 +117,7 @@ export default function App() {
               onSelectResearchId={setSelectedResearchId}
               onLocateChart={locateChart}
               autoRefresh={autoRefresh}
+              universe={universe}
             />
           </ErrorBoundary>
         )}
@@ -124,6 +128,7 @@ export default function App() {
               onChangeSymbol={(sym) => setChartTarget((t) => ({ ...t, symbol: sym, focusTimeUtc: null, researchId: null }))}
               onOpenDecision={openDecision}
               autoRefresh={autoRefresh}
+              universe={universe}
             />
           </ErrorBoundary>
         )}

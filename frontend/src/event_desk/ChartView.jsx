@@ -360,9 +360,12 @@ function SvgKlineChart({ bars, markers, watches = [], position = null, timeframe
   )
 }
 
-export default function ChartView({ target, onChangeSymbol, onOpenDecision, autoRefresh = true }) {
-  const universe = useFetch('/api/desk/universe', { pollMs: 60000, enabled: autoRefresh })
-  const etfs = useMemo(() => (universe.data?.etfs || []).map((e) => e.symbol), [universe.data])
+export default function ChartView({ target, onChangeSymbol, onOpenDecision, autoRefresh = true, universe }) {
+  const universeEtfs = universe?.data?.etfs
+  const etfs = useMemo(
+    () => (Array.isArray(universeEtfs) ? universeEtfs.map((e) => e.symbol) : []),
+    [universeEtfs],
+  )
   const symbol = target?.symbol || etfs[0] || ''
   const [timeframe, setTimeframe] = useState(target?.timeframe || '1d')
   const [limit, setLimit] = useState('90')
