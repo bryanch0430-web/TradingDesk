@@ -1,23 +1,122 @@
-import { useState } from 'react'
-import S3Tab from './S3Tab.jsx'
-import PatternsTab from './PatternsTab.jsx'
+import { useEffect, useState } from 'react'
+import ChartView from './event_desk/ChartView.jsx'
+import DecisionsView from './event_desk/DecisionsView.jsx'
+import PositionsView from './event_desk/PositionsView.jsx'
+
+const THEMES = ['system', 'light', 'dark']
+const THEME_LABELS = { system: '主題：系統', light: '主題：淺色', dark: '主題：深色' }
+
+function readTheme() {
+  try {
+    const t = window.localStorage.getItem('desk-theme')
+    return THEMES.includes(t) ? t : 'system'
+  } catch {
+    return 'system'
+  }
+}
+
+function readAutoRefresh() {
+  try {
+    return window.localStorage.getItem('desk-auto-refresh') !== '0'
+  } catch {
+    return true
+  }
+}
 
 export default function App() {
-  const [tab, setTab] = useState('s3')
+  const [theme, setTheme] = useState(readTheme)
+  const [autoRefresh, setAutoRefresh] = useState(readAutoRefresh)
+  useEffect(() => {
+    const root = document.documentElement
+    if (theme === 'system') root.removeAttribute('data-theme')
+    else root.setAttribute('data-theme', theme)
+    try { window.localStorage.setItem('desk-theme', theme) } catch { /* storage unavailable */ }
+  }, [theme])
+  useEffect(() => {
+    try { window.localStorage.setItem('desk-auto-refresh', autoRefresh ? '1' : '0') } catch { /* storage unavailable */ }
+  }, [autoRefresh])
+  const cycleTheme = () => setTheme((t) => THEMES[(THEMES.indexOf(t) + 1) % THEMES.length])
+  const [subView, setSubView] = useState('positions')
+  const [selectedResearchId, setSelectedResearchId] = useState(null)
+  const [chartTarget, setChartTarget] = useState({
+    symbol: '',
+    timeframe: '1d',
+    focusTimeUtc: null,
+    researchId: null,
+  })
+
+  const openDecision = (researchId) => {
+    if (!researchId) return
+    setSelectedResearchId(researchId)
+    setSubView('history')
+  }
+
+  const locateChart = ({ symbol, focusTimeUtc = null, researchId = null, timeframe = '1d' }) => {
+    if (!symbol) return
+    setChartTarget({ symbol, timeframe, focusTimeUtc, researchId })
+    setSubView('chart')
+  }
+
   return (
     <div className="app">
       <header>
-        <h1>S3 事件研究</h1>
+        <h1>槓桿 ETF 事件交易台</h1>
+        <div className="header-right">
         <nav>
-          <button className={tab === 's3' ? 'active' : ''} onClick={() => setTab('s3')}>S3</button>
-          <button className={tab === 'patterns' ? 'active' : ''} onClick={() => setTab('patterns')}>patterns</button>
+          <button
+            className={subView === 'positions' ? 'active' : ''}
+            onClick={() => setSubView('positions')}
+          >
+            持倉總覽
+          </button>
+          <button
+            className={subView === 'history' ? 'active' : ''}
+            onClick={() => setSubView('history')}
+          >
+            決策歷史與詳情
+          </button>
+          <button
+            className={subView === 'chart' ? 'active' : ''}
+            onClick={() => setSubView('chart')}
+          >
+            K 線圖與標記
+          </button>
         </nav>
+        <button
+          className={`theme-toggle${autoRefresh ? ' active-btn' : ''}`}
+          onClick={() => setAutoRefresh((v) => !v)}
+          title="背景自動同步持倉、稽核紀錄與 K 線圖"
+        >
+          {autoRefresh ? '自動更新：開' : '自動更新：暫停'}
+        </button>
+        <button className="theme-toggle" onClick={cycleTheme} title="切換淺色 / 深色 / 跟隨系統">
+          {THEME_LABELS[theme]}
+        </button>
+        </div>
       </header>
       <main>
-        {tab === 's3' ? (
-          <S3Tab />
-        ) : (
-          <PatternsTab />
+        {subView === 'positions' && (
+          <PositionsView
+            onOpenDecision={openDecision}
+            onLocateChart={locateChart}
+            autoRefresh={autoRefresh}
+          />
+        )}
+        {subView === 'history' && (
+          <DecisionsView
+            selectedResearchId={selectedResearchId}
+            onSelectResearchId={setSelectedResearchId}
+            onLocateChart={locateChart}
+            autoRefresh={autoRefresh}
+          />
+        )}
+        {subView === 'chart' && (
+          <ChartView
+            target={chartTarget}
+            onChangeSymbol={(sym) => setChartTarget((t) => ({ ...t, symbol: sym, focusTimeUtc: null, researchId: null }))}
+            onOpenDecision={openDecision}
+            autoRefresh={autoRefresh}
+          />
         )}
       </main>
     </div>

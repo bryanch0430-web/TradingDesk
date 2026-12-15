@@ -10,6 +10,7 @@ export default defineConfig({
     proxy: {
       '/api/s3': 'http://127.0.0.1:8001',
       '/api/patterns': 'http://127.0.0.1:8002',
+      '/api/desk': 'http://127.0.0.1:8003',
     },
   },
 })
