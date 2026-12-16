@@ -290,3 +290,17 @@ def test_backfill_research_row_is_replay(env):
     assert store._conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
     assert store._conn.execute("SELECT COUNT(*) FROM risk_checks").fetchone()[0] == 0
     assert store._conn.execute("SELECT COUNT(*) FROM events WHERE status = 'PENDING'").fetchone()[0] == 0
+
+
+def test_backfill_run_that_crashes_is_marked_failed(env, monkeypatch):
+    """Stale-run recovery skips backfill runs, so a crashed one must not stay RUNNING: run_research finalises it."""
+    store, md, cfg = env
+
+    def boom(**kw):
+        raise RuntimeError("preload exploded")
+
+    monkeypatch.setattr(agent, "_build_preloaded_context", boom)
+    with pytest.raises(RuntimeError, match="preload exploded"):
+        _research(store, md, cfg, backfill=_ctx())
+    rows = store._conn.execute("SELECT status, trigger_source FROM research_runs").fetchall()
+    assert [(r["status"], r["trigger_source"]) for r in rows] == [("FAILED", store_mod.BACKFILL_TRIGGER_SOURCE)]
