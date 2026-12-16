@@ -157,7 +157,21 @@ def find_triggers(
 
 
 def _session_rth_bars(bars_by_session: dict[str, list[Bar]], day: dt.date) -> list[Bar]:
-    return sorted((b for b in bars_by_session.get(day.isoformat(), []) if _is_rth_bar(b)), key=lambda b: b.start)
+    """RTH bars of session `day` only (their NY date must equal `day`), sorted by start."""
+    return sorted(
+        (b for b in bars_by_session.get(day.isoformat(), []) if _is_rth_bar(b) and b.start.astimezone(settings.NY).date() == day),
+        key=lambda b: b.start,
+    )
+
+
+def _utc(t: dt.datetime, name: str) -> dt.datetime:
+    if t.tzinfo is None:
+        raise ValueError(f"{name} must be timezone-aware")
+    return t.astimezone(dt.timezone.utc)
+
+
+_SUPERSEDED = "SUPERSEDED_BY_LIVE"
+_NO_DATA = "NOT_SIMULATED_NO_DATA"
 
 
 def simulated_fill(
@@ -165,14 +179,20 @@ def simulated_fill(
     decision_utc: dt.datetime,
     bars_by_session: dict[str, list[Bar]],
     gap_end: dt.datetime,
-) -> SimFill | None:
-    """Simulated price/time of an AI SELL decided at `decision_utc` (spec 5.8).
+) -> tuple[SimFill | None, str]:
+    """Simulated price/time of an AI SELL decided at `decision_utc` (spec 5.8, ruling R14).
 
-    In RTH: open of the first bar starting at/after the decision, else the last bar's close at session close.
-    Outside RTH: open of the next session's first bar. None if the fill is at/after `gap_end` or bars are missing.
+    Returns (fill, "") or (None, reason): SUPERSEDED_BY_LIVE (live desk was back first) or
+    NOT_SIMULATED_NO_DATA (bars missing/truncated). `trigger_utc` is informational only.
+    In RTH: open of the first bar starting at/after the decision; if none, the last bar's close at session close,
+    allowed only when that bar really is the session's final bar. Outside RTH: open of the next session's first bar,
+    which must start at the session open. Never fills before the decision (except the session-close case).
     """
+    decision_utc = _utc(decision_utc, "decision_utc")
+    gap_end = _utc(gap_end, "gap_end")
+    if decision_utc >= gap_end:
+        return None, _SUPERSEDED
     ny_day = decision_utc.astimezone(settings.NY).date()
-    fill: SimFill | None = None
     if calendar.is_trading_day(ny_day):
         open_utc, close_utc = calendar.session_bounds_utc(ny_day)
         if open_utc <= decision_utc < close_utc:
@@ -180,17 +200,21 @@ def simulated_fill(
             nxt = next((b for b in bars if b.start >= decision_utc), None)
             if nxt is not None:
                 fill = SimFill(nxt.start, nxt.o, "next_5m_open")
-            elif bars:
-                fill = SimFill(bars[-1].start + dt.timedelta(minutes=BAR_MINUTES), bars[-1].c, "last_bar_close")
-            return None if fill is None or fill.fill_utc >= gap_end else fill
+            elif bars and bars[-1].start + dt.timedelta(minutes=BAR_MINUTES) == close_utc and decision_utc >= bars[-1].start:
+                fill = SimFill(close_utc, bars[-1].c, "last_bar_close")
+            else:
+                return None, _NO_DATA
+            return (None, _SUPERSEDED) if fill.fill_utc >= gap_end else (fill, "")
         target = ny_day if decision_utc < open_utc else calendar.next_trading_day(ny_day)
     else:
         target = calendar.next_trading_day(ny_day)
+    target_open, _ = calendar.session_bounds_utc(target)
+    if target_open >= gap_end:
+        return None, _SUPERSEDED
     bars = _session_rth_bars(bars_by_session, target)
-    if not bars:
-        return None
-    fill = SimFill(bars[0].start, bars[0].o, "next_session_open")
-    return None if fill.fill_utc >= gap_end else fill
+    if not bars or bars[0].start != target_open:
+        return None, _NO_DATA
+    return SimFill(target_open, bars[0].o, "next_session_open"), ""
 
 
 def sell_gate(
@@ -202,7 +226,11 @@ def sell_gate(
     require_tool: bool,
     kill_switch_on: bool,
 ) -> tuple[bool, str]:
-    """Decide whether an AI SELL during replay counts. Returns (ok, reason); reason is "" when ok."""
+    """Decide whether an AI SELL during replay counts. Returns (ok, reason); reason is "" when ok.
+
+    `tools_used` must be the count of valid verifying tool calls (as risk.py counts them). Quantity capping stays
+    with the caller: simulated qty = min(proposed_qty or held, held).
+    """
     if held.get(symbol, Decimal(0)) <= 0:
         return False, "NOT_HELD"
     if symbol in already_sold:
