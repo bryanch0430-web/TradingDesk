@@ -75,8 +75,10 @@ class BackfillContext:
     """What a replay research run needs to ask the question the live desk would have asked at an exit trigger.
 
     exit_plans: symbol -> the exits.position_plan-shaped dict as of the trigger (merged into the preload like live).
-    quote_fn: symbol -> a market_data.Quote with source BACKFILL_QUOTE_SOURCE, not delayed, quote_utc <= the trigger;
-    anything else (None, another type or source, a later time, an exception) gives the plain replay "unavailable" quote.
+    quote_fn: symbol -> a market_data.Quote with source BACKFILL_QUOTE_SOURCE, not delayed, built from the last 5m bar
+    of the trigger's session that had closed by the trigger: bid = ask = last = its close, quote_utc = the bar END
+    (start + 5 min) <= the trigger; None when no bar of that session had closed (backfill.bar_quote).
+    Anything else (None, another type or source, a later time, an exception) gives the plain replay "unavailable" quote.
     """
 
     exit_plans: dict[str, dict]

@@ -1,0 +1,762 @@
+"""Downtime exit backfill orchestrator (paper/testing mode only; spec 2026-12-16 sections 5.4-5.9, 5.12).
+
+For one outage: replay the exit rules over the 5m bars of the gap, ask the AI at each missed trigger the question the
+live desk would have asked (as of that moment, nothing later), and record simulated exits in `downtime_exits`.
+
+Never trades: no executor, no risk engine, no `orders` / `order_fills` / `position_watermarks` / `risk_checks` rows, no
+PENDING `events` row, no K-line watch change. The manual command reads cached bars only; in the worker, missing bars
+are fetched only through the worker's own market-data object.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+import json
+import logging
+import threading
+import time
+from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
+
+from event_desk import agent, calendar, exits, ibkr, llm, release_guard, settings
+from event_desk import store as store_mod
+from event_desk.backfill_rules import (
+    BAR_MINUTES,
+    _is_rth_bar,
+    backfill_enabled,
+    find_triggers,
+    initial_peak,
+    sell_gate,
+    simulated_fill,
+)
+from event_desk.backfill_state import capture_outage_state
+from event_desk.backfill_types import BACKFILL_QUOTE_SOURCE, BackfillContext, Bar, OutageState, PositionState, Trigger
+from event_desk.market_data import MarketDataService, Quote, last_closed_session
+from event_desk.replay import _ReplayClock
+
+logger = logging.getLogger(__name__)
+
+_STEP = dt.timedelta(minutes=BAR_MINUTES)
+_RUN_LOCK = threading.Lock()  # one backfill at a time in this process, so one backfill research at a time
+MIN_RESEARCH_SECONDS = 60  # spec 5.8: decision moment = trigger + wall-clock research time, at least 60 s
+MARK_SOURCE = "backfill_5m_bar"
+# Symbol-level rows (no trigger to key them on): reason_code sentinels; ny_date is the gap start's New York date.
+SKIPPED_REASON = "SKIPPED"
+NO_DATA_REASON = "NO_DATA"
+NO_DATA = "NOT_SIMULATED_NO_DATA"
+SUPERSEDED = "SUPERSEDED_BY_LIVE"
+_REASON_ORDER = {"STOP_LOSS": 0, "TRAILING_STOP": 1, "TAKE_PROFIT": 2, "TIME_STOP": 3, "EOD_EXIT": 4}
+_NON_VERIFY_TOOLS = frozenset({"get_holdings", "set_kline_watch", "cancel_kline_watch", "list_kline_watches"})  # as risk.py
+_SOURCE_RANK = {"ibkr_paper": 0, "alpaca_iex": 1}  # live fetch order; anything else (yfinance) after
+_FAILED_RUN = ("FAILED", "TIMEOUT", "INTERRUPTED")
+_BAR_LIMIT = 50000
+_CENT = Decimal("0.01")
+
+
+# ---------------------------------------------------------------- bars
+
+
+def _to_bar(row: dict) -> Bar | None:
+    try:
+        return Bar(
+            start=settings.parse_utc(row["bar_utc"]),
+            o=Decimal(str(row["open"])),
+            h=Decimal(str(row["high"])),
+            l=Decimal(str(row["low"])),
+            c=Decimal(str(row["close"])),
+            source=str(row.get("source") or ""),
+        )
+    except (InvalidOperation, ValueError, TypeError, KeyError):
+        return None
+
+
+class _BarBook:
+    """Cached 5m bars per symbol, read once from the store (never a fetcher)."""
+
+    def __init__(self, store: store_mod.DeskStore, gap_end: dt.datetime):
+        self._store = store
+        self._until = gap_end + dt.timedelta(days=4)  # room for a next-session fill after the gap
+        self._cache: dict[str, list[Bar]] = {}
+
+    def bars(self, symbol: str) -> list[Bar]:
+        sym = symbol.upper()
+        if sym not in self._cache:
+            rows = self._store.get_mtf_bars(sym, "5m", as_of_utc=self._until, limit=_BAR_LIMIT)
+            self._cache[sym] = sorted((b for b in map(_to_bar, rows) if b is not None), key=lambda b: b.start)
+        return self._cache[sym]
+
+    def forget(self, symbol: str) -> None:
+        self._cache.pop(symbol.upper(), None)
+
+
+def _expected_starts(gap_start: dt.datetime, gap_end: dt.datetime) -> list[dt.datetime]:
+    """Starts of the RTH 5m bars that lie wholly inside the gap (the bars find_triggers replays)."""
+    out: list[dt.datetime] = []
+    day = gap_start.astimezone(settings.NY).date()
+    last = gap_end.astimezone(settings.NY).date()
+    while day <= last:
+        if calendar.is_trading_day(day):
+            t, close_utc = calendar.session_bounds_utc(day)
+            while t + _STEP <= close_utc:
+                if t >= gap_start and t + _STEP <= gap_end:
+                    out.append(t)
+                t += _STEP
+        day += dt.timedelta(days=1)
+    return out
+
+
+def _missing_bars(bars: list[Bar], expected: list[dt.datetime]) -> int:
+    have = {b.start for b in bars}
+    return sum(1 for t in expected if t not in have)
+
+
+def _can_fetch(market_data: object) -> bool:
+    return any(getattr(market_data, n, None) is not None for n in ("timeframe_fetcher", "fallback_timeframe_fetcher"))
+
+
+def _bars_source(bars: list[Bar], gap_start: dt.datetime, gap_end: dt.datetime) -> str:
+    srcs = {b.source for b in bars if gap_start <= b.start and b.start + _STEP <= gap_end and b.source}
+    return ",".join(sorted(srcs, key=lambda s: (_SOURCE_RANK.get(s, 9), s)))
+
+
+def _by_session(bars: list[Bar]) -> dict[str, list[Bar]]:
+    out: dict[str, list[Bar]] = {}
+    for b in bars:
+        out.setdefault(b.start.astimezone(settings.NY).date().isoformat(), []).append(b)
+    return out
+
+
+def _last_closed_in_session(bars: list[Bar], at: dt.datetime) -> Bar | None:
+    """The latest RTH bar of `at`'s New York session that had closed by `at`; None if there is none."""
+    day = at.astimezone(settings.NY).date()
+    if not calendar.is_trading_day(day):
+        return None
+    open_utc, close_utc = calendar.session_bounds_utc(day)
+    best: Bar | None = None
+    for b in bars:
+        start = b.start.astimezone(dt.timezone.utc)
+        if start >= open_utc and start + _STEP <= min(at, close_utc) and (best is None or start > best.start):
+            best = dataclasses.replace(b, start=start)
+    return best
+
+
+def bar_quote(symbol: str, bars: list[Bar], at: dt.datetime) -> Quote | None:
+    """The backfill research's quote at `at`: the last 5m bar of that session that had CLOSED by `at`.
+
+    bid = ask = last = that bar's close, stamped at the bar's end (start + 5 min), source BACKFILL_QUOTE_SOURCE, not
+    delayed. None when no bar of `at`'s session had closed (an earlier session's close is never served as current)."""
+    b = _last_closed_in_session(bars, at)
+    if b is None:
+        return None
+    return Quote(
+        symbol=symbol.upper(),
+        bid=b.c,
+        ask=b.c,
+        last=b.c,
+        quote_utc=b.start + _STEP,
+        source=BACKFILL_QUOTE_SOURCE,
+        is_delayed=False,
+        available=True,
+    )
+
+
+# ---------------------------------------------------------------- research inputs as of a trigger
+
+
+def _q2(v: Decimal | None) -> str | None:
+    return str(v.quantize(_CENT)) if v is not None else None
+
+
+def _peak_at(pos: PositionState, start_peak: Decimal, bars: list[Bar], gap_start: dt.datetime, at: dt.datetime) -> Decimal:
+    """The in-memory peak known at `at`: the starting peak raised by RTH gap bars already closed by then."""
+    pk = start_peak
+    for b in bars:
+        if b.start >= gap_start and b.start + _STEP <= at and _is_rth_bar(b) and b.h > pk:
+            pk = b.h
+    return pk
+
+
+def exit_plan(pos: PositionState, cfg: dict, at: dt.datetime, peak: Decimal | None, mark: Decimal | None) -> dict:
+    """exits.position_plan's dict for `pos`, from the pre-outage state and the peak/mark as of `at` only.
+
+    exits.position_plan is not called: it reads the current watermark and latest entry, which may be from after `at`.
+    stop_source is inferred (the state keeps the effective stop only): "default" when it equals the default stop."""
+    default_stop, tp_pct, _ = exits._exit_params(cfg)
+    cost = pos.avg_cost
+    stop_pct = pos.stop_pct
+    plan: dict = {
+        "symbol": pos.symbol,
+        "avg_cost": _q2(cost) if cost > 0 else None,
+        "stop_pct": stop_pct,
+        "stop_source": "default" if stop_pct == default_stop else "decision",
+        "take_profit_pct": tp_pct,
+    }
+    if cost > 0:
+        s = Decimal(str(stop_pct)) / Decimal(100)
+        plan["stop_level"] = _q2(cost * (Decimal(1) - s)) if stop_pct > 0 else None
+        plan["peak_price"] = _q2(peak)
+        plan["trailing_stop_level"] = _q2(peak * (Decimal(1) - s)) if (stop_pct > 0 and peak and peak > cost) else None
+        tp = Decimal(str(tp_pct)) / Decimal(100)
+        plan["take_profit_level"] = _q2(cost * (Decimal(1) + tp)) if tp_pct > 0 else None
+    if pos.entry_order_ref:  # like the monitor: time rules only with a known entry
+        max_days = pos.holding_days
+        entry_day = pos.entry_utc.astimezone(settings.NY).date()
+        elapsed = exits._trading_days_elapsed(entry_day, at.astimezone(settings.NY).date())
+        plan.update(
+            {
+                "entry_utc": pos.entry_utc.isoformat(timespec="seconds"),
+                "entry_research_id": pos.entry_research_id or None,
+                "holding_days": max_days or None,
+                "trading_days_held": elapsed,
+                "time_stop_due": bool(max_days > 0 and elapsed >= max_days),
+            }
+        )
+        lead = exits._eod_lead_minutes(cfg)
+        if max_days > 0 and lead > 0:
+            last_day = exits._last_planned_day(pos.entry_utc, max_days)
+            start, _ = exits._eod_window(last_day, lead)
+            plan["last_planned_day"] = last_day.isoformat()
+            plan["exit_by_utc"] = start.isoformat(timespec="seconds") if pos.entry_utc < start else None
+    if mark is not None and cost > 0:
+        plan.update({"mark_price": _q2(mark), "mark_source": MARK_SOURCE, "unrealized_pct": _q2((mark / cost - Decimal(1)) * Decimal(100))})
+    return plan
+
+
+def _event(outage_id: str, trig: Trigger, pos: PositionState) -> dict:
+    """The POSITION_EXIT event the live exit monitor would have enqueued; built in memory, never inserted."""
+    ts = trig.trigger_utc.isoformat(timespec="seconds")
+    return {
+        "event_id": f"ev_bf_{outage_id}_{trig.symbol}_{trig.reason}_{trig.ny_date}",
+        "event_type": "POSITION_EXIT",
+        "source": store_mod.BACKFILL_TRIGGER_SOURCE,
+        "published_utc": ts,
+        "received_utc": ts,
+        "market_session": calendar.session_info(trig.trigger_utc)["session"],
+        "symbols": [trig.symbol],
+        "headline": f"[風控出場 {trig.reason}] {trig.symbol}: {trig.detail}"[:300],
+        "payload": {
+            "symbol": trig.symbol,
+            "reason_code": trig.reason,
+            "detail": trig.detail,
+            "quantity": str(pos.qty),
+            "avg_cost": str(pos.avg_cost),
+            "peak_price": str(trig.peak) if trig.peak is not None else None,
+            "mark_price": str(trig.mark_price) if trig.mark_price is not None else None,
+            "mark_source": MARK_SOURCE,
+            "entry_order_ref": pos.entry_order_ref or None,
+            "entry_research_id": pos.entry_research_id or None,
+        },
+        "status": "PROCESSING",
+        "replay_mode": True,
+    }
+
+
+def _fixture(snapshot: dict, at: dt.datetime, removed: set[str]) -> dict:
+    """The pre-outage holdings snapshot as of `at`, without symbols already simulated-sold."""
+    positions = [p for p in snapshot.get("positions") or [] if str(p.get("symbol") or "").upper() not in removed]
+    return {**snapshot, "taken_utc": at.isoformat(timespec="seconds"), "positions": positions}
+
+
+# ---------------------------------------------------------------- one research
+
+
+@dataclasses.dataclass
+class _Run:
+    trig: Trigger
+    research_id: str | None
+    status: str
+    decisions: list[dict]
+    errors: list[str]
+    tools_used: int
+    decision_utc: dt.datetime
+    model: str
+    prompt_version: str
+
+
+def _hard_errors(errors: list[str]) -> list[str]:
+    return [e for e in errors if not str(e).startswith("note:")]
+
+
+def _sell_qty(decision: dict, held: Decimal) -> Decimal:
+    """Ruling R15: proposed_qty when given and > 0, else all held; never more than held."""
+    try:
+        prop = Decimal(str(decision.get("proposed_qty"))) if decision.get("proposed_qty") is not None else None
+    except InvalidOperation:
+        prop = None
+    want = prop if (prop is not None and prop > 0) else held
+    return min(want, held)
+
+
+# ---------------------------------------------------------------- orchestrator
+
+
+def _fail_leftover_backfill_runs(store: store_mod.DeskStore, now: dt.datetime) -> int:
+    """Mark RUNNING research runs tagged downtime_backfill FAILED (a hard kill leaves them RUNNING; the stale-run
+    recovery skips them on purpose). store.py has no method for this yet, so this is one narrow UPDATE on that tag."""
+    now_s = now.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+    with store._lock:
+        cur = store._conn.execute(
+            """
+            UPDATE research_runs
+            SET status = 'FAILED', completed_utc = COALESCE(completed_utc, ?),
+                no_trade_reason = COALESCE(no_trade_reason, ?)
+            WHERE status = 'RUNNING' AND trigger_source = ?
+            """,
+            (now_s, "downtime backfill run left unfinished; marked FAILED by the next backfill", store_mod.BACKFILL_TRIGGER_SOURCE),
+        )
+    return int(cur.rowcount or 0)
+
+
+def _row_view(r: dict) -> dict:
+    return {
+        "symbol": r["symbol"],
+        "reason": r["reason_code"],
+        "status": r["status"],
+        "decision": r.get("decision"),
+        "fill_price": r.get("fill_price"),
+        "fill_basis": r.get("fill_basis"),
+    }
+
+
+def _outage_rows(store: store_mod.DeskStore, outage_id: str) -> list[dict]:
+    return [r for r in store.list_downtime_exits() if r["outage_id"] == outage_id]
+
+
+def run_backfill(
+    *,
+    store: store_mod.DeskStore,
+    cfg: dict,
+    market_data: MarketDataService,
+    caller_factory: Callable[[str], Callable],
+    state: OutageState,
+    clock: Callable[[], dt.datetime] = settings.utcnow,
+    dry_run: bool = False,
+    out: Callable[[str], None] | None = None,
+) -> dict:
+    """Simulate the exits missed during one outage. Returns {"outage_id", "status", "rows": [...]}.
+
+    status: DISABLED (gate off: nothing read or written), DRY_RUN (triggers printed, nothing written), NOTHING_TO_DO,
+    DONE, PARTIAL (a symbol without bars, or a research that failed) or FAILED (unexpected error)."""
+    oid = state.outage_id
+    if not backfill_enabled(cfg):
+        logger.info("downtime backfill %s: disabled (needs [downtime_backfill] enabled on the paper port)", oid)
+        return {"outage_id": oid, "status": "DISABLED", "rows": []}
+    with _RUN_LOCK:
+        if dry_run:
+            return _Backfill(store, cfg, market_data, caller_factory, state, clock, True, out).dry_run()
+        job = _Backfill(store, cfg, market_data, caller_factory, state, clock, False, out)
+        try:
+            return job.run()
+        except Exception as exc:  # noqa: BLE001 - the outage must never stay RUNNING
+            logger.exception("downtime backfill %s failed", oid)
+            job.set_outage("FAILED", f"{type(exc).__name__}: {str(exc)[:300]}")
+            return {"outage_id": oid, "status": "FAILED", "rows": [_row_view(r) for r in _outage_rows(store, oid)]}
+
+
+class _Backfill:
+    def __init__(self, store, cfg, market_data, caller_factory, state: OutageState, clock, dry_run: bool, out):
+        self.store = store
+        self.cfg = cfg
+        self.md = market_data
+        self.caller_factory = caller_factory
+        self.state = state
+        self.clock = clock
+        self.dry = dry_run
+        self.out = out or (lambda _s: None)
+        self.oid = state.outage_id
+        self.gap_start = state.gap_start.astimezone(dt.timezone.utc)
+        self.gap_end = state.gap_end.astimezone(dt.timezone.utc)
+        self.book = _BarBook(store, self.gap_end)
+        self.gap_day = self.gap_start.astimezone(settings.NY).date().isoformat()
+        self._daily: dict[str, list] | None = None
+
+    # ---- bookkeeping
+
+    def set_outage(self, status: str, note: str | None = None) -> None:
+        self.store.upsert_outage(
+            {
+                "outage_id": self.oid,
+                "gap_start_utc": self.gap_start,
+                "gap_end_utc": self.gap_end,
+                "detected_utc": self.clock(),
+                "basis": self.state.basis,
+                "status": status,
+                "note": note,
+                "updated_utc": self.clock(),
+            }
+        )
+
+    def _insert(self, row: dict) -> None:
+        row = {"outage_id": self.oid, "created_utc": self.clock(), **row}
+        if self.store.insert_downtime_exit(row) is None:
+            logger.info("downtime backfill %s: row %s %s %s already recorded", self.oid, row["symbol"], row["reason_code"], row["ny_date"])
+            return
+        logger.info(
+            "downtime backfill %s: %s %s -> %s %s %s",
+            self.oid,
+            row["symbol"],
+            row["reason_code"],
+            row.get("decision") or "-",
+            row["status"],
+            row.get("fill_basis") or "",
+        )
+
+    # ---- bars and triggers
+
+    def _ensure_bars(self, sym: str, expected: list[dt.datetime]) -> list[Bar]:
+        bars = self.book.bars(sym)
+        if _missing_bars(bars, expected) and not self.dry and _can_fetch(self.md):
+            try:  # worker only: through the worker's own market-data object (its client and lock); live fetch order
+                self.md.get_timeframe_bars(sym, "5m", self.clock(), limit=_BAR_LIMIT, refresh=True)
+            except Exception as exc:  # noqa: BLE001 - a failed fetch leaves the symbol NOT_SIMULATED_NO_DATA
+                logger.warning("downtime backfill %s: 5m fetch for %s failed: %s", self.oid, sym, exc)
+            self.book.forget(sym)
+            bars = self.book.bars(sym)
+        return bars
+
+    def _plan(self) -> tuple[list[dict], dict[str, PositionState], dict[str, Decimal], list[Trigger]]:
+        """(symbol-level rows, simulated positions, their starting peaks, triggers) — reads only."""
+        sym_rows: list[dict] = []
+        for sym, status in sorted(self.state.skipped.items()):
+            sym_rows.append(
+                {
+                    "symbol": sym,
+                    "reason_code": SKIPPED_REASON,
+                    "ny_date": self.gap_day,
+                    "status": status,
+                    "trigger_detail": f"not simulated: {status}",
+                }
+            )
+        expected = _expected_starts(self.gap_start, self.gap_end)
+        positions: dict[str, PositionState] = {}
+        peaks: dict[str, Decimal] = {}
+        triggers: list[Trigger] = []
+        for pos in self.state.positions:
+            sym = pos.symbol
+            if release_guard.is_excluded(sym) or sym in self.state.skipped:
+                continue
+            bars = self._ensure_bars(sym, expected)
+            missing = _missing_bars(bars, expected)
+            if missing:
+                sym_rows.append(
+                    {
+                        "symbol": sym,
+                        "reason_code": NO_DATA_REASON,
+                        "ny_date": self.gap_day,
+                        "status": NO_DATA,
+                        "entry_order_ref": pos.entry_order_ref or None,
+                        "quantity": pos.qty,
+                        "avg_cost": pos.avg_cost,
+                        "trigger_detail": f"5m bars in the gap: {len(expected) - missing} of {len(expected)}",
+                        "bars_source": _bars_source(bars, self.gap_start, self.gap_end) or None,
+                    }
+                )
+                continue
+            positions[sym] = pos
+            peaks[sym] = initial_peak(pos, [b for b in bars if b.start < self.gap_start])
+            found = find_triggers(pos, bars, gap_start=self.gap_start, gap_end=self.gap_end, cfg=self.cfg, spent=self.state.spent, peak=peaks[sym])
+            stop = self.state.stop_at.get(sym)
+            triggers.extend(t for t in found if stop is None or t.trigger_utc < stop)
+        triggers.sort(key=lambda t: (t.trigger_utc, t.symbol, _REASON_ORDER.get(t.reason, 9)))
+        return sym_rows, positions, peaks, triggers
+
+    # ---- dry run
+
+    def dry_run(self) -> dict:
+        sym_rows, _positions, _peaks, triggers = self._plan()
+        self.out(f"outage {self.oid}: gap {self.gap_start.isoformat()} -> {self.gap_end.isoformat()} ({self.state.basis})")
+        for r in sym_rows:
+            self.out(f"  {r['symbol']}: {r['status']} ({r.get('trigger_detail') or ''})")
+        for t in triggers:
+            sess = calendar.session_info(t.trigger_utc)["session"]
+            model = llm.select_model(self.cfg, trigger_type="POSITION_EXIT", market_session=sess, trigger_source="exit_monitor")
+            self.out(f"  {t.trigger_utc.isoformat()} {t.symbol} {t.reason} ({t.ny_date}): would research (model {model or 'default'})")
+        rows = [
+            {"symbol": r["symbol"], "reason": r["reason_code"], "status": r["status"], "decision": None, "fill_price": None, "fill_basis": None}
+            for r in sym_rows
+        ]
+        rows += [
+            {"symbol": t.symbol, "reason": t.reason, "status": "WOULD_RESEARCH", "decision": None, "fill_price": None, "fill_basis": None}
+            for t in triggers
+        ]
+        return {"outage_id": self.oid, "status": "DRY_RUN", "rows": rows}
+
+    # ---- run
+
+    def run(self) -> dict:
+        swept = _fail_leftover_backfill_runs(self.store, self.clock())
+        if swept:
+            logger.warning("downtime backfill: %d unfinished backfill research run(s) marked FAILED", swept)
+        logger.info("downtime backfill %s: gap %s -> %s (%s)", self.oid, self.gap_start.isoformat(), self.gap_end.isoformat(), self.state.basis)
+        self.set_outage("RUNNING")
+
+        sym_rows, positions, peaks, triggers = self._plan()
+        for r in sym_rows:
+            self._insert(r)
+
+        existing = _outage_rows(self.store, self.oid)
+        done_keys = {(r["symbol"], r["reason_code"], r["ny_date"]) for r in existing}
+        # a symbol stops being simulated after its SELL; sold_at: when an APPLIED SELL removed it from the holdings
+        ended = {r["symbol"] for r in existing if r.get("decision") == "SELL" and r["status"] in ("APPLIED", SUPERSEDED, NO_DATA)}
+        sold_at = {r["symbol"]: settings.parse_utc(r["trigger_utc"]) for r in existing if r["status"] == "APPLIED" and r.get("trigger_utc")}
+        kill_on = ibkr.KILL_SWITCH.exists()  # its state now; its state at the trigger is unknown (spec 5.7)
+        require_tool = bool(self.cfg.get("llm", {}).get("require_tool_before_trade", False))
+
+        groups: dict[dt.datetime, list[Trigger]] = {}
+        for t in triggers:
+            groups.setdefault(t.trigger_utc, []).append(t)
+        for at in sorted(groups):
+            todo = []
+            for t in groups[at]:
+                if t.symbol in ended:
+                    logger.info("downtime backfill %s: %s %s at %s dropped (already sold)", self.oid, t.symbol, t.reason, at.isoformat())
+                elif (t.symbol, t.reason, t.ny_date) in done_keys:
+                    continue
+                else:
+                    todo.append(t)
+            if not todo:
+                continue
+            removed = {s for s, when in sold_at.items() if when < at}
+            held = {s: p.qty for s, p in positions.items() if s not in removed}
+            fixture = _fixture(self.state.snapshot, at, removed)
+            ctx = self._context(at, positions, peaks, removed, {t.symbol: t for t in todo})
+            runs = []
+            for t in todo:  # one research at a time, all on the same holdings (live runs them in parallel)
+                logger.info("downtime backfill %s: trigger %s %s at %s", self.oid, t.symbol, t.reason, at.isoformat())
+                runs.append(self._research(t, positions[t.symbol], fixture, ctx))
+            self._resolve(at, runs, positions, held, ended, sold_at, done_keys, kill_on, require_tool)
+
+        rows = _outage_rows(self.store, self.oid)
+        if not rows:
+            status = "NOTHING_TO_DO"
+        elif any(r["status"] == NO_DATA or r.get("decision") == "FAILED" for r in rows):
+            status = "PARTIAL"
+        else:
+            status = "DONE"
+        counts: dict[str, int] = {}
+        for r in rows:
+            counts[r["status"]] = counts.get(r["status"], 0) + 1
+        note = ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or None
+        self.set_outage(status, note)
+        logger.info("downtime backfill %s: %s (%s)", self.oid, status, note or "no rows")
+        result = {"outage_id": self.oid, "status": status, "rows": [_row_view(r) for r in rows]}
+        self.out(json.dumps(result, ensure_ascii=False, indent=1))
+        return result
+
+    def _daily_bars(self) -> dict[str, list]:
+        """Daily bars of every universe fund, read once through the given market data (cache files, no fetcher)."""
+        if self._daily is None:
+            self._daily = {}
+            for e in self.cfg.get("etfs") or []:
+                if release_guard.is_excluded(e.symbol):
+                    continue
+                try:
+                    self._daily[e.symbol] = list(self.md.get_daily_bars(e.symbol))
+                except Exception as exc:  # noqa: BLE001 - research then sees no daily bars for that fund
+                    logger.warning("downtime backfill %s: daily bars for %s unavailable: %s", self.oid, e.symbol, exc)
+                    self._daily[e.symbol] = []
+        return self._daily
+
+    def _research_md(self, at: dt.datetime) -> MarketDataService:
+        """Cache-only market data for a research as of `at`: no fetcher; daily bars only of sessions closed by then."""
+        closed = last_closed_session(at)
+        override = {s: [b for b in bars if b.d <= closed] for s, bars in self._daily_bars().items()}
+        return MarketDataService(store=self.store, daily_bars_override=override)
+
+    def _context(self, at, positions, peaks, removed, own: dict[str, Trigger]) -> BackfillContext:
+        plans: dict[str, dict] = {}
+        for sym, pos in positions.items():
+            if sym in removed:
+                continue
+            bars = self.book.bars(sym)
+            trig = own.get(sym)
+            peak = trig.peak if (trig and trig.peak is not None) else _peak_at(pos, peaks[sym], bars, self.gap_start, at)
+            if trig is not None:
+                mark = trig.mark_price
+            else:
+                last = _last_closed_in_session(bars, at)
+                mark = last.c if last else None
+            plans[sym] = exit_plan(pos, self.cfg, at, peak, mark)
+
+        def quote_fn(sym: str) -> Quote | None:
+            return bar_quote(sym, self.book.bars(sym), at)
+
+        return BackfillContext(exit_plans=plans, quote_fn=quote_fn)
+
+    def _research(self, trig: Trigger, pos: PositionState, fixture: dict, ctx: BackfillContext) -> _Run:
+        event = _event(self.oid, trig, pos)
+        model = llm.select_model(self.cfg, trigger_type="POSITION_EXIT", market_session=event["market_session"], trigger_source="exit_monitor")
+        t0 = time.monotonic()
+        try:
+            res = agent.run_research(
+                event=event,
+                store=self.store,
+                market_data=self._research_md(trig.trigger_utc),
+                holdings_snapshot=fixture,
+                cfg=self.cfg,
+                caller=self.caller_factory(model),
+                clock=_ReplayClock(trig.trigger_utc),
+                is_replay=True,
+                backfill=ctx,
+            )
+        except Exception as exc:  # noqa: BLE001 - run_research marks its own row FAILED, then re-raises
+            logger.warning("downtime backfill %s: research for %s %s failed: %s", self.oid, trig.symbol, trig.reason, exc)
+            res = {"research_id": None, "status": "FAILED", "decisions": [], "errors": [f"{type(exc).__name__}: {exc}"]}
+        elapsed = max(float(MIN_RESEARCH_SECONDS), time.monotonic() - t0)
+        tools = [
+            tc
+            for tc in res.get("tool_calls") or []
+            if str(tc.get("status") or "").upper() == "OK" and str(tc.get("tool_name") or "") not in _NON_VERIFY_TOOLS
+        ]
+        return _Run(
+            trig=trig,
+            research_id=res.get("research_id"),
+            status=str(res.get("status") or "FAILED"),
+            decisions=list(res.get("decisions") or []),
+            errors=[str(e) for e in res.get("errors") or []],
+            tools_used=len(tools),
+            decision_utc=trig.trigger_utc + dt.timedelta(seconds=elapsed),
+            model=str(res.get("model") or model or ""),
+            prompt_version=str(res.get("prompt_version") or agent.PROMPT_VERSION),
+        )
+
+    def _resolve(self, at, runs: list[_Run], positions, held, ended, sold_at, done_keys, kill_on, require_tool) -> None:
+        """Turn one same-moment group's research results into rows; order-independent (spec 5.6).
+
+        Each symbol's SELLs are tried own run first, then the other runs in trigger order; the first that passes the
+        gate is simulated, later ones are second SELLs (live would block them as a working SELL)."""
+        own = {r.trig.symbol: r for r in runs}
+        sells: dict[str, list[tuple[_Run, dict]]] = {}
+        for r in runs:
+            for d in r.decisions:
+                if str(d.get("action") or "").upper() == "SELL":
+                    sells.setdefault(str(d.get("symbol") or "").upper(), []).append((r, d))
+        blocked_own: dict[str, str] = {}
+        settled: set[str] = set()
+        for sym in sorted(sells):
+            cands = sorted(sells[sym], key=lambda x: 0 if x[0].trig.symbol == sym else 1)
+            for r, d in cands:
+                ok, why = sell_gate(
+                    symbol=sym,
+                    held=held,
+                    already_sold=set(sold_at) | ended,
+                    tools_used=r.tools_used,
+                    require_tool=require_tool,
+                    kill_switch_on=kill_on,
+                )
+                if not ok:
+                    if r.trig.symbol == sym:
+                        blocked_own[sym] = why
+                    logger.info("downtime backfill %s: SELL %s from %s %s blocked: %s", self.oid, sym, r.trig.symbol, r.trig.reason, why)
+                    continue
+                key_trig = own[sym].trig if sym in own else r.trig
+                self._apply_sell(sym, r, d, key_trig, positions[sym], held[sym], ended, sold_at, done_keys)
+                settled.add(sym)
+                break
+        for r in runs:
+            sym = r.trig.symbol
+            if sym in settled:
+                continue
+            pos = positions[sym]
+            base = self._row_base(r, r.trig, pos)
+            if sym in blocked_own:
+                row = {**base, "decision": "SELL", "status": "BLOCKED", "trigger_detail": f"{r.trig.detail}; BLOCKED: {blocked_own[sym]}"}
+            elif r.status in _FAILED_RUN:
+                row = {**base, "decision": "FAILED", "status": "NO_DECISION"}
+            elif any(str(d.get("symbol") or "").upper() == sym and str(d.get("action") or "").upper() == "HOLD" for d in r.decisions):
+                row = {**base, "decision": "HOLD", "status": "HOLD"}
+            elif _hard_errors(r.errors) or r.status != "OK":
+                row = {**base, "decision": "NONE", "status": "NO_DECISION"}
+            else:
+                row = {**base, "decision": "HOLD", "status": "HOLD"}  # no SELL: the AI kept the position
+            self._insert(row)
+            done_keys.add((sym, r.trig.reason, r.trig.ny_date))
+
+    def _row_base(self, r: _Run, key_trig: Trigger, pos: PositionState) -> dict:
+        return {
+            "symbol": pos.symbol,
+            "reason_code": key_trig.reason,
+            "ny_date": key_trig.ny_date,
+            "entry_order_ref": pos.entry_order_ref or None,
+            "quantity": pos.qty,
+            "avg_cost": pos.avg_cost,
+            "trigger_utc": key_trig.trigger_utc,
+            "trigger_detail": key_trig.detail,
+            "research_id": r.research_id,
+            "bars_source": _bars_source(self.book.bars(pos.symbol), self.gap_start, self.gap_end) or None,
+            "prompt_version": r.prompt_version,
+            "model": r.model,
+        }
+
+    def _apply_sell(self, sym, r: _Run, decision: dict, key_trig: Trigger, pos, held_qty, ended, sold_at, done_keys) -> None:
+        qty = _sell_qty(decision, held_qty)
+        fill, why = simulated_fill(key_trig.trigger_utc, r.decision_utc, _by_session(self.book.bars(sym)), self.gap_end)
+        stop = self.state.stop_at.get(sym)
+        if fill is not None and stop is not None and fill.fill_utc >= stop:
+            fill, why = None, SUPERSEDED  # a real fill came first: the real result stands
+        row = {**self._row_base(r, key_trig, pos), "quantity": qty, "decision": "SELL"}
+        if r.trig.symbol != sym:
+            row["trigger_detail"] = f"SELL decided in the {r.trig.symbol} {r.trig.reason} research; {key_trig.detail}"
+        if fill is not None:
+            row.update({"status": "APPLIED", "fill_utc": fill.fill_utc, "fill_price": fill.price, "fill_basis": fill.basis})
+            sold_at[sym] = key_trig.trigger_utc
+        else:
+            row["status"] = why or NO_DATA
+        self._insert(row)
+        ended.add(sym)
+        done_keys.add((sym, key_trig.reason, key_trig.ny_date))
+
+
+# ---------------------------------------------------------------- CLI
+
+_USAGE = "usage: python -m event_desk backfill --from=<utc> --to=<utc> [--dry-run]"
+
+
+def _parse_args(argv: list[str]) -> tuple[dt.datetime, dt.datetime, bool] | None:
+    from_s = to_s = None
+    dry = False
+    for a in argv:
+        if a.startswith("--from="):
+            from_s = a.split("=", 1)[1]
+        elif a.startswith("--to="):
+            to_s = a.split("=", 1)[1]
+        elif a == "--dry-run":
+            dry = True
+        else:
+            return None
+    if not from_s or not to_s:
+        return None
+    try:
+        start, end = settings.parse_utc(from_s), settings.parse_utc(to_s)
+    except (ValueError, TypeError):
+        return None
+    if start.tzinfo is None or end.tzinfo is None or start >= end:
+        return None
+    return start.astimezone(dt.timezone.utc), end.astimezone(dt.timezone.utc), dry
+
+
+def backfill_cmd(argv: list[str], out=print) -> int:
+    """`backfill --from=<utc> --to=<utc> [--dry-run]`: simulate the exits missed in that window (cache-only).
+
+    Reads cached bars only and never opens an IBKR connection or builds an executor (the live worker owns the
+    gateway): missing bars give NOT_SIMULATED_NO_DATA. The model caller is built only when a research actually runs."""
+    parsed = _parse_args(argv)
+    if parsed is None:
+        out(_USAGE)
+        return 2
+    gap_start, gap_end, dry = parsed
+    cfg = settings.load()
+    settings.ensure_dirs()
+    with store_mod.DeskStore(settings.DB_PATH) as store:
+        state = capture_outage_state(store, cfg, gap_start=gap_start, gap_end=gap_end, basis="manual")
+        market_data = MarketDataService(store=store)  # no fetcher: cached 5m bars and daily bar files only
+
+        def caller_factory(model: str):
+            return llm.make_caller(cfg, model_override=model or None)
+
+        res = run_backfill(
+            store=store, cfg=cfg, market_data=market_data, caller_factory=caller_factory, state=state, dry_run=dry, out=out if dry else None
+        )
+        out(json.dumps(res, ensure_ascii=False, indent=1))
+    return 1 if res["status"] in ("DISABLED", "FAILED") else 0
