@@ -38,7 +38,8 @@ from event_desk import (
     watches,
 )
 from event_desk import store as store_mod
-from event_desk.market_data import MarketDataService, last_closed_session, replay_view
+from event_desk.backfill_types import BACKFILL_QUOTE_SOURCE, BackfillContext
+from event_desk.market_data import MarketDataService, Quote, last_closed_session, replay_view
 
 logger = logging.getLogger(__name__)
 
@@ -616,6 +617,33 @@ def _summarize_tool_result(name: str, res: object) -> str:
     return str(res)[:200]
 
 
+def _backfill_quote(sym: str, as_of_utc: dt.datetime, backfill: BackfillContext, market_data) -> dict:
+    """get_quote for a downtime-backfill research run: the context's bar quote, serialized like a live quote.
+
+    Accepted only as a market_data.Quote for this symbol with source BACKFILL_QUOTE_SOURCE, not delayed, stamped at or
+    before as_of (nothing after the trigger reaches the model); anything else gives the plain replay unavailable quote
+    from `market_data` (already the replay view cut at as_of)."""
+    release_guard.assert_allowed(sym, context="agent.backfill_quote")
+    try:
+        q = backfill.quote_fn(sym)
+    except Exception as exc:  # noqa: BLE001 - no bar for the symbol is an unavailable quote, not a failed run
+        logger.info("backfill quote for %s unavailable: %s", sym, exc)
+        q = None
+    if (
+        isinstance(q, Quote)
+        and str(q.symbol).upper() == sym
+        and q.source == BACKFILL_QUOTE_SOURCE
+        and not q.is_delayed
+        and q.quote_utc is not None
+        and q.quote_utc.tzinfo is not None
+        and q.quote_utc <= as_of_utc
+    ):
+        return q.to_dict()
+    if q is not None:
+        logger.warning("backfill quote for %s refused (not a %s quote at or before %s)", sym, BACKFILL_QUOTE_SOURCE, as_of_utc)
+    return market_data.get_quote(sym, as_of_utc, is_replay=True).to_dict()
+
+
 def _run_event_tool(
     *,
     name: str,
@@ -629,6 +657,7 @@ def _run_event_tool(
     cfg: dict,
     is_replay: bool,
     trigger_source: str = "",
+    backfill: BackfillContext | None = None,
 ) -> object:
     if not isinstance(args, dict):
         raise ValueError("args must be an object")
@@ -647,6 +676,8 @@ def _run_event_tool(
         sym = str(args.get("symbol") or "").upper()
         if sym not in universe:
             raise ValueError(f"unknown symbol {sym!r}")
+        if is_replay and backfill is not None:
+            return _backfill_quote(sym, as_of_utc, backfill, market_data)
         return market_data.get_quote(sym, as_of_utc, is_replay=is_replay).to_dict()
     if name == "get_kline_summary":
         sym = str(args.get("symbol") or "").upper()
@@ -1022,8 +1053,12 @@ def _build_preloaded_context(
     store: store_mod.DeskStore,
     cfg: dict,
     is_replay: bool,
+    backfill: BackfillContext | None = None,
 ) -> dict:
-    """Assemble compact, strictly PIT context for Step 1 to avoid redundant LLM tool turns."""
+    """Assemble compact, strictly PIT context for Step 1 to avoid redundant LLM tool turns.
+
+    A replay with `backfill` carries each held position's exit plan from `backfill.exit_plans` (as of the trigger)
+    where the live path calls exits.position_plan, merged the same way."""
     as_of_ny = as_of_utc.astimezone(settings.NY).date()
     daily_cut_utc: dt.datetime | None = None
     if is_replay:  # same cut as _run_event_tool: nothing after as_of reaches the preload
@@ -1043,7 +1078,10 @@ def _build_preloaded_context(
         if str(p.get("quantity") or "0") in ("0", "0.0", "0.00"):
             continue
         item = {"symbol": p.get("symbol"), "quantity": p.get("quantity"), "avg_cost": p.get("avg_cost")}
-        if not is_replay:  # the exit plan reads live orders and watermarks: never in a replay (look-ahead)
+        if is_replay and backfill is not None:  # the plan as of the trigger, built from bars up to it (no live state)
+            plan = backfill.exit_plans.get(str(p.get("symbol") or "").upper()) or {}
+            item.update({k: v for k, v in plan.items() if k != "symbol" and v is not None})
+        elif not is_replay:  # the exit plan reads live orders and watermarks: never in a replay (look-ahead)
             try:
                 plan = exits.position_plan(
                     symbol=str(p.get("symbol") or ""),
@@ -1228,8 +1266,13 @@ def run_research(
     clock=settings.utcnow,
     is_replay: bool = False,
     review_caller_factory=None,
+    backfill: BackfillContext | None = None,
 ) -> dict:
     """Execute one event-driven AI research session, persisting every tool call & decision in SQLite.
+
+    `backfill` (downtime backfill; honoured only with is_replay=True) asks the question the live desk would have asked
+    at the trigger: the live prompt wording for the configured execution mode, each held position's exit plan in the
+    preload and a bar quote from get_quote. Research never creates orders, whatever the wording says.
 
     `review_caller_factory(timeout_seconds) -> caller` builds the pre-trade risk reviewer's caller (the worker passes one
     for real models); without it the review reuses `caller` (tests and injected fakes never build a real caller here).
@@ -1241,7 +1284,9 @@ def run_research(
     timeout_s = int(worker_cfg.get("research_timeout_seconds", llm_cfg.get("timeout_seconds", 120)))
     provider = llm.active_provider_info(cfg)["effective_provider"]
     default_model = str(llm_cfg.get("model") or "")
-    execution_mode = "PAPER_SUBMIT" if cfg.get("execution", {}).get("mode") == "paper_submit" and not is_replay else "LOG_ONLY"
+    bf = backfill if is_replay else None
+    live_question = not is_replay or bf is not None
+    execution_mode = "PAPER_SUBMIT" if cfg.get("execution", {}).get("mode") == "paper_submit" and live_question else "LOG_ONLY"
 
     run_t0 = time.monotonic()  # same moment as started_utc, which the worker's stale-run cutoff counts from
     started_utc = clock()
@@ -1338,6 +1383,7 @@ def run_research(
             store=store,
             cfg=cfg,
             is_replay=is_replay,
+            backfill=bf,
         )
         preloaded_txt = json.dumps(preloaded, ensure_ascii=False, default=str)
         transcript: list[dict] = []
@@ -1420,6 +1466,7 @@ def run_research(
                     cfg=cfg,
                     is_replay=is_replay,
                     trigger_source=str(event.get("source") or ""),
+                    backfill=bf,
                 )
             except ValueError as exc:
                 res = {"error": str(exc)}

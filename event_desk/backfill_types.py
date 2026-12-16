@@ -66,7 +66,18 @@ class SimFill:
     basis: str  # next_5m_open | last_bar_close | next_session_open
 
 
+# Source of the quote a backfill research run's get_quote tool returns (last closed bar's close, not delayed).
+BACKFILL_QUOTE_SOURCE = "backfill_bar"
+
+
 @dataclass(frozen=True)
 class BackfillContext:
+    """What a replay research run needs to ask the question the live desk would have asked at an exit trigger.
+
+    exit_plans: symbol -> the exits.position_plan-shaped dict as of the trigger (merged into the preload like live).
+    quote_fn: symbol -> a market_data.Quote with source BACKFILL_QUOTE_SOURCE, not delayed, quote_utc <= the trigger;
+    anything else (None, another type or source, a later time, an exception) gives the plain replay "unavailable" quote.
+    """
+
     exit_plans: dict[str, dict]
     quote_fn: Callable[[str], object | None]
