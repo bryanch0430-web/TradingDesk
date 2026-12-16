@@ -46,6 +46,12 @@ SKIPPED_REASON = "SKIPPED"
 NO_DATA_REASON = "NO_DATA"
 NO_DATA = "NOT_SIMULATED_NO_DATA"
 SUPERSEDED = "SUPERSEDED_BY_LIVE"
+RETIRED = "NOT_SIMULATED_RETRIED"  # a NO_DATA sentinel whose symbol had bars on a later run (history only)
+_FINAL_SELL = ("APPLIED", SUPERSEDED, NO_DATA)  # a SELL row in one of these is never overwritten
+_ENDED_ELSEWHERE = ("APPLIED", SUPERSEDED)  # ruling R21: such a SELL in any outage ends that entry's simulation
+# Ruling R22, per gap session: at most this many missing bars at each end, no run of more missing bars inside.
+_END_SLACK = 1
+_MAX_HOLE = 3
 _REASON_ORDER = {"STOP_LOSS": 0, "TRAILING_STOP": 1, "TAKE_PROFIT": 2, "TIME_STOP": 3, "EOD_EXIT": 4}
 _NON_VERIFY_TOOLS = frozenset({"get_holdings", "set_kline_watch", "cancel_kline_watch", "list_kline_watches"})  # as risk.py
 _SOURCE_RANK = {"ibkr_paper": 0, "alpaca_iex": 1}  # live fetch order; anything else (yfinance) after
@@ -119,6 +125,40 @@ def _expected_starts(gap_start: dt.datetime, gap_end: dt.datetime) -> list[dt.da
                 t += _STEP
         day += dt.timedelta(days=1)
     return out
+
+
+def _session_starts(gap_start: dt.datetime, gap_end: dt.datetime) -> list[list[dt.datetime]]:
+    """_expected_starts split by New York session."""
+    out: dict[dt.date, list[dt.datetime]] = {}
+    for t in _expected_starts(gap_start, gap_end):
+        out.setdefault(t.astimezone(settings.NY).date(), []).append(t)
+    return [out[d] for d in sorted(out)]
+
+
+def _coverage(bars: list[Bar], sessions: list[list[dt.datetime]]) -> tuple[bool, int, int]:
+    """(enough, present, expected) over the gap's RTH 5m bars (ruling R22).
+
+    Per session: some bar present, at most _END_SLACK missing at either end, no run of more than _MAX_HOLE missing
+    bars; isolated holes are tolerated."""
+    have = {b.start for b in bars}
+    ok, n_have, n_total = True, 0, 0
+    for starts in sessions:
+        present = [t in have for t in starts]
+        n_total += len(present)
+        n_have += sum(present)
+        if not present:
+            continue
+        if not any(present):
+            ok = False
+            continue
+        if present.index(True) > _END_SLACK or present[::-1].index(True) > _END_SLACK:
+            ok = False
+        run = 0
+        for here in present:
+            run = 0 if here else run + 1
+            if run > _MAX_HOLE:
+                ok = False
+    return ok, n_have, n_total
 
 
 def _missing_bars(bars: list[Bar], expected: list[dt.datetime]) -> int:
@@ -338,6 +378,18 @@ def _outage_rows(store: store_mod.DeskStore, outage_id: str) -> list[dict]:
     return [r for r in store.list_downtime_exits() if r["outage_id"] == outage_id]
 
 
+def _outage_statuses(store: store_mod.DeskStore) -> dict[str, str]:
+    """outage_id -> status. Read-only; store.py has no getter for it yet."""
+    with store._lock:
+        rows = store._conn.execute("SELECT outage_id, status FROM downtime_outages").fetchall()
+    return {r["outage_id"]: r["status"] for r in rows}
+
+
+def _retryable(row: dict) -> bool:
+    """A research that failed (ruling R22): re-researched on a re-run and its row updated in place."""
+    return row["status"] == "NO_DECISION" and row.get("decision") == "FAILED"
+
+
 def run_backfill(
     *,
     store: store_mod.DeskStore,
@@ -385,6 +437,37 @@ class _Backfill:
         self.book = _BarBook(store, self.gap_end)
         self.gap_day = self.gap_start.astimezone(settings.NY).date().isoformat()
         self._daily: dict[str, list] | None = None
+        self.bars_note: dict[str, str] = {}  # symbol -> "bars N/M" when the gap has tolerated holes
+        self.other_done: set[tuple[str, str, str]] = set()
+        self.ended_elsewhere: dict[str, tuple[dt.datetime | None, str]] = {}  # symbol -> (trigger_utc, outage_id)
+        self._load_other_outages()
+
+    def _load_other_outages(self) -> None:
+        """Ruling R21: other outages' rows (overlapping gaps) dedupe this one by data, not by outage id.
+
+        A symbol whose same entry already has an APPLIED / SUPERSEDED_BY_LIVE SELL in any outage is not simulated; a
+        (symbol, reason, NY date) row of any other outage that did not fail counts as done."""
+        statuses = _outage_statuses(self.store)
+        for r in self.store.list_downtime_exits():
+            if r["outage_id"] == self.oid:
+                continue
+            if statuses.get(r["outage_id"]) != "FAILED" and r["status"] != RETIRED:
+                self.other_done.add((r["symbol"], r["reason_code"], r["ny_date"]))
+            if r.get("decision") != "SELL" or r["status"] not in _ENDED_ELSEWHERE:
+                continue
+            for pos in self.state.positions:
+                if pos.symbol == r["symbol"] and self._same_entry(pos, r):
+                    when = settings.parse_utc(r["trigger_utc"]) if r.get("trigger_utc") else None
+                    prev = self.ended_elsewhere.get(pos.symbol)
+                    if prev is None or (when is not None and (prev[0] is None or when < prev[0])):
+                        self.ended_elsewhere[pos.symbol] = (when, r["outage_id"])
+
+    @staticmethod
+    def _same_entry(pos: PositionState, row: dict) -> bool:
+        if pos.entry_order_ref:
+            return row.get("entry_order_ref") == pos.entry_order_ref
+        # no known entry order: the same position is the one with no entry ref and the same cost
+        return not row.get("entry_order_ref") and str(row.get("avg_cost") or "") == str(pos.avg_cost)
 
     # ---- bookkeeping
 
@@ -411,14 +494,19 @@ class _Backfill:
         return True
 
     def _record_sell(self, row: dict) -> bool:
-        """Insert a SELL row; if its key already holds a non-SELL row (an earlier HOLD / NO_DECISION / BLOCKED of the
-        same symbol, reason and date, e.g. a SELL decided in another symbol's later research), update that row in
-        place, keeping the earlier outcome in the detail. False only if the key already holds a SELL."""
+        """Insert a SELL row; if its key already holds a row that is not a final SELL (an earlier HOLD / NO_DECISION /
+        BLOCKED of the same symbol, reason and date, e.g. a SELL decided in another symbol's later research), update
+        that row in place, keeping the earlier outcome in the detail. False if the key holds an APPLIED,
+        SUPERSEDED_BY_LIVE or NOT_SIMULATED_NO_DATA SELL."""
+        return self._write(row, lambda prev: prev["status"] not in _FINAL_SELL)
+
+    def _write(self, row: dict, may_replace: Callable[[dict], bool]) -> bool:
+        """Insert `row`; on an existing key, update that row in place when may_replace(previous row) says so."""
         if self._insert(row):
             return True
         key = (row["symbol"], row["reason_code"], row["ny_date"])
         prev = next((r for r in _outage_rows(self.store, self.oid) if (r["symbol"], r["reason_code"], r["ny_date"]) == key), None)
-        if prev is None or prev.get("decision") == "SELL":
+        if prev is None or not may_replace(prev):
             return False
         fields = {k: row.get(k) for k in _SELL_ROW_FIELDS}
         fields["trigger_detail"] = (
@@ -467,6 +555,7 @@ class _Backfill:
                 }
             )
         expected = _expected_starts(self.gap_start, self.gap_end)
+        sessions = _session_starts(self.gap_start, self.gap_end)
         positions: dict[str, PositionState] = {}
         peaks: dict[str, Decimal] = {}
         triggers: list[Trigger] = []
@@ -474,9 +563,17 @@ class _Backfill:
             sym = pos.symbol
             if release_guard.is_excluded(sym) or sym in self.state.skipped:
                 continue
+            if sym in self.ended_elsewhere:
+                logger.info(
+                    "downtime backfill %s: %s not simulated: this entry's exit is already recorded in outage %s",
+                    self.oid, sym, self.ended_elsewhere[sym][1],
+                )
+                continue
             bars = self._ensure_bars(sym, expected)
-            missing = _missing_bars(bars, expected)
-            if missing:
+            enough, have, total = _coverage(bars, sessions)
+            if have < total:
+                self.bars_note[sym] = f"bars {have}/{total}"
+            if not enough:
                 sym_rows.append(
                     {
                         "symbol": sym,
@@ -486,7 +583,7 @@ class _Backfill:
                         "entry_order_ref": pos.entry_order_ref or None,
                         "quantity": pos.qty,
                         "avg_cost": pos.avg_cost,
-                        "trigger_detail": f"5m bars in the gap: {len(expected) - missing} of {len(expected)}",
+                        "trigger_detail": f"5m bars in the gap: {have} of {total} (bars {have}/{total})",
                         "bars_source": _bars_source(bars, self.gap_start, self.gap_end) or None,
                     }
                 )
@@ -534,10 +631,18 @@ class _Backfill:
             self._insert(r)
 
         existing = _outage_rows(self.store, self.oid)
-        done_keys = {(r["symbol"], r["reason_code"], r["ny_date"]) for r in existing}
+        for r in existing:  # bars arrived since a NO_DATA sentinel: retire it (kept as history)
+            if r["reason_code"] == NO_DATA_REASON and r["status"] == NO_DATA and r["symbol"] in positions:
+                self.store.update_downtime_exit(int(r["id"]), status=RETIRED)
+                logger.info("downtime backfill %s: %s now has bars; NO_DATA row retired", self.oid, r["symbol"])
+        # done: rows of this outage (failed researches are retried) and of other outages that did not fail
+        done_keys = {(r["symbol"], r["reason_code"], r["ny_date"]) for r in existing if not _retryable(r)} | self.other_done
         # a symbol stops being simulated after its SELL; sold_at: when an APPLIED SELL removed it from the holdings
-        ended = {r["symbol"] for r in existing if r.get("decision") == "SELL" and r["status"] in ("APPLIED", SUPERSEDED, NO_DATA)}
+        ended = {r["symbol"] for r in existing if r.get("decision") == "SELL" and r["status"] in _FINAL_SELL}
+        ended |= set(self.ended_elsewhere)
         sold_at = {r["symbol"]: settings.parse_utc(r["trigger_utc"]) for r in existing if r["status"] == "APPLIED" and r.get("trigger_utc")}
+        for sym, (when, _oid) in self.ended_elsewhere.items():
+            sold_at.setdefault(sym, when or self.gap_start)
         kill_on = ibkr.KILL_SWITCH.exists()  # its state now; its state at the trigger is unknown (spec 5.7)
         require_tool = bool(self.cfg.get("llm", {}).get("require_tool_before_trade", False))
 
@@ -564,7 +669,7 @@ class _Backfill:
                     runs.append(self._research(t, positions[t.symbol], fixture, ctx))
                 self._resolve(at, runs, positions, held, ended, sold_at, done_keys, kill_on, require_tool)
 
-        rows = _outage_rows(self.store, self.oid)
+        rows = [r for r in _outage_rows(self.store, self.oid) if r["status"] != RETIRED]
         if not rows:
             status = "NOTHING_TO_DO"
         elif any(r["status"] == NO_DATA or r.get("decision") == "FAILED" for r in rows):
@@ -719,7 +824,7 @@ class _Backfill:
             pos = positions[sym]
             base = self._row_base(r, r.trig, pos)
             if sym in blocked_own:
-                row = {**base, "decision": "SELL", "status": "BLOCKED", "trigger_detail": f"{r.trig.detail}; BLOCKED: {blocked_own[sym]}"}
+                row = {**base, "decision": "SELL", "status": "BLOCKED", "trigger_detail": f"{base['trigger_detail']}; BLOCKED: {blocked_own[sym]}"}
             elif r.status in _FAILED_RUN:
                 row = {**base, "decision": "FAILED", "status": "NO_DECISION"}
             elif any(str(d.get("symbol") or "").upper() == sym and str(d.get("action") or "").upper() == "HOLD" for d in r.decisions):
@@ -728,7 +833,7 @@ class _Backfill:
                 row = {**base, "decision": "NONE", "status": "NO_DECISION"}
             else:
                 row = {**base, "decision": "HOLD", "status": "HOLD"}  # no SELL: the AI kept the position
-            self._insert(row)
+            self._write(row, _retryable)
             done_keys.add((sym, r.trig.reason, r.trig.ny_date))
 
     def _row_base(self, r: _Run, key_trig: Trigger, pos: PositionState) -> dict:
@@ -740,7 +845,7 @@ class _Backfill:
             "quantity": pos.qty,
             "avg_cost": pos.avg_cost,
             "trigger_utc": key_trig.trigger_utc,
-            "trigger_detail": key_trig.detail,
+            "trigger_detail": "; ".join(x for x in (key_trig.detail, self.bars_note.get(pos.symbol)) if x),
             "research_id": r.research_id,
             "bars_source": _bars_source(self.book.bars(pos.symbol), self.gap_start, self.gap_end) or None,
             "prompt_version": r.prompt_version,
@@ -755,7 +860,7 @@ class _Backfill:
             fill, why = None, SUPERSEDED  # a real fill came first: the real result stands
         row = {**self._row_base(r, key_trig, pos), "quantity": qty, "decision": "SELL"}
         if r.trig.symbol != sym:
-            row["trigger_detail"] = f"SELL decided in the {r.trig.symbol} {r.trig.reason} research; {key_trig.detail}"
+            row["trigger_detail"] = f"SELL decided in the {r.trig.symbol} {r.trig.reason} research; {row['trigger_detail']}"
         if fill is not None:
             row.update({"status": "APPLIED", "fill_utc": fill.fill_utc, "fill_price": fill.price, "fill_basis": fill.basis})
         else:

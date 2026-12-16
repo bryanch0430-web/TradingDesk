@@ -14,7 +14,7 @@ from decimal import Decimal
 
 import pytest
 
-from event_desk import alpaca, analytics, backfill, calendar, data, ibkr, llm, mtf, settings
+from event_desk import alpaca, analytics, backfill, backfill_rules, calendar, data, ibkr, llm, mtf, settings
 from event_desk import store as store_mod
 from event_desk.backfill_state import capture_outage_state
 from event_desk.backfill_types import BACKFILL_QUOTE_SOURCE, Bar
@@ -173,7 +173,7 @@ class _Model:
 
     _EV = re.compile(r"\(event (ev_bf_out_\d{8}T\d{6}Z_([A-Z0-9.]+)_([A-Z_]+)_\d{4}-\d{2}-\d{2}) /")
 
-    def __init__(self, script: dict | None = None, tools: list[str] | None = None):
+    def __init__(self, script: dict | None = None, tools: list[str] | dict | None = None):
         self.script = script or {}
         self.tools = tools
         self.calls: list[tuple[str, str]] = []
@@ -189,7 +189,8 @@ class _Model:
         m = self._EV.search(user)
         ev, sym, reason = m.group(1), m.group(2), m.group(3)
         n = self.steps[ev] = self.steps.get(ev, 0) + 1
-        tools = self.tools or [json.dumps({"tool": "get_quote", "args": {"symbol": sym}, "why": "bid before exit"})]
+        tools = self.tools.get(sym) if isinstance(self.tools, dict) else self.tools
+        tools = tools or [json.dumps({"tool": "get_quote", "args": {"symbol": sym}, "why": "bid before exit"})]
         if n <= len(tools):
             return {"text": tools[n - 1], "models": ["fake-model"]}
         what = self.script.get(f"{sym}:{reason}", self.script.get(sym, "HOLD"))
@@ -393,14 +394,40 @@ def test_no_bars_not_simulated(env):
     assert res["status"] == "PARTIAL"
 
 
-def test_partial_bars_not_simulated(env):
+def _without(*hhmm: str) -> list[dict]:
+    return [r for r in _bar_rows() if not any(r["bar_utc"].startswith(f"2026-12-15T{x}") for x in hhmm)]
+
+
+def test_isolated_missing_bar_still_simulates(env):
+    """Ruling R22: an isolated hole is tolerated and noted as bars N/M (33 RTH bars, 18:15Z-20:55Z, lie inside the 12-15 gap)."""
     st, cfg = env
-    _seed_bars(st, "FAZ", [r for r in _bar_rows() if not r["bar_utc"].startswith("2026-12-15T19:30")])
-    state = _state(st, cfg)
+    _seed_bars(st, "FAZ", _without("19:30"))
+    _run(st, cfg, _state(st, cfg), _Model({"FAZ": ["FAZ"]}))
+    r = _rows(st)[0]
+    assert r["status"] == "APPLIED" and "bars 32/33" in r["trigger_detail"]
+
+
+@pytest.mark.parametrize(
+    "gone",
+    [("19:30", "19:35", "19:40", "19:45"), ("18:15", "18:20"), ("20:50", "20:55")],
+    ids=["four_in_a_row", "two_at_start", "two_at_end"],
+)
+def test_partial_bars_not_simulated(env, gone):
+    st, cfg = env
+    _seed_bars(st, "FAZ", _without(*gone))
     model = _Model({"FAZ": ["FAZ"]})
-    _run(st, cfg, state, model)
-    assert [r["status"] for r in _rows(st)] == ["NOT_SIMULATED_NO_DATA"]
+    _run(st, cfg, _state(st, cfg), model)
+    rows = _rows(st)
+    assert [(r["reason_code"], r["status"]) for r in rows] == [("NO_DATA", "NOT_SIMULATED_NO_DATA")]
+    assert f"bars {33 - len(gone)}/33" in rows[0]["trigger_detail"]
     assert model.calls == []
+
+
+def test_one_missing_bar_at_each_end_is_tolerated(env):
+    st, cfg = env
+    _seed_bars(st, "FAZ", _without("18:15", "20:55"))
+    _run(st, cfg, _state(st, cfg), _Model({"FAZ": ["FAZ"]}))
+    assert [r["status"] for r in _rows(st)] == ["APPLIED"]
 
 
 def test_bars_only_from_gap_start_are_required(env):
@@ -766,3 +793,111 @@ def test_caller_build_failure_fails_outage_without_rows(env):
     model = _Model({"FAZ": ["FAZ"]})  # a later run retries the trigger
     assert _run(st, cfg, state, model)["status"] == "DONE"
     assert [r["status"] for r in _rows(st)] == ["APPLIED"]
+
+
+# ---------------------------------------------------------------- review round 2 (fix round 1)
+
+
+def test_rerun_retires_no_data_row_once_bars_arrive(env):
+    st, cfg = env
+    state = _state(st, cfg)
+    first = _run(st, cfg, state, _Model({"FAZ": ["FAZ"]}))
+    assert first["status"] == "PARTIAL"
+    _seed_bars(st, "FAZ")
+    second = _run(st, cfg, state, _Model({"FAZ": ["FAZ"]}))
+    assert sorted((r["reason_code"], r["status"]) for r in _rows(st)) == [
+        ("EOD_EXIT", "APPLIED"), ("NO_DATA", "NOT_SIMULATED_RETRIED")]
+    assert second["status"] == "DONE" and _outage(st, state.outage_id)["status"] == "DONE"
+    assert [(r["reason"], r["status"]) for r in second["rows"]] == [("EOD_EXIT", "APPLIED")]
+
+
+def test_no_data_row_stays_while_bars_still_missing(env):
+    st, cfg = env
+    state = _state(st, cfg)
+    _run(st, cfg, state, _Model())
+    _run(st, cfg, state, _Model())
+    assert [(r["reason_code"], r["status"]) for r in _rows(st)] == [("NO_DATA", "NOT_SIMULATED_NO_DATA")]
+
+
+def test_overlapping_outage_does_not_double_count(env):
+    """Ruling R21: a second outage 7 s later over the same entry records nothing new."""
+    st, cfg = env
+    _seed_bars(st, "FAZ")
+    state = _state(st, cfg)
+    _run(st, cfg, state, _Model({"FAZ": ["FAZ"]}))
+    gs2 = GAP_START + dt.timedelta(seconds=7)
+    state2 = dataclasses.replace(state, gap_start=gs2, outage_id=backfill_rules.outage_id_for(gs2))
+    model2 = _Model({"FAZ": ["FAZ"]})
+    res2 = _run(st, cfg, state2, model2)
+    rows = _rows(st)
+    assert [(r["outage_id"], r["status"]) for r in rows] == [(state.outage_id, "APPLIED")]
+    assert model2.calls == [] and res2["status"] == "NOTHING_TO_DO"
+
+
+def test_overlapping_outage_skips_keys_done_elsewhere(env):
+    """A HOLD recorded by another outage counts as done: the same trigger is not asked again."""
+    st, cfg = env
+    _seed_bars(st, "FAZ")
+    state = _state(st, cfg)
+    _run(st, cfg, state, _Model({"FAZ": "HOLD"}))
+    gs2 = GAP_START + dt.timedelta(seconds=7)
+    state2 = dataclasses.replace(state, gap_start=gs2, outage_id=backfill_rules.outage_id_for(gs2))
+    model2 = _Model({"FAZ": ["FAZ"]})
+    _run(st, cfg, state2, model2)
+    assert model2.calls == [] and [r["status"] for r in _rows(st)] == ["HOLD"]
+
+
+def test_keys_of_a_failed_outage_are_not_done(env):
+    st, cfg = env
+    _seed_bars(st, "FAZ")
+    state = _state(st, cfg)
+    _run(st, cfg, state, _Model({"FAZ": "HOLD"}))
+    st.upsert_outage({"outage_id": state.outage_id, "gap_start_utc": state.gap_start, "gap_end_utc": state.gap_end,
+                      "status": "FAILED"})
+    gs2 = GAP_START + dt.timedelta(seconds=7)
+    state2 = dataclasses.replace(state, gap_start=gs2, outage_id=backfill_rules.outage_id_for(gs2))
+    model2 = _Model({"FAZ": ["FAZ"]})
+    _run(st, cfg, state2, model2)
+    assert [r["outage_id"] for r in _rows(st) if r["status"] == "APPLIED"] == [state2.outage_id]
+
+
+def test_failed_research_row_is_retried_in_place(env):
+    st, cfg = env
+    _seed_bars(st, "FAZ")
+    state = _state(st, cfg)
+    assert _run(st, cfg, state, _Model({"FAZ": "RAISE"}))["status"] == "PARTIAL"
+    (first,) = _rows(st)
+    assert (first["status"], first["decision"]) == ("NO_DECISION", "FAILED")
+    res = _run(st, cfg, state, _Model({"FAZ": ["FAZ"]}))
+    (row,) = _rows(st)
+    assert row["id"] == first["id"] and (row["status"], row["decision"]) == ("APPLIED", "SELL")
+    assert row["research_id"] != first["research_id"]
+    assert res["status"] == "DONE"
+
+
+@pytest.mark.parametrize("final", ["HOLD", "BAD"])
+def test_hold_and_none_rows_are_final(env, final):
+    st, cfg = env
+    _seed_bars(st, "FAZ")
+    state = _state(st, cfg)
+    _run(st, cfg, state, _Model({"FAZ": final}))
+    model = _Model({"FAZ": ["FAZ"]})
+    _run(st, cfg, state, model)
+    assert model.calls == [] and _rows(st)[0]["status"] in ("HOLD", "NO_DECISION")
+
+
+def test_cross_sell_overwrites_an_earlier_blocked_row(env):
+    """Minor 1: ERY's own TRAILING_STOP SELL (19:05Z) is BLOCKED (no verifying tool); FAZ's TRAILING_STOP research
+    (19:30Z) SELLs ERY with a verifying tool: ERY's row becomes APPLIED."""
+    st, cfg = env
+    cfg["llm"]["require_tool_before_trade"] = True
+    _seed_bars(st, "ERY", _bar_rows(low_at={dt.datetime(2026, 12, 15, 19, 0, tzinfo=UTC): "39.2500"}))
+    _seed_bars(st, "FAZ", _bar_rows(low_at={dt.datetime(2026, 12, 15, 19, 25, tzinfo=UTC): "39.2500"}))
+    state = _state(st, cfg, positions=(("FAZ", 79, FAZ_COST), ("ERY", 50, "40.00")))
+    tools = {"ERY": [json.dumps({"tool": "get_holdings", "args": {}, "why": "h"})]}
+    _run(st, cfg, state, _Model({"ERY": ["ERY"], "FAZ": ["FAZ", "ERY"]}, tools=tools))
+    rows = {r["symbol"]: r for r in _rows(st)}
+    assert len(_rows(st)) == 2
+    assert (rows["ERY"]["reason_code"], rows["ERY"]["status"]) == ("TRAILING_STOP", "APPLIED")
+    assert rows["ERY"]["research_id"] == rows["FAZ"]["research_id"]
+    assert "BLOCKED" in rows["ERY"]["trigger_detail"]
