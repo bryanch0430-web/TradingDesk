@@ -38,7 +38,7 @@ from event_desk import (
     watches,
 )
 from event_desk import store as store_mod
-from event_desk.market_data import MarketDataService
+from event_desk.market_data import MarketDataService, last_closed_session, replay_view
 
 logger = logging.getLogger(__name__)
 
@@ -634,6 +634,11 @@ def _run_event_tool(
     etfs = cfg.get("etfs") or []
     universe = {e.symbol for e in etfs}
     as_of_ny_date = as_of_utc.astimezone(settings.NY).date()
+    if is_replay:
+        # Nothing after as_of: every price read goes through a view cut at as_of_utc, and date-keyed daily reads stop
+        # at the last session closed by then (this also keeps universe_diagnostics' cache off a live entry for today).
+        market_data = replay_view(market_data, as_of_utc)
+        as_of_ny_date = _last_closed_session(as_of_utc)
 
     if name == "get_holdings":
         return holdings_for_model
@@ -747,7 +752,12 @@ def _run_event_tool(
         return analogs.find_event_analogs(store, market_data, sym, as_of_utc=as_of_utc, query=q, hours=hours, top_k=top_k)
     if name == "get_past_decisions":
         n = _int(args, "n", 5, 1, 10)
-        past_runs = store.get_past_research_pit(before_utc=started_utc, exclude_id=research_id, limit=n)
+        if is_replay:  # runs (and their orders' state) as they stood at as_of, whatever the run's clock says
+            past_runs = store.get_past_research_pit(
+                before_utc=min(started_utc, as_of_utc), exclude_id=research_id, limit=n, pit_as_of=as_of_utc
+            )
+        else:
+            past_runs = store.get_past_research_pit(before_utc=started_utc, exclude_id=research_id, limit=n)
         return analogs.score_past_decisions(past_runs, market_data, as_of_date=as_of_ny_date)
     if name == "get_extended_session_move":
         sym = str(args.get("symbol") or "").upper()
@@ -859,8 +869,12 @@ def _run_event_tool(
         )
     if name == "list_kline_watches":
         sym = str(args.get("symbol") or "").upper() or None
+        if is_replay:
+            return {"items": store.list_kline_watches(symbol=sym, limit=20, active_at_utc=as_of_utc)}
         return {"items": store.list_kline_watches(status="ACTIVE", symbol=sym, limit=20)}
     if name == "cancel_kline_watch":
+        if is_replay:
+            return {"skipped": "replay"}
         wid = str(args.get("watch_id") or "").strip()
         if not wid:
             raise ValueError("watch_id is required")
@@ -943,10 +957,7 @@ def _ms_between(a_iso: str | None, b_iso: str | None) -> int | None:
 
 
 def _last_closed_session(as_of_utc: dt.datetime) -> dt.date:
-    try:
-        return calendar.latest_closed_session(as_of_utc, grace_minutes=0)
-    except Exception:  # noqa: BLE001 - calendar unavailable: yesterday is the safe side
-        return as_of_utc.astimezone(settings.NY).date() - dt.timedelta(days=1)
+    return last_closed_session(as_of_utc)  # the same cut MarketDataService.get_daily_bars(as_of_utc=...) applies
 
 
 def _portfolio_risk_for(
@@ -1007,6 +1018,11 @@ def _build_preloaded_context(
 ) -> dict:
     """Assemble compact, strictly PIT context for Step 1 to avoid redundant LLM tool turns."""
     as_of_ny = as_of_utc.astimezone(settings.NY).date()
+    daily_cut_utc: dt.datetime | None = None
+    if is_replay:  # same cut as _run_event_tool: nothing after as_of reaches the preload
+        market_data = replay_view(market_data, as_of_utc)
+        as_of_ny = _last_closed_session(as_of_utc)
+        daily_cut_utc = as_of_utc
     # Preload every allowed event symbol up to a cap; earlier `[:2]` / `[:4]` slices left theme ETFs listed after
     # UPRO/SPXU (or after excluded tickers) without stats/MTF, and the model then held on "missing PIT data".
     all_syms = release_guard.filter_allowed(dict.fromkeys(str(s).upper() for s in (event.get("symbols") or [])))
@@ -1104,7 +1120,7 @@ def _build_preloaded_context(
     mtf_ok = is_replay or market_data.timeframe_fetcher is not None or market_data.fallback_timeframe_fetcher is not None
 
     def _mtf_of(sym: str) -> dict:
-        d_bars = market_data.get_daily_bars(sym, as_of_date=as_of_ny)
+        d_bars = market_data.get_daily_bars(sym, as_of_date=as_of_ny, as_of_utc=daily_cut_utc)
         h1_res = market_data.get_timeframe_bars(sym, "1h", as_of_utc, limit=80, as_of_utc=as_of_utc, is_replay=is_replay)
         m5_res = market_data.get_timeframe_bars(sym, "5m", as_of_utc, limit=80, as_of_utc=as_of_utc, is_replay=is_replay)
         return mtf.analyze_mtf(
@@ -1156,7 +1172,11 @@ def _build_preloaded_context(
             "note": w.get("note"),
             "expires_utc": w.get("expires_utc"),
         }
-        for w in store.list_kline_watches(status="ACTIVE", limit=6)
+        for w in (
+            store.list_kline_watches(limit=6, active_at_utc=as_of_utc)
+            if is_replay
+            else store.list_kline_watches(status="ACTIVE", limit=6)
+        )
     ]
 
     if mtf_ok and sp500_mtf is None:

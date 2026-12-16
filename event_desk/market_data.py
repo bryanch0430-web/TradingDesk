@@ -16,7 +16,22 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Callable
 
-from event_desk import data, kline, release_guard, settings
+from event_desk import calendar, data, kline, release_guard, settings
+
+_TF_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60}
+
+
+def _timeframe_span(tf: str) -> dt.timedelta:
+    """Length of one bar; an unknown timeframe counts as a full day (the cut then errs on the side of hiding)."""
+    return dt.timedelta(minutes=_TF_MINUTES.get(tf, 24 * 60))
+
+
+def last_closed_session(as_of_utc: dt.datetime) -> dt.date:
+    """Latest XNYS session whose regular close (early closes included) is at or before as_of_utc."""
+    try:
+        return calendar.latest_closed_session(as_of_utc, grace_minutes=0)
+    except Exception:  # noqa: BLE001 - calendar unavailable: yesterday (New York) is the safe side
+        return as_of_utc.astimezone(settings.NY).date() - dt.timedelta(days=1)
 
 
 def _sanitize_decimal(val: Decimal | None) -> tuple[Decimal | None, bool]:
@@ -190,7 +205,16 @@ class MarketDataService:
         self.fallback_quote_fetcher = fallback_quote_fetcher
         self.fallback_intraday_fetcher = fallback_intraday_fetcher
 
-    def get_daily_bars(self, symbol: str, as_of_date: dt.date | None = None, limit: int | None = None) -> list[data.Bar]:
+    def get_daily_bars(
+        self,
+        symbol: str,
+        as_of_date: dt.date | None = None,
+        limit: int | None = None,
+        *,
+        as_of_utc: dt.datetime | None = None,
+    ) -> list[data.Bar]:
+        """Daily bars up to as_of_date. With as_of_utc, a session's bar is kept only once that session has closed
+        (replay: no same-day close before 16:00 New York, or before the early close)."""
         sym = release_guard.assert_allowed(symbol, context="market_data.get_daily_bars")
         if self.daily_bars_override is not None:
             bars = list(self.daily_bars_override.get(sym, []))
@@ -198,6 +222,9 @@ class MarketDataService:
             bars = data.load(sym)
         if as_of_date is not None:
             bars = [b for b in bars if b.d <= as_of_date]
+        if as_of_utc is not None:
+            closed = last_closed_session(as_of_utc)
+            bars = [b for b in bars if b.d <= closed]
         if limit is not None and limit > 0:
             bars = bars[-limit:]
         return bars
@@ -402,18 +429,23 @@ class MarketDataService:
         """Load 1m, 5m, or 1h bars with PIT replay isolation and TTL caching."""
         sym = release_guard.assert_allowed(symbol, context="market_data.get_timeframe_bars")
         tf = timeframe.lower()
-        if tf == "1m":
+        if tf == "1m" and not is_replay:
             return self.get_intraday_bars(sym, now_utc, limit=limit, as_of_utc=as_of_utc, refresh=refresh)
 
         cutoff = as_of_utc or now_utc
         cutoff_s = cutoff.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
         ttl_s = 300 if tf == "5m" else 1800
 
-        cached: list[dict] = []
-        if self.store is not None:
-            cached = self.store.get_mtf_bars(sym, tf, as_of_utc=cutoff, limit=limit)
-
         if is_replay:
+            # Cache only, never a fetcher; and only bars that had closed by the cutoff (bar_utc + timeframe <= cutoff):
+            # the bar forming at the as-of time carries prices from after it.
+            closed_cutoff = cutoff - _timeframe_span(tf)
+            cached = []
+            if self.store is not None:
+                if tf == "1m":
+                    cached = self.store.get_intraday_bars(sym, as_of_utc=closed_cutoff, limit=limit)
+                else:
+                    cached = self.store.get_mtf_bars(sym, tf, as_of_utc=closed_cutoff, limit=limit)
             if cached:
                 return IntradayBarsResult(
                     symbol=sym,
@@ -437,6 +469,10 @@ class MarketDataService:
                 reason="歷史回放模式無此時點以前的分 K 快取",
                 bars=[],
             )
+
+        cached = []
+        if self.store is not None:
+            cached = self.store.get_mtf_bars(sym, tf, as_of_utc=cutoff, limit=limit)
 
         if cached and not refresh:
             try:
@@ -516,3 +552,75 @@ class MarketDataService:
             reason=f"尚未設定 {tf} K 線資料來源",
             bars=[],
         )
+
+
+class ReplayMarketData:
+    """A MarketDataService pinned at one as-of time, for replay research (historical replay and downtime backfill).
+
+    Every read made through it is cut at as_of_utc, so helpers that take only a date (analytics, analogs,
+    market_intel, liquidity, portfolio_risk) cannot see a later price: daily bars only of sessions closed by
+    as_of_utc, intraday bars only from the cache and only once closed, no live quote, and no fetcher (each
+    `*_fetcher` attribute reads as None). Other attributes, e.g. `store` and `daily_bars_override`, pass through.
+    """
+
+    def __init__(self, inner: MarketDataService, as_of_utc: dt.datetime):
+        if isinstance(inner, ReplayMarketData):
+            as_of_utc = min(as_of_utc, inner.as_of_utc)
+            inner = inner._inner
+        self._inner = inner
+        self.as_of_utc = as_of_utc
+
+    def __getattr__(self, name: str):
+        if name.startswith("__") or name == "_inner":  # copy/pickle probes before __init__: no recursion
+            raise AttributeError(name)
+        if name.endswith("_fetcher"):
+            return None
+        return getattr(self._inner, name)
+
+    def _cut(self, as_of_utc: dt.datetime | None) -> dt.datetime:
+        return self.as_of_utc if as_of_utc is None else min(as_of_utc, self.as_of_utc)
+
+    def get_daily_bars(
+        self,
+        symbol: str,
+        as_of_date: dt.date | None = None,
+        limit: int | None = None,
+        *,
+        as_of_utc: dt.datetime | None = None,
+    ) -> list[data.Bar]:
+        return self._inner.get_daily_bars(symbol, as_of_date=as_of_date, limit=limit, as_of_utc=self._cut(as_of_utc))
+
+    def get_kline_analysis(self, symbol: str, as_of_date: dt.date | None = None) -> dict | None:
+        return kline.analyze(self.get_daily_bars(symbol, as_of_date=as_of_date))
+
+    def get_quote(self, symbol: str, now_utc: dt.datetime, is_replay: bool = True) -> Quote:
+        return self._inner.get_quote(symbol, self._cut(now_utc), is_replay=True)
+
+    def get_intraday_bars(
+        self,
+        symbol: str,
+        now_utc: dt.datetime,
+        limit: int = 120,
+        as_of_utc: dt.datetime | None = None,
+        refresh: bool = False,
+    ) -> IntradayBarsResult:
+        return self.get_timeframe_bars(symbol, "1m", now_utc, limit=limit, as_of_utc=as_of_utc)
+
+    def get_timeframe_bars(
+        self,
+        symbol: str,
+        timeframe: str,
+        now_utc: dt.datetime,
+        *,
+        limit: int = 160,
+        as_of_utc: dt.datetime | None = None,
+        refresh: bool = False,
+        is_replay: bool = True,
+    ) -> IntradayBarsResult:
+        cut = self._cut(as_of_utc)
+        return self._inner.get_timeframe_bars(symbol, timeframe, cut, limit=limit, as_of_utc=cut, is_replay=True)
+
+
+def replay_view(market_data: MarketDataService | ReplayMarketData, as_of_utc: dt.datetime) -> ReplayMarketData:
+    """`market_data` as seen by a replay research run at as_of_utc (see ReplayMarketData)."""
+    return ReplayMarketData(market_data, as_of_utc)

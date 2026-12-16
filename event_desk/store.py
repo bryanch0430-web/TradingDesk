@@ -354,6 +354,10 @@ CREATE TABLE IF NOT EXISTS downtime_exits (
 );
 """
 
+# research_runs.trigger_source of the downtime backfill's simulated runs: live past-decision reads and the stale-run
+# recovery skip them (a backfill run is started at a past as-of time, so its started_utc always looks stale).
+BACKFILL_TRIGGER_SOURCE = "downtime_backfill"
+
 
 def _jdump(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, default=str)
@@ -1118,24 +1122,53 @@ class DeskStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
-    def get_past_research_pit(self, before_utc: dt.datetime, exclude_id: str = "", limit: int = 10) -> list[dict]:
+    def get_past_research_pit(
+        self,
+        before_utc: dt.datetime,
+        exclude_id: str = "",
+        limit: int = 10,
+        *,
+        pit_as_of: dt.datetime | None = None,
+    ) -> list[dict]:
+        """Past research runs started before before_utc; downtime-backfill runs are never included.
+
+        With pit_as_of (replay), only runs completed by then, only orders created by then, and an order that was
+        not yet complete at pit_as_of shows status OPEN_AT_AS_OF and no fill price (its later state is the future).
+        """
         before_s = _iso(before_utc) or ""
+        pit_s = _iso(pit_as_of)
+        pit_sql = " AND completed_utc IS NOT NULL AND completed_utc <= ?" if pit_s else ""
         with self._lock:
             rows = self._conn.execute(
-                """
+                f"""
                 SELECT * FROM research_runs
-                WHERE started_utc < ? AND research_id != ?
+                WHERE started_utc < ? AND research_id != ? AND trigger_source != ?{pit_sql}
                 ORDER BY started_utc DESC
                 LIMIT ?
                 """,
-                (before_s, exclude_id, limit),
+                (before_s, exclude_id, BACKFILL_TRIGGER_SOURCE, *((pit_s,) if pit_s else ()), limit),
             ).fetchall()
             out = []
             for r in rows:
-                orows = self._conn.execute(
-                    "SELECT order_ref, symbol, action, quantity, status, avg_fill_price FROM orders WHERE research_id = ?",
-                    (r["research_id"],),
-                ).fetchall()
+                if pit_s:
+                    orows = []
+                    for o in self._conn.execute(
+                        """
+                        SELECT order_ref, symbol, action, quantity, status, avg_fill_price, completed_utc FROM orders
+                        WHERE research_id = ? AND created_utc <= ?
+                        """,
+                        (r["research_id"], pit_s),
+                    ).fetchall():
+                        o = dict(o)
+                        done = o.pop("completed_utc")
+                        if not done or done > pit_s:
+                            o.update(status="OPEN_AT_AS_OF", avg_fill_price=None)
+                        orows.append(o)
+                else:
+                    orows = self._conn.execute(
+                        "SELECT order_ref, symbol, action, quantity, status, avg_fill_price FROM orders WHERE research_id = ?",
+                        (r["research_id"],),
+                    ).fetchall()
                 out.append(
                     {
                         "research_id": r["research_id"],
@@ -1165,9 +1198,9 @@ class DeskStore:
                     SET status = 'INTERRUPTED',
                         completed_utc = COALESCE(completed_utc, ?),
                         no_trade_reason = COALESCE(no_trade_reason, ?)
-                    WHERE status = 'RUNNING' AND started_utc < ?
+                    WHERE status = 'RUNNING' AND started_utc < ? AND trigger_source != ?
                     """,
-                    (now_s, reason, cutoff_s),
+                    (now_s, reason, cutoff_s, BACKFILL_TRIGGER_SOURCE),
                 )
                 cur_ev = self._conn.execute(
                     """
@@ -2358,9 +2391,16 @@ class DeskStore:
         status: str | None = None,
         symbol: str | None = None,
         limit: int = 50,
+        active_at_utc: dt.datetime | None = None,
     ) -> list[dict]:
+        """Watches, newest first. active_at_utc (replay): only watches that were ACTIVE then and are unchanged since
+        (created, last updated and not expired by then), so no later note, target, trigger or status is shown."""
         clauses: list[str] = []
         params: list[object] = []
+        if active_at_utc is not None:
+            at_s = _iso(active_at_utc) or ""
+            clauses.append("status = 'ACTIVE' AND created_utc <= ? AND updated_utc <= ? AND expires_utc > ?")
+            params.extend([at_s, at_s, at_s])
         if status:
             clauses.append("status = ?")
             params.append(status.upper())
