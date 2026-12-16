@@ -10,6 +10,7 @@ Coordinates:
 from __future__ import annotations
 
 import concurrent.futures
+import dataclasses
 import datetime as dt
 import logging
 import os
@@ -22,7 +23,9 @@ from pathlib import Path
 from event_desk import (
     agent,
     analytics,
+    backfill,
     backfill_rules,
+    backfill_state,
     calendar,
     data,
     exits,
@@ -47,6 +50,7 @@ logger = logging.getLogger(__name__)
 
 BACKFILL_CLOSE_SNAPSHOT_MAX_AGE_S = 120  # §5.13: a close order is never sized from an older or disconnected snapshot
 BACKFILL_CLOSE_REASON = "BACKFILL_CLOSE"
+HEARTBEAT_SNAPSHOT_MAX_AGE_S = 120  # §5.2: a poll counts as connected only with a CONNECTED ibkr_paper snapshot this fresh
 
 
 def configure_logging(log_dir: Path | None = None) -> logging.Logger:
@@ -169,6 +173,11 @@ class DeskWorker:
         # §5.13 close orders stay disarmed until run_forever(no_submit=False) arms them (fail closed)
         self._no_submit: bool = True
         self._bf_close_notes: set[str] = set()
+        # §5.2-§5.3 downtime backfill: gaps found at reconnect wait here for the next completed reconcile
+        self._bf_pending: list[dict] = []
+        self._bf_seen: set[str] = set()  # outage ids already pending or submitted in this worker run
+        self._bf_jobs: dict[str, concurrent.futures.Future] = {}
+        self._bf_pool: concurrent.futures.ThreadPoolExecutor | None = None
 
     def _default_llm_caller(self):
         return llm.make_caller(self.cfg)
@@ -587,19 +596,129 @@ class DeskWorker:
 
     def check_exits_once(self) -> list[dict]:
         snap = self.store.latest_holdings_snapshot() or self.refresh_holdings_snapshot(probe_writable=False)
+        now_utc = self.clock()
+        connected = self._bf_poll_connected(snap, now_utc)
+        if connected:
+            self._bf_detect_gap(now_utc)  # §5.3: before check_position_exits, which rewrites the watermarks
         result = exits.check_position_exits(
             holdings_snapshot=snap,
             store=self.store,
             market_data=self.market_data,
             cfg=self.cfg,
-            now_utc=self.clock(),
+            now_utc=now_utc,
             is_replay=False,
         )
         try:
             self.send_backfill_closes_once()
         except Exception:  # §5.13 must never break the exit check; the next poll re-evaluates from stored state
             logger.exception("backfill close pass failed")
+        if connected:
+            try:
+                self.store.set_heartbeat(now_utc)
+            except Exception:
+                logger.exception("downtime heartbeat write failed")
         return result
+
+    # ------------------------------------------------------------------ §5.2-§5.3 downtime backfill trigger
+    @staticmethod
+    def _bf_poll_connected(snap: dict | None, now_utc: dt.datetime) -> bool:
+        """True when this exit poll saw a CONNECTED ibkr_paper snapshot no older than 120 s (the heartbeat rule)."""
+        try:
+            if not snap or snap.get("source") != "ibkr_paper" or str(snap.get("connection_status") or "") != "CONNECTED":
+                return False
+            age_s = (now_utc - settings.parse_utc(snap["taken_utc"])).total_seconds()
+            return 0 <= age_s <= HEARTBEAT_SNAPSHOT_MAX_AGE_S
+        except Exception:
+            return False
+
+    def _bf_detect_gap(self, now_utc: dt.datetime) -> None:
+        """Find an outage from the heartbeat and keep the pre-outage peaks; never raises into the exit poll."""
+        try:
+            if not backfill_rules.backfill_enabled(self.cfg):
+                return
+            min_gap = int((self.cfg.get("downtime_backfill") or {}).get("min_gap_minutes", 10))
+            gap = backfill_rules.find_gap(self.store.get_heartbeat(), now_utc, min_gap)
+            if gap is None:
+                return
+            gap_start, gap_end = gap
+            oid = backfill_rules.outage_id_for(gap_start.astimezone(dt.timezone.utc))
+            if oid in self._bf_seen:  # same outage seen again (e.g. a heartbeat write failed): keep the first capture
+                return
+            self._bf_seen.add(oid)
+            logger.info("downtime gap detected: start=%s end=%s basis=%s", gap_start.isoformat(), gap_end.isoformat(), "heartbeat")
+            pre = backfill_state.capture_outage_state(self.store, self.cfg, gap_start=gap_start, gap_end=gap_end, basis="heartbeat")
+            self._bf_pending.append(
+                {
+                    "outage_id": oid,
+                    "gap_start": gap_start,
+                    "gap_end": gap_end,
+                    "peaks": {(p.symbol, p.entry_order_ref): p.peak for p in pre.positions},
+                }
+            )
+        except Exception:
+            logger.exception("downtime backfill: gap check failed; live exits continue (re-run the window with the backfill command)")
+
+    def _bf_after_reconcile(self, res: dict) -> None:
+        """After a completed reconcile (gap fills are in order_fills), capture the outage state and start the backfill."""
+        if not self._bf_pending:
+            return
+        if isinstance(res, dict) and res.get("error"):
+            return  # the reconcile did not reach IBKR: wait for the next one
+        pending, self._bf_pending = self._bf_pending, []
+        for p in pending:
+            oid = p["outage_id"]
+            try:
+                fut = self._bf_jobs.get(oid)
+                if fut is not None and not fut.done():
+                    continue
+                state = backfill_state.capture_outage_state(
+                    self.store, self.cfg, gap_start=p["gap_start"], gap_end=p["gap_end"], basis="heartbeat"
+                )
+                peaks = p["peaks"]
+                state = dataclasses.replace(
+                    state,
+                    positions=tuple(
+                        dataclasses.replace(pos, peak=peaks[(pos.symbol, pos.entry_order_ref)])
+                        if (pos.symbol, pos.entry_order_ref) in peaks
+                        else pos
+                        for pos in state.positions
+                    ),
+                )
+                self._bf_jobs[oid] = self._bf_executor().submit(self._bf_run_job, state)
+                logger.info("downtime backfill %s: started in the background", oid)
+            except Exception:
+                logger.exception("downtime backfill %s: could not start; re-run the window with the backfill command", oid)
+
+    def _bf_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        if self._bf_pool is None:
+            self._bf_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="desk-backfill")
+        return self._bf_pool
+
+    def _bf_shutdown_pool(self) -> None:
+        """Stop the backfill thread without waiting; run_backfill marks leftover RUNNING rows FAILED on its next start."""
+        pool, self._bf_pool = self._bf_pool, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def _bf_caller_factory(self, model: str):
+        if self._default_caller is None:  # a caller was injected (tests, offline): use it for every model
+            return self.llm_caller
+        return llm.make_caller(self.cfg, model_override=model or None)
+
+    def _bf_run_job(self, state) -> dict | None:
+        """Background body: run_backfill with the worker's own market-data client; never raises."""
+        try:
+            return backfill.run_backfill(
+                store=self.store,
+                cfg=self.cfg,
+                market_data=self.market_data,
+                caller_factory=self._bf_caller_factory,
+                state=state,
+                clock=self.clock,
+            )
+        except Exception:
+            logger.exception("downtime backfill %s: background run failed", state.outage_id)
+            return None
 
     def _bf_close_note(self, msg: str, level: int = logging.INFO) -> None:
         """Log a §5.13 hold-back reason once per worker run (the exit poll repeats every ~20 s)."""
@@ -893,6 +1012,10 @@ class DeskWorker:
             return {"status": "NO_EXECUTOR"}
         res = self.executor.reconcile_orders(self.store)
         self.refresh_holdings_snapshot(probe_writable=False)
+        try:
+            self._bf_after_reconcile(res)
+        except Exception:  # never let the backfill trigger break reconciliation
+            logger.exception("downtime backfill: start after reconcile failed")
         return res
 
     def run_forever(self, *, once: bool = False, no_submit: bool = False, sleep_fn=time.sleep) -> None:
@@ -1011,3 +1134,4 @@ class DeskWorker:
             logger.info("worker stopped")
             if pool is not None:
                 pool.shutdown(wait=False, cancel_futures=True)
+            self._bf_shutdown_pool()

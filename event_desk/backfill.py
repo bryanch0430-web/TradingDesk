@@ -519,13 +519,13 @@ class _Backfill:
 
     def _log_row(self, row: dict) -> None:
         logger.info(
-            "downtime backfill %s: %s %s -> %s %s %s",
-            self.oid,
+            "backfill result %s %s status=%s decision=%s basis=%s (outage %s)",
             row["symbol"],
             row["reason_code"],
-            row.get("decision") or "-",
             row["status"],
-            row.get("fill_basis") or "",
+            row.get("decision") or "-",
+            row.get("fill_basis") or "-",
+            self.oid,
         )
 
     # ---- bars and triggers
@@ -665,7 +665,7 @@ class _Backfill:
                 ctx = self._context(at, positions, peaks, removed, {t.symbol: t for t in todo})
                 runs = []
                 for t in todo:  # one research at a time
-                    logger.info("downtime backfill %s: trigger %s %s at %s", self.oid, t.symbol, t.reason, at.isoformat())
+                    logger.info("backfill trigger %s %s at %s (outage %s)", t.symbol, t.reason, at.isoformat(), self.oid)
                     runs.append(self._research(t, positions[t.symbol], fixture, ctx))
                 self._resolve(at, runs, positions, held, ended, sold_at, done_keys, kill_on, require_tool)
 
@@ -681,7 +681,7 @@ class _Backfill:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
         note = ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or None
         self.set_outage(status, note)
-        logger.info("downtime backfill %s: %s (%s)", self.oid, status, note or "no rows")
+        logger.info("backfill outage %s status=%s rows=%d (%s)", self.oid, status, len(rows), note or "no rows")
         result = {"outage_id": self.oid, "status": status, "rows": [_row_view(r) for r in rows]}
         self.out(json.dumps(result, ensure_ascii=False, indent=1))
         return result

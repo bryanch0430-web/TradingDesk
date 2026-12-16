@@ -16,6 +16,8 @@ python -m event_desk run   [--no-llm] [--force-llm] [--no-news] [--offline] [--m
     legacy batch pipeline (daily bars -> alerts -> news -> agent -> MKT/OPG -> HTML report)
 python -m event_desk step <decision_id> --reply-file=PATH [--no-submit]
     apply one model reply to a waiting manual decision
+python -m event_desk backfill --from=<utc> --to=<utc> [--dry-run]
+    paper/testing only: simulate the exits missed during a desk outage from cached bars (no IBKR, no orders)
 python -m event_desk holdings      print the IBKR paper snapshot (read-only connection)
 python -m event_desk kill          create the kill-switch file: no order is sent until `python -m event_desk unkill`
 python -m event_desk unkill
@@ -28,7 +30,7 @@ import json
 import sys
 from decimal import Decimal
 
-from event_desk import agent, alpaca, api, book, data, ibkr, kline, llm, mtf, news, replay, report, settings
+from event_desk import agent, alpaca, api, backfill, book, data, ibkr, kline, llm, mtf, news, replay, report, settings
 from event_desk import store as store_mod
 from event_desk import worker as worker_mod
 from event_desk.market_data import MarketDataService
@@ -493,8 +495,8 @@ def replay_cmd(argv: list[str], out=print) -> int:
         return 0
 
 
-def main() -> int:
-    argv = sys.argv[1:]
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
     cmd = argv[0] if argv else ""
     settings.ensure_dirs()
     settings.load_local_env()
@@ -514,6 +516,8 @@ def main() -> int:
         return run(argv[1:])
     if cmd == "step":
         return step_cmd(argv[1:])
+    if cmd == "backfill":
+        return backfill.backfill_cmd(argv[1:])
     if cmd == "holdings":
         try:
             snap = ibkr.snapshot(int(settings.load()["execution"]["port"]))
