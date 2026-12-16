@@ -18,10 +18,12 @@ export default function TradeSummary({ summary }) {
   if (!summary || typeof summary !== 'object') return null
 
   const reasons = Array.isArray(summary.reasons) ? summary.reasons.filter(Boolean) : []
+  const avgPct = pct(summary.avg_pnl_pct, { sign: true })
+  const avgText = avgPct === '—' ? '' : `・平均每筆 ${avgPct}`
   const closedSub = summary.closed_count != null
     ? summary.win_count != null && summary.loss_count != null
-      ? `已平倉 ${num(summary.closed_count)} 筆（勝 ${num(summary.win_count)} / 負 ${num(summary.loss_count)}）`
-      : `已平倉 ${num(summary.closed_count)} 筆`
+      ? `已平倉 ${num(summary.closed_count)} 筆（勝 ${num(summary.win_count)} / 負 ${num(summary.loss_count)}）${avgText}`
+      : `已平倉 ${num(summary.closed_count)} 筆${avgText}`
     : undefined
   const openSub = summary.open_count != null ? `持倉中 ${num(summary.open_count)} 筆` : undefined
   const todayMmDd = formatMonthDay(summary.today_date)

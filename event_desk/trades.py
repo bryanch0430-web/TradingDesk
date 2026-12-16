@@ -659,6 +659,7 @@ def summarize(
     cumulative: Decimal | None = _ZERO
     reasons: list[str] = []
     open_count = closed_count = win = loss = 0
+    closed_pcts: list[Decimal] = []  # each closed trade's shown 損益 %, for the simple per-trade average
     includes_backfill = any("backfill" in t for t in trades)
     for t in trades:
         for r in t["reasons"]:
@@ -676,6 +677,8 @@ def summarize(
                 unrealized += raw["unrealized"]
         else:
             closed_count += 1
+            if t.get("pnl_pct") is not None:
+                closed_pcts.append(Decimal(t["pnl_pct"]))
             shown = Decimal(t["pnl_usd"])  # win/loss follow the rounded figure the user sees
             if shown > 0:
                 win += 1
@@ -709,6 +712,7 @@ def summarize(
         "closed_count": closed_count,
         "win_count": win,
         "loss_count": loss,
+        "avg_pnl_pct": _q2(sum(closed_pcts) / len(closed_pcts)) if closed_pcts else None,
         "reasons": reasons,
         "includes_backfill": includes_backfill,
         "gross_of_commission": True,

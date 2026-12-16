@@ -166,6 +166,14 @@ def test_summarize_no_today_row_and_counts():
     s = trades.summarize(ts, [], "2026-12-15")
     assert (s["win_count"], s["loss_count"], s["closed_count"], s["today_usd"]) == (1, 1, 2, "0.00")
     assert s["realized_usd"] == "-134.76" and s["cumulative_usd"] == "-134.76"
+    # average 損益 % per closed trade: simple mean of each trade's pnl_pct (TNA -3.24 %, FAZ +10.00 %)
+    assert s["avg_pnl_pct"] == "3.38"
+
+
+def test_summarize_avg_pnl_pct_skips_open_trades_and_is_none_without_closed():
+    fills = [f("FAZ", "BUY", 10, "10", "2026-12-11T16:07:00+00:00", "c", "o3", "f3")]
+    s = trades.summarize(trades.build_trades(fills, {"FAZ": D("11")}), [], "2026-12-15")
+    assert s["open_count"] == 1 and s["avg_pnl_pct"] is None
 
 
 def test_summarize_cumulative_pct_uses_baseline_nlv():
