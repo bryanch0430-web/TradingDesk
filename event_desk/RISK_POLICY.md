@@ -128,3 +128,62 @@ Operational notes:
 - **Holdings table price:** the exit monitor stores its last mark (`position_watermarks.last_mark_*`, nullable columns added at startup; a duplicate-column error from the API and the worker starting together is ignored). `/api/desk/overview` shows that live bid when it is at most 120 s old (`price_source` `live_bid`, `price_utc`), else the latest daily close. The API makes no quote call. Release-guard symbols get no price.
 - **Quote sizes:** `Quote` now carries `bid_size` / `ask_size` (shares, `None` when IBKR gives none); they feed only the liquidity tool.
 - **Restart needed:** prompt version `desk-agent-v3.0`. A running worker and API keep the old code until restarted with `start_desk_all.bat`.
+
+## 6. Downtime backfill (testing mode)
+
+When the desk or IB Gateway was off, exit rules (stop loss, trailing stop, take profit, time stop, end-of-day exit) kept no watch. The backfill replays those missed triggers afterwards, asks the AI what it would have done, and records the result as simulated exits. It is a paper testing aid. Spec: `docs/superpowers/specs/2026-12-16-desk-downtime-ai-backfill-design.md`. Code: `event_desk/backfill_rules.py`, `backfill.py`, `backfill_state.py`, `worker.py`, `trades.py`.
+
+### 6.1 Gate
+
+- `[downtime_backfill] enabled` in `desk.toml` is `false` by default. `min_gap_minutes = 10` is the shortest silence that counts as an outage.
+- It also needs `execution.mode` to be `paper_submit` or `log_only`, and the port to be the paper port (4002) (`backfill_rules.backfill_enabled`). Anything else, or a missing key, means nothing runs: no simulation and no close order.
+- Live is out of scope by design. If a live mode is ever added, the backfill must stay off there.
+
+### 6.2 What the simulation does and never does
+
+- For each missed trigger it re-asks the AI the question the live exit monitor would have asked, as of that moment and with only data available then. The replay cut uses closed 5m bars and closed daily sessions, and the quote is the close of the last 5m bar that had ended (bid = ask = last). The research runs as a replay (`is_replay`), one at a time.
+- The simulated fill is the open of the next 5m bar after the decision moment. Decision moment = trigger time plus the research's wall-clock time, at least 60 s. A fill at or after the end of the outage is not recorded; the live desk was back and its own exit stands (`SUPERSEDED_BY_LIVE`).
+- It never sends an order and has no executor. It never writes `orders`, `order_fills`, `position_watermarks`, `risk_checks` or a PENDING `events` row, and it does not touch K-line watches. Its results go only to `downtime_outages` and `downtime_exits` (replay `research_runs` rows are the normal exception).
+- One row per (outage, symbol, reason, New York date). A trigger already done in another outage is skipped, and a symbol that already has a simulated SELL is not asked again (ruling R21), so overlapping windows do not double-count.
+- Missing bars (coverage rule, ruling R22): per gap session, at most 1 missing 5m bar at each end and no run of more than 3 missing bars inside. Otherwise the symbol is recorded as `NOT_SIMULATED_NO_DATA` and the real position is left alone.
+- Re-running an outage retries only failed researches and symbols that had no data; finished rows are never overwritten.
+
+### 6.3 How outages are found and run
+
+- The worker writes a heartbeat on each exit poll that saw a CONNECTED `ibkr_paper` snapshot at most 120 s old. A gap longer than `min_gap_minutes` between that heartbeat and the next connected poll is stored as a durable PENDING outage row, so a restart does not lose it. The pre-outage trailing peaks are kept before the first exit check can rewrite them.
+- The job starts only after a completed reconcile (no broker error and a fresh CONNECTED snapshot), so fills made while the desk was off are already in `order_fills`. It runs on a single background thread; live exits are never delayed by it.
+- Manual: `python -m event_desk backfill --from=<utc> --to=<utc> [--dry-run] [--force]`. It reads cached bars only, opens no IBKR connection and builds no executor. `--dry-run` lists the triggers and writes nothing. It refuses (exit 2) a window that has a CONNECTED snapshot or the heartbeat strictly inside it, because simulating over up-time can close a position the live desk chose to keep; `--force` overrides. The check reads only the latest heartbeat, so a false refusal is possible; `--force` is the way through after checking the window by hand.
+
+### 6.4 The close order (the only order path)
+
+The history should match IBKR, so the real shares of an applied simulated exit are closed. The live worker sends this order on its exit poll, never the simulation thread and never the AI. It is sent only when all of these hold:
+
+- `execution.mode` is exactly `paper_submit` (not `log_only`), the worker's submit is armed (not `--no-submit`, executor present), and the configured account starts with `DU`.
+- The kill switch is off (`STOP_ORDERS` also blocks this SELL).
+- The latest holdings snapshot is CONNECTED, writable, from the paper port and 0 to 120 s old.
+
+What it sends: one `MKT` / `OPG` SELL for the next session. Because IBKR is given no session date, it is never sent between today's MOO cutoff and today's close; the pass after the close sends it (ruling R26). Quantity = the still-unmatched simulated quantity, capped at held minus SELLs already working (desk orders and broker open orders), rounded down; below 1 share nothing is sent. Intent key `backfill_close:<row id>` and order ref `desk:<research_id>:<SYM>:SELL`, so reconciliation recognises it; it is never created or sent twice for the same row. At most 8 per pass (`MAX_ORDERS_PER_RUN`); the rest wait for the next pass.
+
+Held back with a log line "held back, check by hand" (nothing is sent):
+
+- a desk BUY of the symbol filled after the simulated exit (the shares may be a new trade);
+- the simulated exit is older than 5 sessions;
+- the unmatched quantity is more than the shares held (an unrecorded sell?).
+
+An order still `PENDING_SEND` 60 s after creation (interrupt, hard kill, failed write) is moved to `PENDING_RECONCILE`. Reconcile then finds it at IBKR or frees the reserved shares; it is never re-sent. This runs even when the backfill is switched off, so a stuck close cannot keep live SELLs of the symbol blocked.
+
+The 30% drawdown stop does not block a close: it only reduces exposure (ruling R24). The kill switch still does.
+
+### 6.5 What counts in 交易紀錄
+
+- Each applied simulated exit counts as a SELL at the simulated fill, labelled "系統關閉 · AI 模擬補登". The trade shows the outage window, reason and fill basis.
+- The later real sell of the same shares (the close order above, or a manual sell) is matched first in first out and shown under the trade as not counted, so profit is not counted twice. Real BUYs after the simulated exit stay counted and open a new trade. A real SELL that was already working when the outage began is not matched.
+- If the broker still holds part of the simulated quantity, the trade shows the quantity still held, and the QTY_MISMATCH check uses holdings less that quantity.
+- Past day rows and cumulative P&L change after a backfill runs. The summary carries `includes_backfill`. Net-liquidation change (including interest and commissions) will not match the trade total.
+
+### 6.6 Known limits
+
+- Bars: cached bars first, then Alpaca / yfinance, and the IBKR fetch last. A fallback bar never replaces a cached one. Alpaca IEX highs and lows may differ from the consolidated tape and can change whether a stop or target was touched. `bars_source` on each row records the sources used.
+- The IBKR fetch has no timeout yet (about 15 s connect plus 60 s for `reqHistoricalData`). It holds the executor lock for up to about 75 s per symbol, so a live stop-loss submit can wait. It runs once, right after a reconnect, and only when the fallbacks left bars missing (ruling R29). A timeout for `ibkr.fetch_timeframe_bars` is a follow-up outside this branch.
+- Simulated P&L is a backtest-style number: a 5m-bar fill, no commission, no slippage, and the AI answers as of a replayed moment. Do not read it as what the account would have earned.
+- The same stuck-`PENDING_SEND` risk exists on the normal order path (`process_event`); it was not changed here.
