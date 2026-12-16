@@ -22,6 +22,12 @@ from event_desk.market_data import MarketDataService
 
 TICK = Decimal("0.01")
 
+# Defaults of the [intraday] keys the INTRADAY_LMT policy reads (also used by the worker's §5.13 backfill close).
+INTRADAY_MAX_SPREAD_BPS = 50
+INTRADAY_MAX_QUOTE_AGE_S = 15
+INTRADAY_LIMIT_SLIPPAGE_BPS = 25
+INTRADAY_CANCEL_AFTER_S = 90
+
 
 def _dec(val) -> Decimal:
     return Decimal(str(val))
@@ -60,11 +66,11 @@ def evaluate_and_reserve(
     max_total_pct = int(llm.MAX_TOTAL_BUY_PCT)
     max_drawdown_pct = int(exec_cfg.get("max_drawdown_pct", 30))
 
-    max_spread_bps = Decimal(str(intraday_cfg.get("max_spread_bps", 50)))
-    max_quote_age = int(intraday_cfg.get("max_quote_age_seconds", 15))
+    max_spread_bps = Decimal(str(intraday_cfg.get("max_spread_bps", INTRADAY_MAX_SPREAD_BPS)))
+    max_quote_age = int(intraday_cfg.get("max_quote_age_seconds", INTRADAY_MAX_QUOTE_AGE_S))
     proposal_ttl = int(intraday_cfg.get("proposal_ttl_seconds", 60))
-    slippage_bps = int(intraday_cfg.get("limit_slippage_bps", 25))
-    cancel_after_s = int(intraday_cfg.get("cancel_after_seconds", 90))
+    slippage_bps = int(intraday_cfg.get("limit_slippage_bps", INTRADAY_LIMIT_SLIPPAGE_BPS))
+    cancel_after_s = int(intraday_cfg.get("cancel_after_seconds", INTRADAY_CANCEL_AFTER_S))
     reval_delay_s = int(intraday_cfg.get("revalidate_delay_seconds", 60))
     pre_post_max_age_h = int(intraday_cfg.get("pre_post_max_news_age_hours", 16))
     extended_hours = bool(exec_cfg.get("extended_hours_enabled", False))

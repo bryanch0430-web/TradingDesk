@@ -1,24 +1,29 @@
-"""§5.13: in testing (paper) mode the live worker sends one MKT/OPG SELL for real shares a simulated outage exit
-already counted as sold. Offline: DeskStore on tmp_path, a fake executor that records calls, injected clock."""
+"""§5.13 / R32: in testing (paper) mode the live worker sells real shares a simulated outage exit already counted as
+sold: at once with a marketable LMT DAY during regular hours, else MKT/OPG for the next session (waiting from the MOO
+cutoff to the open). Offline: DeskStore on tmp_path, a fake executor that records calls, a fake quote, injected clock."""
 
 from __future__ import annotations
 
 import datetime as dt
+import json
 import sqlite3
 import threading
 from decimal import Decimal
 
 import pytest
 
-from event_desk import ibkr, settings, worker
+from event_desk import ibkr, risk, settings, worker
 from event_desk import store as store_mod
-from event_desk.market_data import MarketDataService
+from event_desk.market_data import MarketDataService, Quote
 
 UTC = dt.timezone.utc
 AFTER_CLOSE = dt.datetime(2026, 12, 16, 22, 0, tzinfo=UTC)  # Wed 17:00 New York, next session 12-17
 PAST_CUTOFF = dt.datetime(2026, 12, 16, 14, 27, tzinfo=UTC)  # 09:27 New York, past the 09:25 cutoff for 12-16
 BEFORE_CUTOFF = dt.datetime(2026, 12, 16, 14, 20, tzinfo=UTC)  # 09:20 New York, before the 12-16 cutoff
 IN_RTH = dt.datetime(2026, 12, 16, 16, 0, tzinfo=UTC)  # 11:00 New York
+AT_OPEN = dt.datetime(2026, 12, 16, 14, 30, 5, tzinfo=UTC)  # 09:30:05 New York
+NEAR_CLOSE = dt.datetime(2026, 12, 16, 20, 59, tzinfo=UTC)  # 15:59 New York
+JUST_CLOSED = dt.datetime(2026, 12, 16, 21, 1, tzinfo=UTC)  # 16:01 New York
 
 
 class FakeExecutor:
@@ -123,6 +128,41 @@ def _nothing_written(store, ex):
     with store._lock:
         assert store._conn.execute("SELECT COUNT(*) FROM risk_checks").fetchone()[0] == 0
     assert all(r["close_order_ref"] is None for r in store.list_downtime_exits())
+
+
+def _quote(now, *, bid="40.00", ask="40.02", age_s=2, available=True, delayed=False, sym="TMF"):
+    return Quote(
+        symbol=sym,
+        bid=Decimal(bid) if bid is not None else None,
+        ask=Decimal(ask) if ask is not None else None,
+        last=None,
+        quote_utc=now - dt.timedelta(seconds=age_s),
+        source="ibkr_paper",
+        is_delayed=delayed,
+        available=available,
+        unavailable_reason="" if available else "no quote",
+    )
+
+
+class _Asked(list):
+    """The symbols get_quote was asked for; set `.quote` to change what the next pass gets."""
+
+    quote: object = None
+
+
+def _quotes(monkeypatch, w, quote) -> _Asked:
+    """Make w.market_data.get_quote return `quote` (a Quote, or an exception to raise)."""
+    asked = _Asked()
+    asked.quote = quote
+
+    def get_quote(symbol, now_utc, is_replay=False):
+        asked.append(symbol)
+        if isinstance(asked.quote, BaseException):
+            raise asked.quote
+        return asked.quote
+
+    monkeypatch.setattr(w.market_data, "get_quote", get_quote)
+    return asked
 
 
 def test_close_sent_for_unmatched(tmp_path, monkeypatch):
@@ -276,14 +316,17 @@ def test_close_respects_kill_switch(tmp_path, monkeypatch):
     _nothing_written(store, ex)
 
 
-def test_close_after_cutoff_targets_following_session(tmp_path, monkeypatch):
-    # 09:27 New York: past today's cutoff, before the open. IBKR gets no session date with OPG, so wait (R26).
+def test_close_waits_between_cutoff_and_open(tmp_path, monkeypatch):
+    # 09:27 New York: past today's cutoff, before the open. IBKR gets no session date with OPG and the regular
+    # session has not opened, so wait (R26, R32); at 09:30 the regular-hours branch applies.
     store, w, ex = _setup(tmp_path, monkeypatch, now=PAST_CUTOFF, fills=[_buy("TMF", 105)])
     _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(PAST_CUTOFF, [("TMF", 105)]))
+    asked = _quotes(monkeypatch, w, _quote(PAST_CUTOFF))
 
     assert w.send_backfill_closes_once() == []
     _nothing_written(store, ex)
+    assert asked == []  # no quote is even fetched while waiting
 
 
 @pytest.mark.parametrize(
@@ -332,13 +375,6 @@ def test_close_before_cutoff_targets_same_day_open(tmp_path, monkeypatch):
     assert [c["target_session_date"] for c in ex.calls] == ["2026-12-16"]
 
 
-def test_close_waits_during_regular_hours(tmp_path, monkeypatch):
-    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=[_buy("TMF", 105)])
-    _row(store, "TMF", 105)
-    store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
-
-    assert w.send_backfill_closes_once() == []
-    _nothing_written(store, ex)
 
 
 @pytest.mark.parametrize(
@@ -524,12 +560,12 @@ def test_close_status_follows_the_order(tmp_path, monkeypatch):
     _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
     w.send_backfill_closes_once()
-    store.update_order_state("desk:res_bf_1:TMF:SELL", status="CANCELLED", completed_utc=AFTER_CLOSE)
+    store.update_order_state("desk:res_bf_1:TMF:SELL", status="BLOCKED", completed_utc=AFTER_CLOSE)
 
     assert w.send_backfill_closes_once() == []
 
-    assert store.list_downtime_exits()[0]["close_status"] == "CANCELLED"
-    assert len(ex.calls) == 1  # a cancelled close is never re-sent
+    assert store.list_downtime_exits()[0]["close_status"] == "BLOCKED"
+    assert len(ex.calls) == 1  # a BLOCKED close is never re-sent (only CANCELLED / EXPIRED / REJECTED unfilled retry)
 
 
 def test_close_submits_under_exec_lock(tmp_path, monkeypatch):
@@ -937,3 +973,287 @@ def test_close_cap_counts_created_orders_not_successful_sends(tmp_path, monkeypa
     monkeypatch.setattr(ex, "submit_order", broken)
     w.send_backfill_closes_once()
     assert len(ex.calls) == 8 and len(store.list_orders()) == 8
+
+
+# ---- R32: regular hours sell at once with a marketable LMT DAY, as the desk's INTRADAY_LMT exit path ----
+
+
+def _risk_rows(store) -> list[dict]:
+    with store._lock:
+        return [dict(r) for r in store._conn.execute("SELECT * FROM risk_checks ORDER BY checked_utc, rowid").fetchall()]
+
+
+def test_close_in_regular_hours_sends_marketable_limit_at_once(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=[_buy("TMF", 105)])
+    row_id = _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
+    _quotes(monkeypatch, w, _quote(IN_RTH))
+
+    out = w.send_backfill_closes_once()
+
+    limit = risk._limit_price("SELL", Decimal("40.00"), Decimal("40.02"), 25)
+    assert limit == Decimal("39.90")
+    assert len(ex.calls) == 1
+    req = ex.calls[0]
+    assert (req["order_ref"], req["intent_key"]) == (REF, f"backfill_close:{row_id}")
+    assert (req["symbol"], req["action"], req["order_type"], req["tif"], req["quantity"]) == ("TMF", "SELL", "LMT", "DAY", 105)
+    assert Decimal(req["limit_price"]) == limit
+    assert req["target_session_date"] is None  # as risk.py's INTRADAY_LMT orders
+    assert req["cancel_after_utc"] == (IN_RTH + dt.timedelta(seconds=90)).isoformat(timespec="seconds")
+    assert out == [{"row_id": row_id, "symbol": "TMF", "order_ref": REF, "quantity": 105, "session": "2026-12-16", "status": "SUBMITTED"}]
+    (rk,) = _risk_rows(store)
+    assert rk["decision_status"] == "APPROVED" and "BACKFILL_CLOSE" in rk["reasons_json"]
+    assert rk["execution_policy"] == "INTRADAY_LMT" and rk["planned_qty"] == 105
+    assert Decimal(rk["limit_price"]) == limit and Decimal(rk["ref_price"]) == Decimal("40.00")
+    snap_q = json.loads(rk["quote_snapshot_json"])
+    assert (snap_q["symbol"], snap_q["bid"], snap_q["ask"]) == ("TMF", "40.00", "40.02")
+    row = store.list_downtime_exits()[0]
+    assert row["close_order_ref"] == REF and row["close_status"] == "SUBMITTED"
+
+
+def test_close_in_regular_hours_uses_the_intraday_config_keys(tmp_path, monkeypatch):
+    cfg = _cfg()
+    cfg["intraday"] = {"limit_slippage_bps": 50, "max_spread_bps": 10, "max_quote_age_seconds": 5, "cancel_after_seconds": 30}
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, cfg=cfg, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
+    q = _quotes(monkeypatch, w, _quote(IN_RTH, age_s=6))  # older than the configured 5 s
+
+    assert w.send_backfill_closes_once() == []
+    q.quote = _quote(IN_RTH, ask="40.03", age_s=1)  # ~7.5 bps spread: under 10
+    w.send_backfill_closes_once()
+
+    (req,) = ex.calls
+    assert Decimal(req["limit_price"]) == risk._limit_price("SELL", Decimal("40.00"), Decimal("40.03"), 50) == Decimal("39.80")
+    assert req["cancel_after_utc"] == (IN_RTH + dt.timedelta(seconds=30)).isoformat(timespec="seconds")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        _quote(IN_RTH, available=False, bid=None, ask=None),
+        _quote(IN_RTH, delayed=True),
+        _quote(IN_RTH, bid=None),
+        _quote(IN_RTH, age_s=20),  # default max quote age 15 s
+        _quote(IN_RTH, bid="40.00", ask="40.50"),  # ~124 bps > default 50 bps
+        RuntimeError("quote feed down"),
+    ],
+    ids=["unavailable", "delayed", "no-bid", "stale", "wide-spread", "raises"],
+)
+def test_close_in_regular_hours_without_a_usable_quote_waits(tmp_path, monkeypatch, caplog, bad):
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
+    q = _quotes(monkeypatch, w, bad)
+
+    with caplog.at_level("INFO", logger=worker.logger.name):
+        assert w.send_backfill_closes_once() == []
+        assert w.send_backfill_closes_once() == []
+    _nothing_written(store, ex)
+    assert store.list_downtime_exits()[0]["close_status"] is None
+    assert len(q) == 2  # asked again on the next pass
+    assert sum("no usable quote" in r.getMessage() for r in caplog.records) == 1  # once per row per session
+
+    q.quote = _quote(IN_RTH)
+    out = w.send_backfill_closes_once()
+    assert [c["order_type"] for c in ex.calls] == ["LMT"] and out[0]["order_ref"] == REF
+
+
+def test_close_kill_switch_in_regular_hours_sends_nothing(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
+    q = _quotes(monkeypatch, w, _quote(IN_RTH))
+    (tmp_path / "STOP_ORDERS").write_text("stop", encoding="utf-8")
+
+    assert w.send_backfill_closes_once() == []
+    _nothing_written(store, ex)
+    assert q == []
+
+
+@pytest.mark.parametrize(
+    "now",
+    [AT_OPEN, dt.datetime(2026, 12, 24, 17, 30, tzinfo=UTC)],  # 09:30:05; 12:30 on the 12-24 half day (closes 13:00)
+    ids=["at-open", "half-day"],
+)
+def test_close_regular_hours_branch_starts_at_the_open_and_covers_half_days(tmp_path, monkeypatch, now):
+    store, w, ex = _setup(tmp_path, monkeypatch, now=now, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105, fill_utc=(now - dt.timedelta(hours=20)).isoformat())
+    store.save_holdings_snapshot(_snap(now, [("TMF", 105)]))
+    _quotes(monkeypatch, w, _quote(now))
+
+    out = w.send_backfill_closes_once()
+
+    assert [(c["order_type"], c["tif"]) for c in ex.calls] == [("LMT", "DAY")]
+    assert out[0]["session"] == now.astimezone(settings.NY).date().isoformat()
+
+
+def test_close_after_half_day_close_is_opg(tmp_path, monkeypatch):
+    now = dt.datetime(2026, 12, 24, 18, 30, tzinfo=UTC)  # 13:30 New York, after the 13:00 half-day close
+    store, w, ex = _setup(tmp_path, monkeypatch, now=now, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105, fill_utc=(now - dt.timedelta(hours=20)).isoformat())
+    store.save_holdings_snapshot(_snap(now, [("TMF", 105)]))
+    q = _quotes(monkeypatch, w, _quote(now))
+
+    w.send_backfill_closes_once()
+
+    assert [(c["order_type"], c["tif"], c["target_session_date"]) for c in ex.calls] == [("MKT", "OPG", "2026-12-28")]
+    assert q == []
+
+
+def _clock_seq(w, *times):
+    seq = list(times)
+
+    def clock():
+        return seq.pop(0) if len(seq) > 1 else seq[0]
+
+    w.clock = clock
+
+
+def test_close_lock_wait_across_the_open_sends_the_limit_not_opg(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _clock_seq(w, BEFORE_CUTOFF, BEFORE_CUTOFF, AT_OPEN)  # status sync, pre-lock plan, in-lock plan
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AT_OPEN, [("TMF", 105)]))
+    _quotes(monkeypatch, w, _quote(AT_OPEN))
+
+    w.send_backfill_closes_once()
+
+    assert [(c["order_type"], c["tif"]) for c in ex.calls] == [("LMT", "DAY")]
+
+
+def test_close_lock_wait_across_the_close_sends_opg_for_the_next_session(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _clock_seq(w, NEAR_CLOSE, NEAR_CLOSE, JUST_CLOSED)
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(JUST_CLOSED, [("TMF", 105)]))
+    q = _quotes(monkeypatch, w, _quote(JUST_CLOSED))
+
+    w.send_backfill_closes_once()
+
+    assert [(c["order_type"], c["tif"], c["target_session_date"]) for c in ex.calls] == [("MKT", "OPG", "2026-12-17")]
+    assert q == []
+
+
+def test_close_lock_wait_into_the_pre_open_window_waits(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _clock_seq(w, BEFORE_CUTOFF, BEFORE_CUTOFF, PAST_CUTOFF)
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(PAST_CUTOFF, [("TMF", 105)]))
+
+    assert w.send_backfill_closes_once() == []
+    _nothing_written(store, ex)
+
+
+# ---- R32 item 5: an unfilled CANCELLED / EXPIRED / REJECTED close may be followed by a new one (3 attempts) ----
+
+
+@pytest.mark.parametrize("dead", ["CANCELLED", "EXPIRED", "REJECTED"])
+def test_unfilled_dead_close_is_retried_with_a_new_intent(tmp_path, monkeypatch, dead):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    row_id = _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+    store.update_order_state(REF, status=dead, completed_utc=AFTER_CLOSE)
+
+    out = w.send_backfill_closes_once()
+
+    assert [c["order_ref"] for c in ex.calls] == [REF, f"{REF}:2"]
+    assert ex.calls[1]["intent_key"] == f"backfill_close:{row_id}:2"
+    assert ex.calls[1]["order_ref"].startswith("desk:")
+    assert out[0]["order_ref"] == f"{REF}:2"
+    row = store.list_downtime_exits()[0]
+    assert row["close_order_ref"] == f"{REF}:2" and row["close_status"] == "SUBMITTED"
+
+
+def test_retries_capped_at_three_attempts(tmp_path, monkeypatch, caplog):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    row_id = _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    for ref in (REF, f"{REF}:2", f"{REF}:3"):
+        w.send_backfill_closes_once()
+        store.update_order_state(ref, status="CANCELLED", completed_utc=AFTER_CLOSE)
+
+    with caplog.at_level("WARNING", logger=worker.logger.name):
+        assert w.send_backfill_closes_once() == []
+        assert w.send_backfill_closes_once() == []
+
+    assert [c["intent_key"] for c in ex.calls] == [f"backfill_close:{row_id}", f"backfill_close:{row_id}:2", f"backfill_close:{row_id}:3"]
+    assert len(store.list_orders()) == 3
+    assert sum("3 close attempts" in r.getMessage() for r in caplog.records) == 1
+    assert store.list_downtime_exits()[0]["close_status"] == "CANCELLED"
+
+
+@pytest.mark.parametrize("live", ["PENDING_SEND", "PRE_SUBMITTED", "SUBMITTED", "PARTIALLY_FILLED", "PENDING_RECONCILE"])
+def test_no_retry_while_a_close_is_active(tmp_path, monkeypatch, live):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+    store.update_order_state(REF, status=live)
+
+    assert w.send_backfill_closes_once() == []
+    assert len(ex.calls) == 1 and len(store.list_orders()) == 1
+
+
+@pytest.mark.parametrize(("status", "filled"), [("CANCELLED", 5), ("BLOCKED", 0), ("RECONCILE_NOT_FOUND", 0), ("FILLED", 105)])
+def test_no_retry_after_a_fill_or_another_end_state(tmp_path, monkeypatch, status, filled):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+    store.update_order_state(REF, status=status, filled_qty=filled, remaining_qty=105 - filled)
+
+    assert w.send_backfill_closes_once() == []
+    assert len(ex.calls) == 1
+
+
+def test_regular_hours_limit_cancelled_unfilled_is_retried_with_a_fresh_quote(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
+    q = _quotes(monkeypatch, w, _quote(IN_RTH))
+    w.send_backfill_closes_once()
+    store.update_order_state(REF, status="CANCELLED", completed_utc=IN_RTH)  # reconcile's cancel-after
+    q.quote = _quote(IN_RTH, bid="39.50", ask="39.52")
+
+    w.send_backfill_closes_once()
+
+    assert [c["order_ref"] for c in ex.calls] == [REF, f"{REF}:2"]
+    assert Decimal(ex.calls[1]["limit_price"]) == risk._limit_price("SELL", Decimal("39.50"), Decimal("39.52"), 25)
+
+
+def test_lost_row_write_of_a_retry_is_adopted_not_resent(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    row_id = _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+    store.update_order_state(REF, status="CANCELLED", completed_utc=AFTER_CLOSE)
+    w.send_backfill_closes_once()
+    store.update_downtime_exit(row_id, close_order_ref=REF, close_status="CANCELLED")  # the attempt-2 write was lost
+
+    assert w.send_backfill_closes_once() == []
+
+    assert len(ex.calls) == 2 and len(store.list_orders()) == 2
+    row = store.list_downtime_exits()[0]
+    assert row["close_order_ref"] == f"{REF}:2" and row["close_status"] == "SUBMITTED"
+
+
+def test_stuck_retry_moves_to_reconcile_after_the_grace(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+    store.update_order_state(REF, status="CANCELLED", completed_utc=AFTER_CLOSE)
+    monkeypatch.setattr(ex, "submit_order", lambda order_req, st: st.get_order(order_req["order_ref"]))  # never answers
+    w.send_backfill_closes_once()
+    assert store.get_order(f"{REF}:2")["status"] == "PENDING_SEND"
+
+    later = AFTER_CLOSE + dt.timedelta(seconds=worker.BACKFILL_CLOSE_STUCK_GRACE_S + 1)
+    w.clock = lambda: later
+    store.save_holdings_snapshot(_snap(later, [("TMF", 105)]))
+    assert w.send_backfill_closes_once() == []
+
+    assert store.get_order(f"{REF}:2")["status"] == "PENDING_RECONCILE"
+    assert store.list_downtime_exits()[0]["close_status"] == "PENDING_RECONCILE"
+    assert len(store.list_orders()) == 2

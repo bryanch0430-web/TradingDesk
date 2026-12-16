@@ -167,7 +167,15 @@ The history should match IBKR, so the real shares of an applied simulated exit a
 - The kill switch is off (`STOP_ORDERS` also blocks this SELL).
 - The latest holdings snapshot is CONNECTED, writable, from the paper port and 0 to 120 s old.
 
-What it sends: one `MKT` / `OPG` SELL for the next session. Because IBKR is given no session date, it is never sent between today's MOO cutoff and today's close; the pass after the close sends it (ruling R26). Quantity = the still-unmatched simulated quantity, capped at held minus SELLs already working (desk orders and broker open orders), rounded down; below 1 share nothing is sent. Intent key `backfill_close:<row id>` and order ref `desk:<research_id>:<SYM>:SELL`, so reconciliation recognises it; it is never created or sent twice for the same row. At most 8 per pass (`MAX_ORDERS_PER_RUN`); the rest wait for the next pass.
+What it sends depends on the time of the pass (ruling R32, replacing the regular-hours wait of R23/R26; the user asked to sell at once after the backfill, 「補登之後即刻賣」):
+
+- XNYS regular hours (desk calendar, half days included): at once, one marketable `LMT` / `DAY` SELL built as the desk's own `INTRADAY_LMT` exits (`risk.py`). The live quote must be available, not delayed, have bid, ask and time, be at most `intraday.max_quote_age_seconds` old (default 15) and have a spread of at most `intraday.max_spread_bps` (default 50). Limit = bid less `intraday.limit_slippage_bps` (default 25), rounded down to the cent (`risk._limit_price`). Like those exits it carries `cancel_after_seconds` (default 90): reconcile cancels it if it has not filled by then. With no usable quote nothing is sent and nothing changes on the row; one log line per row per session, and the next pass (about 20 s later) tries again. The desk never sends a regular-hours `MKT` order.
+- Between today's MOO cutoff (09:25 New York) and the open: nothing is sent. IBKR is given no session date with `OPG`, so such an order could still hit today's auction or be rejected; at 09:30 the regular-hours rule applies.
+- Before today's MOO cutoff, after the close and on non-trading days: one `MKT` / `OPG` SELL for the next session, as before.
+
+Quantity = the still-unmatched simulated quantity, capped at held minus SELLs already working (desk orders and broker open orders), rounded down; below 1 share nothing is sent. Intent key `backfill_close:<row id>` and order ref `desk:<research_id>:<SYM>:SELL`, so reconciliation recognises it. The `risk_checks` row is `APPROVED` with reason `BACKFILL_CLOSE`; its policy is `INTRADAY_LMT` (with the quote snapshot) or `NEXT_SESSION_MOO`. At most 8 per pass (`MAX_ORDERS_PER_RUN`); the rest wait for the next pass.
+
+A close that ended `CANCELLED`, `EXPIRED` or `REJECTED` without any fill (for example a limit cancelled after `cancel_after_seconds`) may be followed by a new close on a later pass while shares are still unmatched: intent key `backfill_close:<row id>:<n>` and order ref `desk:<research_id>:<SYM>:SELL:<n>` (n = 2, 3), at most 3 close orders per row in all and never while one of the row's close orders is active. After the third, a log line says "check by hand". A close with any fill, or one that ended `BLOCKED`, `RECONCILE_NOT_FOUND` or `FILLED`, is not followed by another. The same intent is never created twice (duplicate-intent check).
 
 Held back with a log line "held back, check by hand" (nothing is sent):
 
@@ -175,7 +183,7 @@ Held back with a log line "held back, check by hand" (nothing is sent):
 - the simulated exit is older than 5 sessions;
 - the unmatched quantity is more than the shares held (an unrecorded sell?).
 
-An order still `PENDING_SEND` 60 s after creation (interrupt, hard kill, failed write) is moved to `PENDING_RECONCILE`. Reconcile then finds it at IBKR or frees the reserved shares; it is never re-sent. This runs even when the backfill is switched off, so a stuck close cannot keep live SELLs of the symbol blocked.
+An order still `PENDING_SEND` 60 s after creation (interrupt, hard kill, failed write) is moved to `PENDING_RECONCILE`. Reconcile then finds it at IBKR or frees the reserved shares; it is never re-sent (`RECONCILE_NOT_FOUND` is not retried). This runs even when the backfill is switched off, so a stuck close cannot keep live SELLs of the symbol blocked.
 
 The 30% drawdown stop does not block a close: it only reduces exposure (ruling R24). The kill switch still does.
 
