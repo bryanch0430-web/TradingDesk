@@ -1148,6 +1148,15 @@ def test_close_lock_wait_into_the_pre_open_window_waits(tmp_path, monkeypatch):
 # ---- R32 item 5: an unfilled CANCELLED / EXPIRED / REJECTED close may be followed by a new one (3 attempts) ----
 
 
+def _next_poll(w, store, *, after_s=60, held=105, open_orders=()):
+    """Move the clock on and save a snapshot taken after the previous close ended (a retry needs one)."""
+    now = w.clock() + dt.timedelta(seconds=after_s)
+    w.clock = lambda: now
+    store.save_holdings_snapshot(_snap(now, [("TMF", held)], open_orders=open_orders, age_s=5))
+    return now
+
+
+
 @pytest.mark.parametrize("dead", ["CANCELLED", "EXPIRED", "REJECTED"])
 def test_unfilled_dead_close_is_retried_with_a_new_intent(tmp_path, monkeypatch, dead):
     store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
@@ -1155,6 +1164,7 @@ def test_unfilled_dead_close_is_retried_with_a_new_intent(tmp_path, monkeypatch,
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
     w.send_backfill_closes_once()
     store.update_order_state(REF, status=dead, completed_utc=AFTER_CLOSE)
+    _next_poll(w, store)
 
     out = w.send_backfill_closes_once()
 
@@ -1172,7 +1182,8 @@ def test_retries_capped_at_three_attempts(tmp_path, monkeypatch, caplog):
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
     for ref in (REF, f"{REF}:2", f"{REF}:3"):
         w.send_backfill_closes_once()
-        store.update_order_state(ref, status="CANCELLED", completed_utc=AFTER_CLOSE)
+        store.update_order_state(ref, status="CANCELLED", completed_utc=w.clock())
+        _next_poll(w, store)
 
     with caplog.at_level("WARNING", logger=worker.logger.name):
         assert w.send_backfill_closes_once() == []
@@ -1215,7 +1226,8 @@ def test_regular_hours_limit_cancelled_unfilled_is_retried_with_a_fresh_quote(tm
     q = _quotes(monkeypatch, w, _quote(IN_RTH))
     w.send_backfill_closes_once()
     store.update_order_state(REF, status="CANCELLED", completed_utc=IN_RTH)  # reconcile's cancel-after
-    q.quote = _quote(IN_RTH, bid="39.50", ask="39.52")
+    later = _next_poll(w, store, after_s=95)
+    q.quote = _quote(later, bid="39.50", ask="39.52")
 
     w.send_backfill_closes_once()
 
@@ -1229,6 +1241,7 @@ def test_lost_row_write_of_a_retry_is_adopted_not_resent(tmp_path, monkeypatch):
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
     w.send_backfill_closes_once()
     store.update_order_state(REF, status="CANCELLED", completed_utc=AFTER_CLOSE)
+    _next_poll(w, store)
     w.send_backfill_closes_once()
     store.update_downtime_exit(row_id, close_order_ref=REF, close_status="CANCELLED")  # the attempt-2 write was lost
 
@@ -1246,10 +1259,11 @@ def test_stuck_retry_moves_to_reconcile_after_the_grace(tmp_path, monkeypatch):
     w.send_backfill_closes_once()
     store.update_order_state(REF, status="CANCELLED", completed_utc=AFTER_CLOSE)
     monkeypatch.setattr(ex, "submit_order", lambda order_req, st: st.get_order(order_req["order_ref"]))  # never answers
+    sent_at = _next_poll(w, store)
     w.send_backfill_closes_once()
     assert store.get_order(f"{REF}:2")["status"] == "PENDING_SEND"
 
-    later = AFTER_CLOSE + dt.timedelta(seconds=worker.BACKFILL_CLOSE_STUCK_GRACE_S + 1)
+    later = sent_at + dt.timedelta(seconds=worker.BACKFILL_CLOSE_STUCK_GRACE_S + 1)
     w.clock = lambda: later
     store.save_holdings_snapshot(_snap(later, [("TMF", 105)]))
     assert w.send_backfill_closes_once() == []
@@ -1257,3 +1271,31 @@ def test_stuck_retry_moves_to_reconcile_after_the_grace(tmp_path, monkeypatch):
     assert store.get_order(f"{REF}:2")["status"] == "PENDING_RECONCILE"
     assert store.list_downtime_exits()[0]["close_status"] == "PENDING_RECONCILE"
     assert len(store.list_orders()) == 2
+
+
+def test_retry_waits_for_a_snapshot_taken_after_the_previous_close_ended(tmp_path, monkeypatch):
+    # IBKR may still list the dead order (e.g. Inactive -> REJECTED); only a later snapshot shows its open orders
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+    store.update_order_state(REF, status="REJECTED", completed_utc=AFTER_CLOSE)
+
+    assert w.send_backfill_closes_once() == []  # the snapshot predates the rejection
+    assert len(ex.calls) == 1 and len(store.list_orders()) == 1
+
+    _next_poll(w, store)
+    assert [r["order_ref"] for r in w.send_backfill_closes_once()] == [f"{REF}:2"]
+
+
+def test_retry_held_while_ibkr_still_lists_an_earlier_close(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+    store.update_order_state(REF, status="REJECTED", completed_utc=AFTER_CLOSE)
+    listed = {"symbol": "TMF", "action": "SELL", "quantity": "105", "order_ref": REF, "status": "Inactive"}
+    _next_poll(w, store, open_orders=[listed])
+
+    assert w.send_backfill_closes_once() == []
+    assert len(ex.calls) == 1 and len(store.list_orders()) == 1

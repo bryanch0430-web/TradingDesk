@@ -1159,6 +1159,21 @@ class DeskWorker:
             return f"the simulated exit is older than {BACKFILL_CLOSE_MAX_AGE_SESSIONS} sessions"
         return None
 
+    def _bf_close_retry_block(self, row_id: int, research_id: str, sym: str, attempt: int, snap: dict) -> str | None:
+        """Why close attempt `attempt` (> 1) must wait, or None. The previous close is dead in the desk's records,
+        but IBKR may still list it (Inactive maps to REJECTED): the holdings snapshot must be taken after the previous
+        close's last recorded time, so its broker open SELLs (counted as working SELLs when sizing) include it if
+        IBKR still has it. Unreadable times fail closed."""
+        prev = self.store.get_order(_bf_close_ids(row_id, research_id, sym, attempt - 1)[0]) or {}
+        try:
+            ended = max(settings.parse_utc(prev[k]) for k in ("completed_utc", "broker_ack_utc", "sent_utc", "created_utc") if prev.get(k))
+            taken = settings.parse_utc(snap["taken_utc"])
+        except (KeyError, TypeError, ValueError):
+            return "the previous close's times are unreadable"
+        if taken <= ended:
+            return "waiting for a holdings snapshot taken after the previous close ended"
+        return None
+
     def _send_one_backfill_close(
         self,
         row: dict,
@@ -1194,6 +1209,11 @@ class DeskWorker:
             else:
                 self._bf_close_note(f"downtime exit {row_id}: order ref {order_ref} belongs to another order; skipped", logging.WARNING)
             return None
+        if attempt > 1:
+            why = self._bf_close_retry_block(row_id, research_id, sym, attempt, snap)
+            if why:
+                self._bf_close_note(f"downtime exit {row_id}: {why}; retrying on the next pass", key=f"retry:{row_id}:{attempt}")
+                return None
 
         left = unmatched.get(row_id)
         if left is None or left <= 0:
