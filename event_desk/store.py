@@ -1395,6 +1395,35 @@ class DeskStore:
             ).fetchone()
             return self._snapshot_row_to_dict(row) if row is not None else None
 
+    def first_connected_snapshot_at_or_after(self, utc: dt.datetime) -> dict | None:
+        """Oldest CONNECTED ibkr_paper snapshot taken at or after `utc`; read-only."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM holdings_snapshots WHERE source = 'ibkr_paper' AND connection_status = 'CONNECTED' "
+                "AND taken_utc >= ? ORDER BY taken_utc ASC, id ASC LIMIT 1",
+                (_iso(utc),),
+            ).fetchone()
+            return self._snapshot_row_to_dict(row) if row is not None else None
+
+    def get_position_watermark_row(self, symbol: str, entry_key: str) -> tuple[Decimal, dt.datetime] | None:
+        """(high_price, updated_utc) of a stored watermark, or None; read-only."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT high_price, updated_utc FROM position_watermarks WHERE symbol = ? AND entry_key = ?",
+                (symbol.upper(), str(entry_key)),
+            ).fetchone()
+        if not row or not row["high_price"] or not row["updated_utc"]:
+            return None
+        return Decimal(str(row["high_price"])), settings.parse_utc(row["updated_utc"])
+
+    def list_events_by_type(self, event_type: str) -> list[dict]:
+        """Events of one type, oldest received first; read-only."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM events WHERE event_type = ? ORDER BY received_utc ASC", (event_type,)
+            ).fetchall()
+            return [d for d in (self._row_to_event(r) for r in rows) if d is not None]
+
     # ------------------------------------------------------------------ downtime backfill
     def set_heartbeat(self, now_utc: dt.datetime) -> None:
         with self._lock:
