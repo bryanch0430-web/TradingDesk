@@ -727,6 +727,12 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
 }
 .trade-timeline-item.is-buy { border-left-color: var(--up); }
 .trade-timeline-item.is-sell { border-left-color: var(--down); }
+.trade-timeline-item.is-held { border-left-color: var(--border-strong); }
+.trade-timeline-item.is-uncounted {
+  opacity: 0.6;
+  border-style: dashed;
+}
+.trade-timeline-role { white-space: normal; }
 .trade-timeline-row {
   display: flex;
   flex-wrap: wrap;

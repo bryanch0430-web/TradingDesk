@@ -342,21 +342,24 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
                       {timelineRows.map((row) => (
                         <li
                           key={row.key}
-                          className={`trade-timeline-item ${row.arrow === '▲' ? 'is-buy' : 'is-sell'}${row.counted === false ? ' is-uncounted' : ''}`}
-                          style={row.counted === false ? { opacity: 0.6 } : undefined}
+                          className={`trade-timeline-item ${row.stillHeld ? 'is-held' : row.arrow === '▲' ? 'is-buy' : 'is-sell'}${row.counted === false ? ' is-uncounted' : ''}`}
                         >
                           <div className="trade-timeline-row">
                             <div className="trade-timeline-main">
-                              <span
-                                className={`trade-timeline-arrow ${row.arrow === '▲' ? 'up' : 'down'}`}
-                                aria-hidden="true"
-                              >
-                                {row.arrow}
-                              </span>
-                              <Chip>{row.roleLabel}</Chip>
+                              {row.arrow && (
+                                <span
+                                  className={`trade-timeline-arrow ${row.arrow === '▲' ? 'up' : 'down'}`}
+                                  aria-hidden="true"
+                                >
+                                  {row.arrow}
+                                </span>
+                              )}
+                              <Chip tone={row.stillHeld ? 'caution' : undefined} className="trade-timeline-role">{row.roleLabel}</Chip>
                               {row.text && <span className="trade-timeline-fill num">{row.text}</span>}
                               {row.badge && <Chip tone="caution">{row.badge}</Chip>}
-                              {row.timeUtc && <span className="muted nowrap">{formatTaipei(row.timeUtc)}</span>}
+                              {(row.timeUtc || !row.stillHeld) && (
+                                <span className="muted nowrap">{row.timeUtc ? formatTaipei(row.timeUtc) : '—'}</span>
+                              )}
                               {row.note && <span className="muted">{row.note}</span>}
                             </div>
                             {row.linkable && row.researchId ? (
@@ -367,10 +370,13 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
                               >
                                 {row.linkText || '決策詳情'}
                               </button>
-                            ) : row.counted === false ? null : (
+                            ) : row.counted === false || row.stillHeld ? null : (
                               <span className="muted">無決策紀錄</span>
                             )}
                           </div>
+                          {row.reasonLine && (
+                            <div className="trade-timeline-decision">{row.reasonLine}</div>
+                          )}
                           {row.decisionLine && (
                             <div className="trade-timeline-decision">{row.decisionLine}</div>
                           )}

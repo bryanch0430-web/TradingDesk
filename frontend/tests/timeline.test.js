@@ -142,7 +142,7 @@ test('buildTimeline adds uncounted real sell row', () => {
 })
 
 test('buildTimeline still-held row', () => {
-  const rows = buildTimeline(SIM_LEGS, [], { uncounted: [], still_held_qty: '79', close_status: 'SCHEDULED' })
+  const rows = buildTimeline(SIM_LEGS, [], { uncounted: [], still_held_qty: '79', close_status: 'SUBMITTED' })
   const last = rows[rows.length - 1]
   assert.equal(last.roleLabel, '實際仍持有 79 股，待平倉')
   assert.equal(last.note, '已排程於下次開盤平倉')
@@ -154,4 +154,76 @@ test('buildTimeline without backfill unchanged', () => {
   const rows = buildTimeline(SIM_LEGS.slice(0, 1), [])
   assert.equal(rows.length, 1)
   assert.equal(rows[0].badge, undefined)
+})
+
+const bfBase = { uncounted: [], still_held_qty: '0' }
+
+test('buildTimeline orders rows, missing time last, still-held final', () => {
+  const legs = [
+    { order_ref: 'x', action: 'SELL', role: 'exit', qty: 1, price: '2', simulated: true, first_fill_utc: '2026-12-15T20:00:00+00:00' },
+    { order_ref: 'n', action: 'BUY', role: 'entry', qty: 1, price: '1' },
+    { order_ref: 'e', action: 'BUY', role: 'entry', qty: 1, price: '1', first_fill_utc: '2026-12-15T15:00:00+00:00' },
+  ]
+  const bf = { ...bfBase, still_held_qty: '5', uncounted: [{ fill_id: 'u', qty: 1, price: '3', fill_utc: '2026-12-15T18:00:00+00:00' }] }
+  const rows = buildTimeline(legs, [], bf)
+  assert.deepEqual(rows.map((r) => r.key), ['e', 'uncounted|u', 'x', 'n', 'backfill|still_held'])
+  assert.equal(rows[4].stillHeld, true)
+  assert.equal(rows[4].arrow, '')
+})
+
+test('buildTimeline still_held_qty guard', () => {
+  for (const v of ['0', '0.00', null, 'N/A', '-3', '']) {
+    const rows = buildTimeline(SIM_LEGS, [], { ...bfBase, still_held_qty: v })
+    assert.equal(rows.length, 2, String(v))
+  }
+  const rows = buildTimeline(SIM_LEGS, [], { ...bfBase, still_held_qty: ' 79 ' })
+  assert.equal(rows[2].roleLabel, '實際仍持有 79 股，待平倉')
+})
+
+test('buildTimeline scheduled note only for active order status', () => {
+  for (const st of ['PENDING_SEND', 'PRE_SUBMITTED', 'SUBMITTED', 'PARTIALLY_FILLED']) {
+    const r = buildTimeline(SIM_LEGS, [], { ...bfBase, still_held_qty: '3', close_status: st })
+    assert.equal(r[2].note, '已排程於下次開盤平倉', st)
+  }
+  for (const st of ['FILLED', 'CANCELLED', null]) {
+    const r = buildTimeline(SIM_LEGS, [], { ...bfBase, still_held_qty: '3', close_status: st })
+    assert.equal(r[2].note, undefined, String(st))
+  }
+})
+
+test('buildTimeline reason line on simulated exit', () => {
+  const rows = buildTimeline(SIM_LEGS, [], {
+    ...bfBase, reason_code: 'EOD_EXIT',
+    gap_start_utc: '2026-12-15T18:10:53+00:00', gap_end_utc: '2026-12-16T04:54:07+00:00',
+  })
+  assert.match(rows[1].reasonLine, /^原因：EOD_EXIT，系統 .+ 至 .+ 關閉$/)
+  assert.equal(rows[0].reasonLine, undefined)
+})
+
+test('buildTimeline empty legs with backfill still returns backfill rows', () => {
+  const rows = buildTimeline([], [], { ...bfBase, still_held_qty: '2' })
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].stillHeld, true)
+  assert.deepEqual(buildTimeline([], [], null), [])
+})
+
+test('buildTimeline uncounted keys fall back to index and are unique', () => {
+  const u = { qty: 1, price: '1', fill_utc: '2026-12-16T14:30:00+00:00' }
+  const rows = buildTimeline(SIM_LEGS, [], { ...bfBase, uncounted: [u, u, { ...u, fill_id: 'same' }, { ...u, fill_id: 'same' }] })
+  const keys = rows.map((r) => r.key)
+  assert.equal(new Set(keys).size, keys.length)
+})
+
+test('buildTimeline non-backfill rows have exact legacy shape', () => {
+  const rows = buildTimeline([SIM_LEGS[0]], [])
+  assert.deepEqual(rows, [{
+    key: 'a', timeUtc: '2026-12-15T16:43:00+00:00', roleLabel: '進場', arrow: '▲',
+    text: '買 79 @ 40.21', decisionLine: null, researchId: null, linkable: false,
+  }])
+})
+
+test('buildTimeline simulated leg without matching decision is not linkable', () => {
+  const rows = buildTimeline(SIM_LEGS, [], bfBase)
+  assert.equal(rows[1].linkable, false)
+  assert.equal(rows[1].badge, '系統關閉 · AI 模擬補登')
 })

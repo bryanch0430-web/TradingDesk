@@ -1,5 +1,5 @@
 // Pure trade timeline builder (no React, no DOM: node --test loads it directly).
-import { num, pct, show } from '../../format.js'
+import { num, pct, show, formatTaipei } from '../../format.js'
 import {
   LEG_ROLE,
   BACKFILL_LABEL,
@@ -37,12 +37,37 @@ function legActionLabel(action, rawAction) {
   return show(rawAction)
 }
 
+const ACTIVE_ORDER_STATUSES = new Set(['PENDING_SEND', 'PRE_SUBMITTED', 'SUBMITTED', 'PARTIALLY_FILLED'])
+
+function uniqueKey(seen, rawKey) {
+  const count = seen.get(rawKey) || 0
+  seen.set(rawKey, count + 1)
+  return count === 0 ? rawKey : `${rawKey}#${count}`
+}
+
+function timeMs(iso) {
+  const t = iso ? Date.parse(iso) : NaN
+  return Number.isNaN(t) ? null : t
+}
+
+function reasonLine(backfill) {
+  const code = typeof backfill.reason_code === 'string' ? backfill.reason_code.trim() : ''
+  const start = backfill.gap_start_utc ? formatTaipei(backfill.gap_start_utc) : ''
+  const end = backfill.gap_end_utc ? formatTaipei(backfill.gap_end_utc) : ''
+  const parts = []
+  if (code) parts.push(`原因：${code}`)
+  if (start && end && start !== '—' && end !== '—') parts.push(`系統 ${start} 至 ${end} 關閉`)
+  return parts.length > 0 ? parts.join('，') : null
+}
+
 /**
  * Join trade legs with decision briefs into display rows for the trade popup timeline.
  * Returns [{ key, timeUtc, roleLabel, arrow, text, decisionLine, researchId, linkable }].
  */
 export function buildTimeline(legs, decisions, backfill = null) {
-  if (!Array.isArray(legs) || legs.length === 0) return []
+  const legList = Array.isArray(legs) ? legs : []
+  const hasBackfill = backfill && typeof backfill === 'object'
+  if (legList.length === 0 && !hasBackfill) return []
 
   const decisionById = new Map()
   if (Array.isArray(decisions)) {
@@ -54,15 +79,13 @@ export function buildTimeline(legs, decisions, backfill = null) {
   }
 
   const seenKeys = new Map()
-  const rows = legs
+  const rows = legList
     .filter((leg) => leg && typeof leg === 'object')
     .map((leg, idx) => {
       const rawKey = typeof leg.order_ref === 'string' && leg.order_ref
         ? leg.order_ref
         : `${leg.first_fill_utc ?? ''}|${leg.action ?? ''}|${leg.role ?? ''}|${idx}`
-      const count = seenKeys.get(rawKey) || 0
-      seenKeys.set(rawKey, count + 1)
-      const key = count === 0 ? rawKey : `${rawKey}#${count}`
+      const key = uniqueKey(seenKeys, rawKey)
 
       const action = typeof leg.action === 'string' ? leg.action.trim().toUpperCase() : ''
       const roleLabel = Object.hasOwn(LEG_ROLE, leg.role) ? LEG_ROLE[leg.role] : show(leg.role)
@@ -87,50 +110,57 @@ export function buildTimeline(legs, decisions, backfill = null) {
       if (leg.simulated === true) {
         row.badge = BACKFILL_LABEL
         row.linkText = DECISION_SIM
+        if (hasBackfill) row.reasonLine = reasonLine(backfill)
       }
       return row
     })
 
-  if (backfill && typeof backfill === 'object') {
-    const extra = []
-    const uncounted = Array.isArray(backfill.uncounted) ? backfill.uncounted : []
-    uncounted.forEach((u, i) => {
-      if (!u || typeof u !== 'object') return
-      extra.push({
-        key: `uncounted|${u.fill_id ?? i}`,
-        timeUtc: u.fill_utc || null,
-        roleLabel: BACKFILL_UNCOUNTED,
-        arrow: '▼',
-        text: `賣 ${num(u.qty)} @ ${num(u.price)}`,
-        decisionLine: null,
-        researchId: null,
-        linkable: false,
-        counted: false,
-      })
+  if (!hasBackfill) return rows
+
+  const uncounted = Array.isArray(backfill.uncounted) ? backfill.uncounted : []
+  uncounted.forEach((u, i) => {
+    if (!u || typeof u !== 'object') return
+    rows.push({
+      key: uniqueKey(seenKeys, `uncounted|${u.fill_id || i}`),
+      timeUtc: u.fill_utc || null,
+      roleLabel: BACKFILL_UNCOUNTED,
+      arrow: '▼',
+      text: `賣 ${num(u.qty)} @ ${num(u.price)}`,
+      decisionLine: null,
+      researchId: null,
+      linkable: false,
+      counted: false,
     })
-    rows.push(...extra)
-    rows.sort((a, b) => {
-      const ta = a.timeUtc ? Date.parse(a.timeUtc) : NaN
-      const tb = b.timeUtc ? Date.parse(b.timeUtc) : NaN
-      if (Number.isNaN(ta) || Number.isNaN(tb)) return 0
-      return ta - tb
+  })
+
+  // Stable sort by time; rows without a valid time go last, keeping input order.
+  const sorted = rows
+    .map((row, idx) => ({ row, idx, t: timeMs(row.timeUtc) }))
+    .sort((a, b) => {
+      if (a.t === null && b.t === null) return a.idx - b.idx
+      if (a.t === null) return 1
+      if (b.t === null) return -1
+      return a.t - b.t || a.idx - b.idx
     })
-    const held = backfill.still_held_qty
-    if (held != null && String(held).trim() !== '' && Number(held) !== 0) {
-      const row = {
-        key: 'backfill|still_held',
-        timeUtc: null,
-        roleLabel: backfillStillHeld(held),
-        arrow: '▼',
-        text: '',
-        decisionLine: null,
-        researchId: null,
-        linkable: false,
-        counted: false,
-      }
-      if (backfill.close_status) row.note = BACKFILL_CLOSE_SCHEDULED
-      rows.push(row)
+    .map((x) => x.row)
+
+  const heldRaw = backfill.still_held_qty
+  const heldStr = heldRaw == null ? '' : String(heldRaw).trim()
+  const heldNum = heldStr === '' ? NaN : Number(heldStr)
+  if (Number.isFinite(heldNum) && heldNum > 0) {
+    const row = {
+      key: 'backfill|still_held',
+      timeUtc: null,
+      roleLabel: backfillStillHeld(heldStr),
+      arrow: '',
+      text: '',
+      decisionLine: null,
+      researchId: null,
+      linkable: false,
+      stillHeld: true,
     }
+    if (ACTIVE_ORDER_STATUSES.has(backfill.close_status)) row.note = BACKFILL_CLOSE_SCHEDULED
+    sorted.push(row)
   }
-  return rows
+  return sorted
 }
