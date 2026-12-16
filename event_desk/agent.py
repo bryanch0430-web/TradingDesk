@@ -628,6 +628,7 @@ def _run_event_tool(
     store: store_mod.DeskStore,
     cfg: dict,
     is_replay: bool,
+    trigger_source: str = "",
 ) -> object:
     if not isinstance(args, dict):
         raise ValueError("args must be an object")
@@ -753,8 +754,14 @@ def _run_event_tool(
     if name == "get_past_decisions":
         n = _int(args, "n", 5, 1, 10)
         if is_replay:  # runs (and their orders' state) as they stood at as_of, whatever the run's clock says
+            # A downtime backfill stands in for the live desk at as_of: historical `replay` runs (possibly executed
+            # later) were never the live desk's past decisions, so it sees live runs only.
             past_runs = store.get_past_research_pit(
-                before_utc=min(started_utc, as_of_utc), exclude_id=research_id, limit=n, pit_as_of=as_of_utc
+                before_utc=min(started_utc, as_of_utc),
+                exclude_id=research_id,
+                limit=n,
+                pit_as_of=as_of_utc,
+                exclude_replay=trigger_source == store_mod.BACKFILL_TRIGGER_SOURCE,
             )
         else:
             past_runs = store.get_past_research_pit(before_utc=started_utc, exclude_id=research_id, limit=n)
@@ -1412,6 +1419,7 @@ def run_research(
                     store=store,
                     cfg=cfg,
                     is_replay=is_replay,
+                    trigger_source=str(event.get("source") or ""),
                 )
             except ValueError as exc:
                 res = {"error": str(exc)}

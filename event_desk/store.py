@@ -1129,15 +1129,19 @@ class DeskStore:
         limit: int = 10,
         *,
         pit_as_of: dt.datetime | None = None,
+        exclude_replay: bool = False,
     ) -> list[dict]:
         """Past research runs started before before_utc; downtime-backfill runs are never included.
 
         With pit_as_of (replay), only runs completed by then, only orders created by then, and an order that was
         not yet complete at pit_as_of shows status OPEN_AT_AS_OF and no fill price (its later state is the future).
+        exclude_replay (downtime backfill callers): live runs only, no historical replay runs.
         """
         before_s = _iso(before_utc) or ""
         pit_s = _iso(pit_as_of)
         pit_sql = " AND completed_utc IS NOT NULL AND completed_utc <= ?" if pit_s else ""
+        if exclude_replay:
+            pit_sql += " AND is_replay = 0"
         with self._lock:
             rows = self._conn.execute(
                 f"""

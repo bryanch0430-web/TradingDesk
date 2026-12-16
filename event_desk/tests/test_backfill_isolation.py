@@ -10,7 +10,7 @@ import datetime as dt
 import json
 from decimal import Decimal
 
-from event_desk import agent, settings
+from event_desk import agent, analytics, settings
 from event_desk import store as store_mod
 from event_desk.data import Bar
 from event_desk.market_data import MarketDataService
@@ -31,11 +31,13 @@ SENT_WATCH = "SENTINEL_WATCH_AFTER_ASOF"
 SENT_RUN_LATER = "SENTINEL_RUN_STARTED_AFTER_ASOF"
 SENT_RUN_LATE_DONE = "SENTINEL_RUN_COMPLETED_AFTER_ASOF"
 SENT_RUN_BACKFILL = "SENTINEL_BACKFILL_RUN"
+SENT_VOL_DAILY = "888888"  # volume of the same-day daily bar
+SENT_VOL_INTRADAY = "555555"  # volume of each forming intraday bar
 
 
-def _bar(d: dt.date, close: str) -> Bar:
+def _bar(d: dt.date, close: str, volume: str = "100000") -> Bar:
     c = Decimal(close)
-    return Bar(d, c, c + Decimal("1"), c - Decimal("1"), c, Decimal("100000"))
+    return Bar(d, c, c + Decimal("1"), c - Decimal("1"), c, Decimal(volume))
 
 
 def _history(n: int = 80, *, same_day: bool = True) -> list[Bar]:
@@ -45,17 +47,18 @@ def _history(n: int = 80, *, same_day: bool = True) -> list[Bar]:
         if d.weekday() < 5:
             days.append(d)
         d -= dt.timedelta(days=1)
-    out = [_bar(day, str(50 + (i % 5))) for i, day in enumerate(reversed(days))]
+    # varied volume, so a volume-derived leak (ADV, vol ratio) changes the output
+    out = [_bar(day, str(50 + (i % 5)), str(100000 + 7000 * (i % 7))) for i, day in enumerate(reversed(days))]
     if same_day:
-        out.append(_bar(D_SAME, SENT_DAILY))
+        out.append(_bar(D_SAME, SENT_DAILY, SENT_VOL_DAILY))
     return out
 
 
-def _mtf_row(bar_utc: dt.datetime, close: str) -> dict:
-    return {"bar_utc": bar_utc.isoformat(timespec="seconds"), "open": close, "high": close, "low": close, "close": close, "volume": "1000"}
+def _mtf_row(bar_utc: dt.datetime, close: str, volume: str = "1000") -> dict:
+    return {"bar_utc": bar_utc.isoformat(timespec="seconds"), "open": close, "high": close, "low": close, "close": close, "volume": volume}
 
 
-def _tool(name, args, md, store, cfg, *, as_of=AS_OF, is_replay=True):
+def _tool(name, args, md, store, cfg, *, as_of=AS_OF, is_replay=True, trigger_source=""):
     return agent._run_event_tool(
         name=name,
         args=args,
@@ -67,6 +70,7 @@ def _tool(name, args, md, store, cfg, *, as_of=AS_OF, is_replay=True):
         store=store,
         cfg=cfg,
         is_replay=is_replay,
+        trigger_source=trigger_source,
     )
 
 
@@ -288,13 +292,14 @@ def _seed(store: store_mod.DeskStore, *, future: bool) -> None:
         expires_utc=AS_OF + dt.timedelta(hours=5),
     )
     for sym in ("SOXL", "UPRO"):
-        m5 = [_mtf_row(dt.datetime(2026, 12, 15, 14, 30, tzinfo=UTC) + dt.timedelta(minutes=5 * i), str(50 + i % 3)) for i in range(75)]
-        h1 = [_mtf_row(dt.datetime(2026, 12, 1, 14, 30, tzinfo=UTC) + dt.timedelta(hours=i), str(50 + i % 4)) for i in range(100)]
+        t5, t1h = dt.datetime(2026, 12, 15, 14, 30, tzinfo=UTC), dt.datetime(2026, 12, 1, 14, 30, tzinfo=UTC)
+        m5 = [_mtf_row(t5 + dt.timedelta(minutes=5 * i), str(50 + i % 3), str(1000 + 37 * (i % 9))) for i in range(75)]
+        h1 = [_mtf_row(t1h + dt.timedelta(hours=i), str(50 + i % 4), str(5000 + 113 * (i % 11))) for i in range(100)]
         m1 = [_mtf_row(dt.datetime(2026, 12, 15, 20, 40, tzinfo=UTC), "50")]
         if future:
-            m5.append(_mtf_row(dt.datetime(2026, 12, 15, 20, 45, tzinfo=UTC), SENT_5M))
-            h1.append(_mtf_row(dt.datetime(2026, 12, 15, 20, 0, tzinfo=UTC), SENT_1H))
-            m1.append(_mtf_row(dt.datetime(2026, 12, 15, 20, 46, tzinfo=UTC), SENT_1M))
+            m5.append(_mtf_row(dt.datetime(2026, 12, 15, 20, 45, tzinfo=UTC), SENT_5M, SENT_VOL_INTRADAY))
+            h1.append(_mtf_row(dt.datetime(2026, 12, 15, 20, 0, tzinfo=UTC), SENT_1H, SENT_VOL_INTRADAY))
+            m1.append(_mtf_row(dt.datetime(2026, 12, 15, 20, 46, tzinfo=UTC), SENT_1M, SENT_VOL_INTRADAY))
         store.upsert_mtf_bars(sym, "5m", m5, "ibkr_paper", False, AS_OF)
         store.upsert_mtf_bars(sym, "1h", h1, "ibkr_paper", False, AS_OF)
         store.upsert_intraday_bars(sym, m1, "ibkr_paper", False, AS_OF)
@@ -378,9 +383,9 @@ def _sweep_args() -> dict[str, list[dict]]:
 
 
 def _drop_volatile(obj):
-    """Cache bookkeeping and the random watch id differ between two runs; everything else must match."""
+    """analytics' `cache` (memory/disk/computed) and the random watch id differ between two runs; nothing else may."""
     if isinstance(obj, dict):
-        return {k: _drop_volatile(v) for k, v in obj.items() if k not in ("cache_source", "watch_id")}
+        return {k: _drop_volatile(v) for k, v in obj.items() if k not in ("cache", "watch_id")}
     if isinstance(obj, list):
         return [_drop_volatile(v) for v in obj]
     return obj
@@ -388,6 +393,7 @@ def _drop_volatile(obj):
 
 def _sweep(db_path, *, future: bool) -> tuple[dict[str, str], list]:
     """Preload + every EVENT_TOOLS entry, replay at AS_OF; returns {name: json} and the live-fetcher calls."""
+    analytics.clear_cache()  # each run computes its own diagnostics; a memory hit would hide a difference
     store = store_mod.DeskStore(db_path)
     cfg = settings.load()
     _seed(store, future=future)
@@ -435,7 +441,7 @@ def test_replay_sweep_preload_and_every_tool_see_nothing_after_as_of(tmp_path):
     assert set(_sweep_args()) == set(agent.EVENT_TOOLS)  # a new tool must be added to this sweep
     outputs, calls = _sweep(tmp_path / "future.db", future=True)
     sentinels = [SENT_DAILY, SENT_5M, SENT_1H, SENT_1M, SENT_NEWS, SENT_MACRO, "98.76"]
-    sentinels += [SENT_WATCH, SENT_RUN_LATER, SENT_RUN_LATE_DONE, SENT_RUN_BACKFILL]
+    sentinels += [SENT_WATCH, SENT_RUN_LATER, SENT_RUN_LATE_DONE, SENT_RUN_BACKFILL, SENT_VOL_DAILY, SENT_VOL_INTRADAY]
     leaks = [(k, s) for k, txt in outputs.items() for s in sentinels if s in txt]
     assert leaks == []
     assert calls == []
@@ -454,3 +460,99 @@ def test_replay_output_is_identical_with_and_without_later_data(tmp_path):
     without, _ = _sweep(tmp_path / "past_only.db", future=False)
     diff = sorted(k for k in with_future if with_future[k] != without[k])
     assert diff == []
+
+
+def test_replay_twin_runs_compute_diagnostics_fresh(tmp_path, monkeypatch):
+    """Guard for the twin test: the second run computes its own diagnostics instead of a memory hit on the first's."""
+    real = analytics.symbol_vol_profile
+    computed: list[int] = []
+
+    def counting(*a, **k):
+        computed[-1] += 1
+        return real(*a, **k)
+
+    monkeypatch.setattr(analytics, "symbol_vol_profile", counting)
+    for name, future in (("a.db", True), ("b.db", False)):
+        computed.append(0)
+        _sweep(tmp_path / name, future=future)
+    assert computed[0] > 0 and computed[1] > 0
+
+
+def test_replay_hides_watch_edited_after_as_of(tmp_path):
+    """A watch upserted again after as_of carries the later note/target: replay must not show it (updated_utc <= t)."""
+    store = store_mod.DeskStore(tmp_path / "desk.db")
+    cfg = settings.load()
+    kept = store.upsert_kline_watch(
+        symbol="UPRO", timeframe="5m", condition="CLOSE_ABOVE", target_price="60", note="unchanged since before",
+        created_utc=AS_OF - dt.timedelta(hours=2), expires_utc=AS_OF + dt.timedelta(hours=4),
+    )
+    store.upsert_kline_watch(
+        symbol="SOXL", timeframe="5m", condition="CLOSE_ABOVE", target_price="60", note="set before as_of",
+        created_utc=AS_OF - dt.timedelta(hours=1), expires_utc=AS_OF + dt.timedelta(hours=5),
+    )
+    store.upsert_kline_watch(  # same symbol/timeframe/condition while ACTIVE: edits the row above
+        symbol="SOXL", timeframe="5m", condition="CLOSE_ABOVE", target_price="64", note=SENT_WATCH,
+        created_utc=AS_OF + dt.timedelta(minutes=10), expires_utc=AS_OF + dt.timedelta(hours=6),
+    )
+    md = MarketDataService(store=store, daily_bars_override={e.symbol: _history() for e in cfg["etfs"]})
+    items = _tool("list_kline_watches", {}, md, store, cfg)["items"]
+    assert [w["watch_id"] for w in items] == [kept["watch_id"]]
+    pre = agent._build_preloaded_context(
+        event={"event_id": "ev", "symbols": ["SOXL"], "received_utc": AS_OF.isoformat()},
+        as_of_utc=AS_OF,
+        holdings_for_model=HOLDINGS,
+        market_data=md,
+        store=store,
+        cfg=cfg,
+        is_replay=True,
+    )
+    assert [w["watch_id"] for w in pre["active_watches"]] == [kept["watch_id"]]
+    assert SENT_WATCH not in json.dumps(pre) and "64" not in json.dumps(pre["active_watches"])
+    store.close()
+
+
+def test_replay_hides_news_published_before_but_received_after_as_of(tmp_path):
+    """Ruling R11: an item the desk had not received by as_of is hidden, even if published before it."""
+    store = store_mod.DeskStore(tmp_path / "desk.db")
+    cfg = settings.load()
+    _news(store, "n_seen", "SOXL chip seen in time", "2026-12-15T20:30:00+00:00")
+    store.ingest_news_item(
+        item={
+            "id": "n_late",
+            "source": "t",
+            "title": "SOXL chip fetched after restart",
+            "published_utc": "2026-12-15T20:40:00+00:00",
+            "received_utc": "2026-12-16T07:00:00+00:00",
+        },
+        mapped_etfs=["SOXL"],
+        match_reasons=[],
+        now_utc=AS_OF,
+        market_session="RTH",
+        skip_trigger=True,
+    )
+    md = MarketDataService(store=store, daily_bars_override={e.symbol: _history() for e in cfg["etfs"]})
+    for args in ({"query": "chip", "hours": 48}, {"symbol": "SOXL", "hours": 48}):
+        assert [n["id"] for n in _tool("search_news", args, md, store, cfg)] == ["n_seen"]
+    analogs_res = _tool("get_event_analogs", {"symbol": "SOXL", "query": "chip"}, md, store, cfg)
+    assert "n_late" not in json.dumps(analogs_res)
+    store.close()
+
+
+def test_backfill_past_decisions_exclude_replay_runs(tmp_path):
+    """A downtime backfill sees the live desk's past runs only; historical `replay` runs (even ones executed later
+    for an earlier date) never were the live desk's decisions. Other callers keep today's behaviour."""
+    store = store_mod.DeskStore(tmp_path / "desk.db")
+    cfg = settings.load()
+    t0 = AS_OF - dt.timedelta(days=1)
+    _run(store, "res_live", started=t0, completed=t0 + dt.timedelta(seconds=30), view="live")
+    _run(store, "res_hist", started=t0 + dt.timedelta(hours=1), completed=t0 + dt.timedelta(hours=1, seconds=30), source="replay", is_replay=True)
+    md = MarketDataService(store=store, daily_bars_override={e.symbol: _history() for e in cfg["etfs"]})
+
+    def ids(res):
+        return [r["research_id"] for r in res["runs"]]
+
+    assert ids(_tool("get_past_decisions", {"n": 10}, md, store, cfg, trigger_source="downtime_backfill")) == ["res_live"]
+    assert ids(_tool("get_past_decisions", {"n": 10}, md, store, cfg)) == ["res_hist", "res_live"]  # plain replay
+    assert ids(_tool("get_past_decisions", {"n": 10}, md, store, cfg, is_replay=False)) == ["res_hist", "res_live"]  # live
+    assert [r["research_id"] for r in store.get_past_research_pit(before_utc=AS_OF)] == ["res_hist", "res_live"]
+    store.close()
