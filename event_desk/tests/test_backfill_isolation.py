@@ -491,7 +491,7 @@ def test_replay_hides_watch_edited_after_as_of(tmp_path):
         created_utc=AS_OF - dt.timedelta(hours=1), expires_utc=AS_OF + dt.timedelta(hours=5),
     )
     store.upsert_kline_watch(  # same symbol/timeframe/condition while ACTIVE: edits the row above
-        symbol="SOXL", timeframe="5m", condition="CLOSE_ABOVE", target_price="64", note=SENT_WATCH,
+        symbol="SOXL", timeframe="5m", condition="CLOSE_ABOVE", target_price="64.1357", note=SENT_WATCH,
         created_utc=AS_OF + dt.timedelta(minutes=10), expires_utc=AS_OF + dt.timedelta(hours=6),
     )
     md = MarketDataService(store=store, daily_bars_override={e.symbol: _history() for e in cfg["etfs"]})
@@ -507,7 +507,7 @@ def test_replay_hides_watch_edited_after_as_of(tmp_path):
         is_replay=True,
     )
     assert [w["watch_id"] for w in pre["active_watches"]] == [kept["watch_id"]]
-    assert SENT_WATCH not in json.dumps(pre) and "64" not in json.dumps(pre["active_watches"])
+    assert SENT_WATCH not in json.dumps(pre) and "64.1357" not in json.dumps(pre["active_watches"])
     store.close()
 
 
