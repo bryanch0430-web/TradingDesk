@@ -4,6 +4,7 @@ already counted as sold. Offline: DeskStore on tmp_path, a fake executor that re
 from __future__ import annotations
 
 import datetime as dt
+import threading
 from decimal import Decimal
 
 import pytest
@@ -480,4 +481,80 @@ def test_submit_error_keeps_ref_and_never_resends(tmp_path, monkeypatch):
 
     assert len(ex.calls) == 1
     row = store.list_downtime_exits()[0]
-    assert row["close_order_ref"] == "desk:res_bf_1:TMF:SELL" and row["close_status"] == "PENDING_SEND"
+    assert row["close_order_ref"] == "desk:res_bf_1:TMF:SELL" and row["close_status"] == "BLOCKED"
+    assert store.get_order("desk:res_bf_1:TMF:SELL")["status"] == "BLOCKED"
+    # the unsent close no longer reserves the shares: a live SELL of the symbol is still approved
+    live = store.reserve_and_create_order(
+        risk_row={
+            "risk_id": "risk_live",
+            "research_id": "r12",
+            "event_id": "ev12",
+            "intent_key": "ev12:TMF:SELL",
+            "symbol": "TMF",
+            "action": "SELL",
+            "execution_policy": "INTRADAY_LMT",
+            "checked_utc": AFTER_CLOSE,
+            "reasons": [],
+        },
+        intent_key="ev12:TMF:SELL",
+        order_ref="desk:r12:TMF:SELL",
+        account_masked="DU****567",
+        port=4002,
+        symbol="TMF",
+        action="SELL",
+        order_type="LMT",
+        tif="DAY",
+        sizing_price=Decimal("10"),
+        decision_ref_price=None,
+        limit_price=Decimal("10"),
+        nlv=Decimal("100000"),
+        available_funds=Decimal("50000"),
+        held_qty=Decimal("105"),
+        broker_open_orders=[],
+        requested_size_pct=Decimal("0"),
+        proposed_qty=None,
+        max_symbol_pct=25,
+        max_total_buy_pct=100,
+        now_utc=AFTER_CLOSE,
+        cancel_after_utc=None,
+        target_session_date=None,
+    )
+    assert live["approved"] and live["order"]["quantity"] == 105
+
+
+def test_close_status_follows_the_order(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+    store.update_order_state("desk:res_bf_1:TMF:SELL", status="CANCELLED", completed_utc=AFTER_CLOSE)
+
+    assert w.send_backfill_closes_once() == []
+
+    assert store.list_downtime_exits()[0]["close_status"] == "CANCELLED"
+    assert len(ex.calls) == 1  # a cancelled close is never re-sent
+
+
+def test_close_submits_under_exec_lock(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    seen: list[bool] = []
+    real_submit = ex.submit_order
+
+    def probing(order_req, st):
+        def probe():
+            got = w._exec_lock.acquire(blocking=False)
+            if got:
+                w._exec_lock.release()
+            seen.append(got)
+
+        t = threading.Thread(target=probe)
+        t.start()
+        t.join()
+        return real_submit(order_req, st)
+
+    monkeypatch.setattr(ex, "submit_order", probing)
+    w.send_backfill_closes_once()
+
+    assert seen == [False]

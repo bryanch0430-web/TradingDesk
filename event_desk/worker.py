@@ -648,6 +648,7 @@ class DeskWorker:
         if not self._bf_close_allowed_by_config():
             return []
         rows = self.store.list_downtime_exits(("APPLIED",))
+        self._sync_backfill_close_statuses(rows)
         if not any(not r.get("close_order_ref") for r in rows):
             return []
         sent: list[dict] = []
@@ -690,6 +691,16 @@ class DeskWorker:
                 with self._snap_lock:
                     self._last_holdings_snap = None
         return sent
+
+    def _sync_backfill_close_statuses(self, rows: list[dict]) -> None:
+        """Copy each sent close order's current status onto its downtime_exits row (the trade view reads it)."""
+        for r in rows:
+            ref = r.get("close_order_ref")
+            if not ref:
+                continue
+            cur = self.store.get_order(str(ref))
+            if cur is not None and cur.get("status") != r.get("close_status"):
+                self.store.update_downtime_exit(int(r["id"]), close_status=cur.get("status"))
 
     def _send_one_backfill_close(
         self,
@@ -786,8 +797,16 @@ class DeskWorker:
         try:
             out = self.executor.submit_order(order, self.store)
         except Exception:
-            logger.exception("backfill close %s submit failed; the order is left to reconciliation and never re-sent", sym)
+            logger.exception("backfill close %s submit failed; never re-sent", sym)
             cur = self.store.get_order(order_ref) or {}
+            if cur.get("status") == "PENDING_SEND":  # never reached the broker (a placed order becomes PENDING_RECONCILE)
+                self.store.update_order_state(
+                    order_ref,
+                    status="BLOCKED",
+                    completed_utc=now_utc.isoformat(timespec="seconds"),
+                    messages=["backfill close: submit failed before the broker; not re-sent"],
+                )
+                cur = self.store.get_order(order_ref) or {}
             self.store.update_downtime_exit(row_id, close_status=cur.get("status") or order["status"])
             return None
         status = (out or {}).get("status") or (self.store.get_order(order_ref) or {}).get("status")
