@@ -122,17 +122,36 @@ def validate(obj: dict, universe: set[str], held: set[str], max_pct: int) -> tup
         except (TypeError, ValueError, OverflowError):
             errors.append(f"decision {i} ({sym}): non-numeric field")
             continue
-        if (
-            not math.isfinite(size)
-            or not math.isfinite(conv)
-            or not math.isfinite(stop)
-            or not (0 <= size <= max_pct)
-            or not (0 <= conv <= 1)
-            or days < 0
-            or not (0 <= stop <= 100)
-            or (prop_qty is not None and prop_qty < 0)
-        ):
-            errors.append(f"decision {i} ({sym}): a number is out of range")
+        if not (math.isfinite(size) and math.isfinite(conv) and math.isfinite(stop)):
+            errors.append(f"decision {i} ({sym}): non-numeric field")
+            continue
+        # (field, value, low, high); a missing upper bound is shown as inf.
+        checks = [
+            ("size_pct", size, 0, max_pct),
+            ("conviction", conv, 0, 1),
+            ("holding_days", days, 0, float("inf")),
+            ("stop_pct", stop, 0, 100),
+        ]
+        bad = [c for c in checks if not (c[2] <= c[1] <= c[3])]
+        if prop_qty is not None and prop_qty < 0:
+            errors.append(f"decision {i} ({sym}): proposed_qty {prop_qty} is out of range 0-inf")
+            continue
+        if act == "SELL":
+            # The desk sells proposed_qty or all held shares; size/stop/days are unused for a SELL, so an
+            # out-of-range value must not throw the exit away. Zero them (conviction: clamp) and leave a note.
+            for field, value, lo, hi in bad:
+                errors.append(f"note: decision {i} ({sym}): {field} {value} is out of range {lo}-{hi}; SELL kept")
+                if field == "conviction":
+                    conv = min(max(conv, 0.0), 1.0)
+                elif field == "size_pct":
+                    size = 0.0
+                elif field == "holding_days":
+                    days = 0
+                else:
+                    stop = 0.0
+        elif bad:
+            field, value, lo, hi = bad[0]
+            errors.append(f"decision {i} ({sym}): {field} {value} is out of range {lo}-{hi}")
             continue
         if act == "BUY":
             total = sum(x["size_pct"] for x in clean["decisions"] if x["action"] == "BUY")

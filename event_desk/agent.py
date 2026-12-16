@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v3.4"
+PROMPT_VERSION = "desk-agent-v3.5"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -193,6 +193,7 @@ or
                             "stop_pct": 0, "conviction": 0.0, "evidence": ["..."], "rationale": "<= 300 chars",
                             "playbook": "NEWS_MOMENTUM|TREND_PULLBACK|WATCH_CONFIRM|NONE"}}],
              "no_trade_reason": null}}}}
+For SELL, size_pct, stop_pct and holding_days are not used; set them to 0. The desk sells all held shares unless you give proposed_qty.
 
 Rules:
 - Basic PIT context (holdings, market_regime, macro_calendar, target vol/decay/suggested_max_pct, and target MTF 20MA)
