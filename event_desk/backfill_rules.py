@@ -6,7 +6,7 @@ import datetime as dt
 from decimal import Decimal
 
 from event_desk import calendar, exits, settings
-from event_desk.backfill_types import Bar, PositionState, Trigger
+from event_desk.backfill_types import Bar, PositionState, SimFill, Trigger
 from event_desk.ibkr import PAPER_PORT
 
 BAR_MINUTES = 5
@@ -154,3 +154,61 @@ def find_triggers(
 
     found.sort(key=lambda t: t.trigger_utc)
     return found
+
+
+def _session_rth_bars(bars_by_session: dict[str, list[Bar]], day: dt.date) -> list[Bar]:
+    return sorted((b for b in bars_by_session.get(day.isoformat(), []) if _is_rth_bar(b)), key=lambda b: b.start)
+
+
+def simulated_fill(
+    trigger_utc: dt.datetime,
+    decision_utc: dt.datetime,
+    bars_by_session: dict[str, list[Bar]],
+    gap_end: dt.datetime,
+) -> SimFill | None:
+    """Simulated price/time of an AI SELL decided at `decision_utc` (spec 5.8).
+
+    In RTH: open of the first bar starting at/after the decision, else the last bar's close at session close.
+    Outside RTH: open of the next session's first bar. None if the fill is at/after `gap_end` or bars are missing.
+    """
+    ny_day = decision_utc.astimezone(settings.NY).date()
+    fill: SimFill | None = None
+    if calendar.is_trading_day(ny_day):
+        open_utc, close_utc = calendar.session_bounds_utc(ny_day)
+        if open_utc <= decision_utc < close_utc:
+            bars = _session_rth_bars(bars_by_session, ny_day)
+            nxt = next((b for b in bars if b.start >= decision_utc), None)
+            if nxt is not None:
+                fill = SimFill(nxt.start, nxt.o, "next_5m_open")
+            elif bars:
+                fill = SimFill(bars[-1].start + dt.timedelta(minutes=BAR_MINUTES), bars[-1].c, "last_bar_close")
+            return None if fill is None or fill.fill_utc >= gap_end else fill
+        target = ny_day if decision_utc < open_utc else calendar.next_trading_day(ny_day)
+    else:
+        target = calendar.next_trading_day(ny_day)
+    bars = _session_rth_bars(bars_by_session, target)
+    if not bars:
+        return None
+    fill = SimFill(bars[0].start, bars[0].o, "next_session_open")
+    return None if fill.fill_utc >= gap_end else fill
+
+
+def sell_gate(
+    *,
+    symbol: str,
+    held: dict[str, Decimal],
+    already_sold: set[str],
+    tools_used: int,
+    require_tool: bool,
+    kill_switch_on: bool,
+) -> tuple[bool, str]:
+    """Decide whether an AI SELL during replay counts. Returns (ok, reason); reason is "" when ok."""
+    if held.get(symbol, Decimal(0)) <= 0:
+        return False, "NOT_HELD"
+    if symbol in already_sold:
+        return False, "ALREADY_SIMULATED"
+    if require_tool and tools_used <= 0:
+        return False, "NO_TOOL"
+    if kill_switch_on:
+        return False, "KILL_SWITCH"
+    return True, ""
