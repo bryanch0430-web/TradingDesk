@@ -91,11 +91,20 @@ def _spent(store: store_mod.DeskStore, symbols: set[str]) -> dict[tuple[str, str
 
 
 def capture_outage_state(
-    store: store_mod.DeskStore, cfg: dict, *, gap_start: dt.datetime, gap_end: dt.datetime, basis: str
+    store: store_mod.DeskStore,
+    cfg: dict,
+    *,
+    gap_start: dt.datetime,
+    gap_end: dt.datetime,
+    basis: str,
+    after_from: dt.datetime | None = None,
 ) -> OutageState:
-    """What the desk held, and its exit plan, just before the outage began."""
+    """What the desk held, and its exit plan, just before the outage began.
+
+    after_from: where to look for the first CONNECTED snapshot after the gap (default gap_end). The worker passes the
+    reconnect snapshot's time, so a live exit sold after reconnect is not read as a change made during the gap."""
     snapshot = store.last_connected_snapshot_at_or_before(gap_start) or {}
-    after = store.first_connected_snapshot_at_or_after(gap_end)
+    after = store.first_connected_snapshot_at_or_after(after_from if after_from is not None else gap_end)
     after_qty: dict[str, Decimal] | None = None
     if after is not None:
         after_qty = {}

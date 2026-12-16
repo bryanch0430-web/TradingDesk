@@ -52,12 +52,13 @@ class FakeExecutor:
     def __init__(self, snap_time=NOW):
         self.reconcile_results: list[dict] = []
         self.snap_time = snap_time
+        self.qty = 79
 
     def reconcile_orders(self, store):
         return self.reconcile_results.pop(0) if self.reconcile_results else {"status": "NO_OPEN_ORDERS"}
 
     def fetch_snapshot(self, probe_writable=False):
-        return _snap(self.snap_time - dt.timedelta(seconds=5))
+        return _snap(self.snap_time - dt.timedelta(seconds=5), qty=self.qty)
 
     def submit_order(self, *_a, **_k):  # pragma: no cover - nothing here may trade
         raise AssertionError("the backfill path must never submit an order")
@@ -109,17 +110,18 @@ def _setup(tmp_path, monkeypatch, *, cfg=None, heartbeat=HEARTBEAT, latest=None,
     monkeypatch.setattr(worker.backfill, "run_backfill", fake_run_backfill)
 
     ex = FakeExecutor()
+    now = [NOW]
     w = worker.DeskWorker(
         cfg=cfg or _cfg(),
         store=store,
         market_data=MarketDataService(store=store, daily_bars_override={}),
         executor=ex,
         llm_caller=lambda *_a, **_k: {"text": "{}", "models": ["test"]},
-        clock=lambda: NOW,
+        clock=lambda: now[0],
         kill_switch_path=tmp_path / "STOP_ORDERS",
         baseline_path=tmp_path / "paper_baseline.json",
     )
-    return SimpleNamespace(store=store, w=w, ex=ex, order=order, captures=captures, runs=runs)
+    return SimpleNamespace(store=store, w=w, ex=ex, order=order, captures=captures, runs=runs, now=now)
 
 
 def _drain(w):
@@ -154,6 +156,7 @@ def test_backfill_starts_after_reconcile(tmp_path, monkeypatch):
 
     t.w.check_exits_once()
     assert t.runs == [] and not t.w._bf_jobs  # nothing submitted by the exit poll itself
+    assert t.store.get_heartbeat() == HEARTBEAT  # held while the gap is pending
 
     t.ex.reconcile_results = [{"checked": 1, "error": "IB Gateway not reachable"}]
     t.w.reconcile_once()  # did not complete: the gap stays pending
@@ -168,7 +171,8 @@ def test_backfill_starts_after_reconcile(tmp_path, monkeypatch):
     _drain(t.w)
     assert len(t.runs) == 1
 
-    t.w.check_exits_once()  # heartbeat is fresh now: no second gap, no second run
+    t.w.check_exits_once()  # handed over: the heartbeat advances, no second run
+    assert t.store.get_heartbeat() == NOW
     t.w.reconcile_once()
     _drain(t.w)
     assert len(t.runs) == 1
@@ -220,14 +224,14 @@ def test_backfill_runs_off_main_thread(tmp_path, monkeypatch):
     ],
 )
 def test_heartbeat_set_only_when_connected(tmp_path, monkeypatch, latest, expect_set):
-    t = _setup(tmp_path, monkeypatch, latest=latest)
+    recent = NOW - dt.timedelta(minutes=1)  # no gap: only the heartbeat rule is under test
+    t = _setup(tmp_path, monkeypatch, heartbeat=recent, latest=latest)
 
     assert t.w.check_exits_once() == [{"exit": "checked"}]
 
-    assert t.store.get_heartbeat() == (NOW if expect_set else HEARTBEAT)
-    if not expect_set:  # not reconnected yet: no gap, no capture
-        t.w.reconcile_once()
-        assert t.captures == [] and t.runs == []
+    assert t.store.get_heartbeat() == (NOW if expect_set else recent)
+    t.w.reconcile_once()
+    assert t.runs == [] and not t.w._bf_pending
     _drain(t.w)
 
 
@@ -253,9 +257,10 @@ def test_backfill_errors_never_break_exits(tmp_path, monkeypatch):
 
     assert t.w.check_exits_once() == [{"exit": "checked"}]
     assert t.w.reconcile_once() == {"status": "NO_OPEN_ORDERS"}
+    assert t.w.check_exits_once() == [{"exit": "checked"}]
     _drain(t.w)
     assert t.runs == []
-    assert t.store.get_heartbeat() == NOW
+    assert t.store.get_heartbeat() == HEARTBEAT  # held: a restart finds the same gap again
 
 
 def test_cli_backfill_registered(monkeypatch, capsys):
@@ -268,30 +273,96 @@ def test_cli_backfill_registered(monkeypatch, capsys):
     assert "python -m event_desk backfill" in (desk_cli.__doc__ or "")
 
 
-def test_same_gap_seen_twice_runs_once_with_first_peaks(tmp_path, monkeypatch, caplog):
+def test_pending_gap_holds_heartbeat_and_runs_once_with_first_peaks(tmp_path, monkeypatch, caplog):
     t = _setup(tmp_path, monkeypatch)
-    real_set = t.store.set_heartbeat
-    calls = {"n": 0}
-
-    def flaky_set(now_utc):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise RuntimeError("db busy")
-        real_set(now_utc)
-
-    monkeypatch.setattr(t.store, "set_heartbeat", flaky_set)
 
     with caplog.at_level(logging.INFO, logger="event_desk.worker"):
-        assert t.w.check_exits_once() == [{"exit": "checked"}]  # heartbeat write fails: the old one stays
-        assert t.w.check_exits_once() == [{"exit": "checked"}]  # same outage seen again after the watermark moved
+        assert t.w.check_exits_once() == [{"exit": "checked"}]
+        assert t.store.get_heartbeat() == HEARTBEAT
+        t.now[0] = NOW + dt.timedelta(seconds=20)
+        assert t.w.check_exits_once() == [{"exit": "checked"}]  # same outage again, after the watermark moved
+        assert t.store.get_heartbeat() == HEARTBEAT
         t.w.reconcile_once()
         _drain(t.w)
+        t.w.check_exits_once()
 
     gap_lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("downtime gap detected:")]
     assert gap_lines == [f"downtime gap detected: start={HEARTBEAT.isoformat()} end={NOW.isoformat()} basis=heartbeat"]
     assert len(t.runs) == 1
+    state = t.runs[0]["state"]
+    assert state.gap_end == NOW
+    assert [(p.symbol, p.peak) for p in state.positions] == [("FAZ", Decimal("45"))]
+    assert t.store.get_heartbeat() == NOW + dt.timedelta(seconds=20)
+
+
+def test_restart_with_stale_snapshot_keeps_peak(tmp_path, monkeypatch):
+    # worker restarted after being down: the latest stored snapshot is the pre-outage one
+    t = _setup(tmp_path, monkeypatch, latest=_snap(HEARTBEAT - dt.timedelta(seconds=30)))
+    t.w.check_exits_once()  # not connected: peaks stashed before this exit check rewrites the watermark
+    assert t.w._bf_pending == []
+    t.w.reconcile_once()  # saves a fresh CONNECTED snapshot; nothing pending yet
+    t.w.check_exits_once()  # connected: gap detected with the stashed peaks
+    t.w.reconcile_once()
+    _drain(t.w)
+
+    assert len(t.runs) == 1
     assert [(p.symbol, p.peak) for p in t.runs[0]["state"].positions] == [("FAZ", Decimal("45"))]
-    assert t.store.get_heartbeat() == NOW
+
+
+def test_after_gap_snapshot_is_the_reconnect_one(tmp_path, monkeypatch):
+    t = _setup(tmp_path, monkeypatch)
+    t.w.check_exits_once()  # detects with the reconnect snapshot taken at NOW-30s (79 shares)
+    # the live exit then sells the shares; the next snapshots (after gap_end) show 0
+    t.store.save_holdings_snapshot(_snap(NOW + dt.timedelta(seconds=60), qty=0))
+    t.now[0] = NOW + dt.timedelta(seconds=90)
+    t.ex.snap_time, t.ex.qty = t.now[0], 0
+    t.w.reconcile_once()
+    _drain(t.w)
+
+    assert len(t.runs) == 1
+    state = t.runs[0]["state"]
+    assert state.skipped == {}  # not REAL_POSITION_CHANGED: that sale came after reconnect
+    assert [p.symbol for p in state.positions] == ["FAZ"]
+
+
+def test_capture_raises_once_gap_retried(tmp_path, monkeypatch, caplog):
+    t = _setup(tmp_path, monkeypatch)
+    real_capture = worker.backfill_state.capture_outage_state
+    calls = {"n": 0}
+
+    def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("db busy")
+        return real_capture(*a, **k)
+
+    monkeypatch.setattr(worker.backfill_state, "capture_outage_state", flaky)
+
+    with caplog.at_level(logging.INFO, logger="event_desk.worker"):
+        assert t.w.check_exits_once() == [{"exit": "checked"}]  # capture fails: not marked seen, heartbeat held
+        assert t.store.get_heartbeat() == HEARTBEAT
+        assert t.w._bf_seen == set() and t.w._bf_pending == []
+        t.w.reconcile_once()
+        assert t.runs == []
+        assert t.w.check_exits_once() == [{"exit": "checked"}]  # retried
+        assert len(t.w._bf_pending) == 1
+        t.w.reconcile_once()
+        _drain(t.w)
+
+    assert len(t.runs) == 1
+    assert sum("gap capture failed" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_long_pending_gap_logged_once(tmp_path, monkeypatch, caplog):
+    t = _setup(tmp_path, monkeypatch)
+    t.w.check_exits_once()
+    t.ex.reconcile_results = [{"error": "IB Gateway not reachable"}] * 12
+    with caplog.at_level(logging.WARNING, logger="event_desk.worker"):
+        for _ in range(12):
+            t.w.reconcile_once()
+    waits = [r.getMessage() for r in caplog.records if "still waiting" in r.getMessage()]
+    assert waits == ["downtime backfill out_20261216T140000Z: still waiting after 11 reconciles (none reached IB Gateway with a fresh snapshot)"]
+    assert t.runs == [] and len(t.w._bf_pending) == 1
 
 
 def test_run_forever_submits_after_its_reconcile_and_shuts_the_pool(tmp_path, monkeypatch):
