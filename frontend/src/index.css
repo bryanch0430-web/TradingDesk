@@ -732,7 +732,7 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
   opacity: 0.6;
   border-style: dashed;
 }
-.trade-timeline-role { white-space: normal; }
+.trade-timeline-role.chip { max-width: 100%; }
 .trade-timeline-row {
   display: flex;
   flex-wrap: wrap;
