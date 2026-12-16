@@ -16,13 +16,37 @@ import os
 import sys
 import threading
 import time
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
-from event_desk import agent, analytics, calendar, data, exits, ibkr, kline, llm, macro, mtf, news, risk, risk_review, settings, taxonomy, watches
+from event_desk import (
+    agent,
+    analytics,
+    backfill_rules,
+    calendar,
+    data,
+    exits,
+    ibkr,
+    kline,
+    llm,
+    macro,
+    mtf,
+    news,
+    release_guard,
+    risk,
+    risk_review,
+    settings,
+    taxonomy,
+    trades,
+    watches,
+)
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
 
 logger = logging.getLogger(__name__)
+
+BACKFILL_CLOSE_SNAPSHOT_MAX_AGE_S = 120  # §5.13: a close order is never sized from an older or disconnected snapshot
+BACKFILL_CLOSE_REASON = "BACKFILL_CLOSE"
 
 
 def configure_logging(log_dir: Path | None = None) -> logging.Logger:
@@ -78,6 +102,37 @@ def _event_log_line(
     )
 
 
+def _bf_dec(val) -> Decimal:
+    try:
+        return Decimal(str(val)) if val is not None else Decimal("0")
+    except ArithmeticError:
+        return Decimal("0")
+
+
+def _bf_held_qty(sym: str, snap: dict) -> Decimal:
+    """Shares of sym IBKR holds in the snapshot (0 when absent)."""
+    for p in snap.get("positions") or []:
+        if str(p.get("symbol") or "").upper() == sym and p.get("sec_type", "STK") == "STK":
+            return _bf_dec(p.get("quantity"))
+    return Decimal("0")
+
+
+def _bf_working_sell_qty(sym: str, store: store_mod.DeskStore, snap: dict) -> Decimal:
+    """SELL quantity already working for sym: active desk SELLs (remaining) plus broker open SELLs the desk does not
+    track as active (mirrors the reservation sum in store.reserve_and_create_order)."""
+    active = store.list_orders(statuses=store_mod.ACTIVE_ORDER_STATUSES, symbol=sym, limit=500)
+    refs = {str(o.get("order_ref") or "") for o in active}
+    total = sum((_bf_dec(o.get("remaining_qty")) for o in active if o.get("action") == "SELL"), Decimal("0"))
+    for bo in snap.get("open_orders") or []:
+        if str(bo.get("symbol") or "").upper() != sym or str(bo.get("action") or "").upper() != "SELL":
+            continue
+        ref = str(bo.get("order_ref") or "")
+        if ref and ref in refs:
+            continue
+        total += _bf_dec(bo.get("quantity"))
+    return total
+
+
 class DeskWorker:
     def __init__(
         self,
@@ -111,6 +166,9 @@ class DeskWorker:
         self._sec_http_state: dict[str, dict[str, str]] = {}
         self._massive_cursor: int = 0
         self._finnhub_cursor: int = 0
+        # §5.13 close orders stay disarmed until run_forever(no_submit=False) arms them (fail closed)
+        self._no_submit: bool = True
+        self._bf_close_notes: set[str] = set()
 
     def _default_llm_caller(self):
         return llm.make_caller(self.cfg)
@@ -529,7 +587,7 @@ class DeskWorker:
 
     def check_exits_once(self) -> list[dict]:
         snap = self.store.latest_holdings_snapshot() or self.refresh_holdings_snapshot(probe_writable=False)
-        return exits.check_position_exits(
+        result = exits.check_position_exits(
             holdings_snapshot=snap,
             store=self.store,
             market_data=self.market_data,
@@ -537,6 +595,221 @@ class DeskWorker:
             now_utc=self.clock(),
             is_replay=False,
         )
+        try:
+            self.send_backfill_closes_once()
+        except Exception:  # §5.13 must never break the exit check; the next poll re-evaluates from stored state
+            logger.exception("backfill close pass failed")
+        return result
+
+    def _bf_close_note(self, msg: str, level: int = logging.INFO) -> None:
+        """Log a §5.13 hold-back reason once per worker run (the exit poll repeats every ~20 s)."""
+        if msg not in self._bf_close_notes:
+            self._bf_close_notes.add(msg)
+            logger.log(level, "backfill close: %s", msg)
+
+    def _bf_close_allowed_by_config(self) -> bool:
+        """§5.13 testing mode: backfill on, paper port, execution.mode exactly paper_submit, not --no-submit, an
+        executor and a DU paper account. Anything else (missing keys included) is off."""
+        if not backfill_rules.backfill_enabled(self.cfg):
+            return False
+        if (self.cfg.get("execution") or {}).get("mode") != "paper_submit":
+            return False
+        if self._no_submit or self.executor is None:
+            return False
+        return settings.configured_paper_account(self.cfg).startswith("DU")
+
+    @staticmethod
+    def _bf_close_snapshot_block(snap: dict | None, now_utc: dt.datetime) -> str | None:
+        """Why the latest holdings snapshot cannot size a close order, or None when it is CONNECTED, writable and fresh."""
+        if not snap:
+            return "no holdings snapshot yet"
+        if snap.get("source") != "ibkr_paper":
+            return "holdings snapshot is not from IBKR paper"
+        if str(snap.get("connection_status") or "") != "CONNECTED":
+            return "holdings snapshot is not CONNECTED"
+        if snap.get("readonly_only"):
+            return "IB Gateway is read-only"
+        try:
+            if int(snap.get("port") or 0) != ibkr.PAPER_PORT:
+                return "holdings snapshot is not from the paper port"
+            age_s = (now_utc - settings.parse_utc(snap["taken_utc"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            return "holdings snapshot time is unreadable"
+        if age_s > BACKFILL_CLOSE_SNAPSHOT_MAX_AGE_S:
+            return f"holdings snapshot is older than {BACKFILL_CLOSE_SNAPSHOT_MAX_AGE_S} s"
+        return None
+
+    def send_backfill_closes_once(self) -> list[dict]:
+        """§5.13 (testing mode only): one MKT/OPG SELL for the next session per APPLIED downtime exit whose simulated
+        quantity real SELL fills have not matched yet, capped at held minus working SELLs.
+
+        Every gate fails closed (sends nothing): config, --no-submit, kill switch, snapshot CONNECTED / writable /
+        <= 120 s, unreadable fill times, regular hours (the live AI may still sell; the order waits for the close)."""
+        if not self._bf_close_allowed_by_config():
+            return []
+        rows = self.store.list_downtime_exits(("APPLIED",))
+        if not any(not r.get("close_order_ref") for r in rows):
+            return []
+        sent: list[dict] = []
+        with self._exec_lock:
+            now_utc = self.clock()
+            if self.kill_switch_path.exists():
+                self._bf_close_note(f"kill switch on ({self.kill_switch_path.name}); no close order sent", logging.WARNING)
+                return []
+            snap = self.store.latest_holdings_snapshot()
+            why = self._bf_close_snapshot_block(snap, now_utc)
+            if why:
+                self._bf_close_note(f"{why}; retrying on the next poll")
+                return []
+            fills, bad_times = trades.split_fills(self.store.list_fills())
+            if bad_times:
+                self._bf_close_note(f"{bad_times} fill(s) have unreadable times; no close order sent", logging.WARNING)
+                return []
+            unmatched = trades.backfill_unmatched(fills, rows)
+            cutoff_min = int((self.cfg.get("execution") or {}).get("moo_cutoff_minutes_before_open", 5))
+            sess = calendar.session_info(now_utc, moo_cutoff_minutes=cutoff_min)
+            if sess["session"] == "RTH":
+                self._bf_close_note("regular hours; the close order waits for the session close")
+                return []
+            target = dt.date.fromisoformat(sess["next_moo_session_date"])
+            cutoff_dt = calendar.moo_cutoff_utc(target, cutoff_min)
+            if now_utc > cutoff_dt:  # session_info already rolls past the cutoff; never aim at a closed auction
+                target = calendar.next_trading_day(target, inclusive=False)
+                cutoff_dt = calendar.moo_cutoff_utc(target, cutoff_min)
+            for row in rows:
+                if row.get("close_order_ref"):
+                    continue
+                try:
+                    res = self._send_one_backfill_close(row, unmatched, snap, now_utc, target, cutoff_dt)
+                except Exception:
+                    logger.exception("backfill close failed for downtime exit %s", row.get("id"))
+                    continue
+                if res is not None:
+                    sent.append(res)
+            if sent:
+                with self._snap_lock:
+                    self._last_holdings_snap = None
+        return sent
+
+    def _send_one_backfill_close(
+        self,
+        row: dict,
+        unmatched: dict[int, Decimal],
+        snap: dict,
+        now_utc: dt.datetime,
+        target: dt.date,
+        cutoff_dt: dt.datetime,
+    ) -> dict | None:
+        """Create, record and submit one close order; caller holds self._exec_lock. None when nothing was sent."""
+        row_id = int(row["id"])
+        sym = str(row.get("symbol") or "").upper()
+        research_id = str(row.get("research_id") or "").strip()
+        if not sym or not research_id:
+            self._bf_close_note(f"downtime exit {row_id} has no symbol or research_id; skipped", logging.WARNING)
+            return None
+        if release_guard.is_excluded(sym):
+            self._bf_close_note(f"downtime exit {row_id}: symbol excluded by the release rule; skipped", logging.WARNING)
+            return None
+        order_ref = f"desk:{research_id}:{sym}:SELL"
+        intent_key = f"backfill_close:{row_id}"
+        existing = self.store.get_order(order_ref)
+        if existing is not None:  # a lost row update: adopt the order, never create or send a second one
+            if existing.get("intent_key") == intent_key:
+                self.store.update_downtime_exit(row_id, close_order_ref=order_ref, close_status=existing.get("status"))
+            else:
+                self._bf_close_note(f"downtime exit {row_id}: order ref {order_ref} belongs to another order; skipped", logging.WARNING)
+            return None
+
+        left = unmatched.get(row_id)
+        if left is None or left <= 0:
+            return None
+        room = _bf_held_qty(sym, snap) - _bf_working_sell_qty(sym, self.store, snap)
+        qty = int(min(left, room).to_integral_value(rounding=ROUND_DOWN)) if room > 0 else 0
+        if qty < 1:
+            return None
+        if self.kill_switch_path.exists():
+            self._bf_close_note(f"kill switch on ({self.kill_switch_path.name}); no close order sent", logging.WARNING)
+            return None
+
+        expected_acct = settings.configured_paper_account(self.cfg)
+        ref_price = self._bf_close_ref_price(sym, now_utc)
+        vals = snap.get("values") or {}
+        risk_row = {
+            "risk_id": store_mod.new_id("risk"),
+            "research_id": research_id,
+            "event_id": f"ev_bf_close_{row_id}",  # backfill runs have no events row
+            "intent_key": intent_key,
+            "symbol": sym,
+            "action": "SELL",
+            "execution_policy": "NEXT_SESSION_MOO",
+            "checked_utc": now_utc,
+            "reasons": [BACKFILL_CLOSE_REASON],
+            "ref_price": str(ref_price) if ref_price is not None else None,
+            "limit_price": None,
+            "quote_snapshot": None,
+            "account_snapshot": {"account": snap.get("account"), "taken_utc": snap.get("taken_utc")},
+            "expires_utc": cutoff_dt,
+        }
+        res = self.store.reserve_and_create_order(
+            risk_row=risk_row,
+            intent_key=intent_key,
+            order_ref=order_ref,
+            account_masked=str(snap.get("account") or ibkr.mask(expected_acct)),
+            port=ibkr.PAPER_PORT,
+            symbol=sym,
+            action="SELL",
+            order_type="MKT",
+            tif="OPG",
+            sizing_price=ref_price if ref_price is not None else Decimal("0"),
+            decision_ref_price=ref_price,
+            limit_price=None,
+            nlv=_bf_dec(vals.get("NetLiquidation")),
+            available_funds=_bf_dec(vals.get("AvailableFunds")),
+            held_qty=_bf_held_qty(sym, snap),
+            broker_open_orders=snap.get("open_orders") or [],
+            requested_size_pct=Decimal("0"),
+            proposed_qty=qty,  # always >= 1 here: a falsy proposed_qty would mean "sell everything held"
+            max_symbol_pct=int((self.cfg.get("llm") or {}).get("max_position_pct", 25)),
+            max_total_buy_pct=int(llm.MAX_TOTAL_BUY_PCT),
+            now_utc=now_utc,
+            cancel_after_utc=None,
+            target_session_date=target.isoformat(),
+            is_replay=False,
+        )
+        order = res.get("order")
+        if not res.get("approved") or order is None:
+            status = (res.get("risk") or {}).get("decision_status")
+            self._bf_close_note(f"downtime exit {row_id}: close order not created ({status})", logging.WARNING)
+            return None
+        self.store.update_downtime_exit(row_id, close_order_ref=order_ref, close_status=order["status"])
+        logger.info("backfill close %s qty=%s session=%s", sym, qty, target.isoformat())
+        try:
+            out = self.executor.submit_order(order, self.store)
+        except Exception:
+            logger.exception("backfill close %s submit failed; the order is left to reconciliation and never re-sent", sym)
+            cur = self.store.get_order(order_ref) or {}
+            self.store.update_downtime_exit(row_id, close_status=cur.get("status") or order["status"])
+            return None
+        status = (out or {}).get("status") or (self.store.get_order(order_ref) or {}).get("status")
+        self.store.update_downtime_exit(row_id, close_status=status)
+        return {
+            "row_id": row_id,
+            "symbol": sym,
+            "order_ref": order_ref,
+            "quantity": qty,
+            "session": target.isoformat(),
+            "status": status,
+        }
+
+    def _bf_close_ref_price(self, sym: str, now_utc: dt.datetime) -> Decimal | None:
+        """Last daily close, kept on the risk row for the record only (an OPG market order carries no price)."""
+        try:
+            bars = self.market_data.get_daily_bars(sym, as_of_date=now_utc.astimezone(settings.NY).date())
+        except Exception:
+            return None
+        if bars and bars[-1].c > 0:
+            return Decimal(str(bars[-1].c))
+        return None
 
     def refresh_daily_prices_once(self, symbols: list[str] | None = None, fetcher=None) -> dict:
         """Download any stale or missing daily bars up to latest closed XNYS session."""
@@ -584,6 +857,7 @@ class DeskWorker:
         reconcile_every = int(wcfg.get("reconcile_interval_seconds", 15))
         exits_every = int(wcfg.get("exits_poll_seconds", 20))
         stale_secs = agent.stale_cutoff_seconds(self.cfg)
+        self._no_submit = bool(no_submit)  # §5.13 close orders follow the worker's --no-submit flag
         last_rss: float | None = None
         last_sec: float | None = None
         last_finnhub: float | None = None
