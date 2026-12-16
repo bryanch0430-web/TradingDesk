@@ -41,6 +41,8 @@ def test_1215_faz_only_eod():
         ("EOD_EXIT", dt.datetime(2026, 12, 15, 20, 45, tzinfo=UTC), "2026-12-15")
     ]
     assert isinstance(trig[0], Trigger)
+    assert trig[0].mark_price == D("40.1")
+    assert trig[0].peak == D("40.45")
 
 
 def _gap(a=dt.datetime(2026, 12, 15, 18, 0, tzinfo=UTC), b=dt.datetime(2026, 12, 15, 21, 0, tzinfo=UTC)):
@@ -84,8 +86,10 @@ def test_spent_reason_skipped_only_if_before_trigger():
     t0 = dt.datetime(2026, 12, 15, 19, 0, tzinfo=UTC)
     hit = [Bar(t0, D("40"), D("40"), D("38.9"), D("39"), "5m")]
     spxu = _pos(sym="SPXU", hd=5, side="SHORT", peak=None, cost="40", stop=2.5)
-    spent = {("SPXU", "STOP_LOSS", "2026-12-15"): dt.datetime(2026, 12, 15, 18, 7, 43, tzinfo=UTC)}
-    assert find_triggers(spxu, hit, **_gap(), cfg=CFG, spent=spent, peak=D("40")) == []
+    trail_hit = [Bar(t0, D("43"), D("43"), D("41.5"), D("42"), "5m")]
+    spent = {("SPXU", "TRAILING_STOP", "2026-12-15"): dt.datetime(2026, 12, 15, 18, 7, 43, tzinfo=UTC)}
+    assert find_triggers(spxu, trail_hit, **_gap(), cfg=NO_TP, spent=spent, peak=D("43")) == []
+    assert [t.reason for t in find_triggers(spxu, trail_hit, **_gap(), cfg=NO_TP, spent={}, peak=D("43"))] == ["TRAILING_STOP"]
     faz = _pos(sym="FAZ", hd=5, side="SHORT", peak=None, cost="40", stop=2.5)
     spent2 = {("FAZ", "STOP_LOSS", "2026-12-15"): dt.datetime(2026, 12, 16, 4, 38, tzinfo=UTC)}
     trig = find_triggers(faz, hit, **_gap(), cfg=CFG, spent=spent2, peak=D("40"))
@@ -156,3 +160,97 @@ def test_initial_peak():
             Bar(t + dt.timedelta(minutes=5), D("40"), D("42"), D("39"), D("41"), "5m")]
     assert initial_peak(pos, bars) == D("42")
     assert initial_peak(pos, []) == D("40")
+
+
+def test_eod_and_time_stop_peak_is_point_in_time():
+    pos = _pos(side="LONG", hd=1, peak=None, cost="40", entry=dt.datetime(2026, 12, 15, 15, 0, tzinfo=UTC))
+    late = Bar(dt.datetime(2026, 12, 15, 20, 50, tzinfo=UTC), D("41"), D("60"), D("41"), D("41"), "5m")
+    early = Bar(dt.datetime(2026, 12, 15, 19, 0, tzinfo=UTC), D("41"), D("42"), D("41"), D("41.5"), "5m")
+    trig = find_triggers(
+        pos, [early, late], gap_start=dt.datetime(2026, 12, 15, 18, 0, tzinfo=UTC),
+        gap_end=dt.datetime(2026, 12, 16, 15, 0, tzinfo=UTC), cfg=NO_TP, spent={}, peak=D("40"),
+    )
+    by = {t.reason: t for t in trig}
+    assert by["EOD_EXIT"].peak == D("42")
+    assert by["EOD_EXIT"].mark_price == D("41.5")
+    assert by["TIME_STOP"].peak == D("60")  # Tuesday midnight comes after the 60 high
+
+
+def test_time_stop_monday_peak_excludes_tuesday_high():
+    pos = _pos(side="LONG", hd=1, peak=None, cost="40", entry=dt.datetime(2026, 12, 11, 16, 0, tzinfo=UTC))
+    tue = Bar(dt.datetime(2026, 12, 15, 15, 0, tzinfo=UTC), D("41"), D("70"), D("41"), D("41"), "5m")
+    trig = find_triggers(
+        pos, [tue], gap_start=dt.datetime(2026, 12, 11, 18, 0, tzinfo=UTC),
+        gap_end=dt.datetime(2026, 12, 15, 21, 0, tzinfo=UTC),
+        cfg={"profitability": {"eod_exit_minutes_before_close": 0}}, spent={}, peak=D("40"),
+    )
+    mon = [t for t in trig if t.ny_date == "2026-12-14"][0]
+    assert mon.peak == D("40")
+
+
+def test_non_rth_bars_ignored_for_mark_and_initial_peak():
+    pos = _pos(side="LONG", hd=1, peak=None, cost="40", entry=dt.datetime(2026, 12, 15, 15, 0, tzinfo=UTC))
+    ext = Bar(dt.datetime(2026, 12, 15, 20, 40, tzinfo=UTC), D("41"), D("41"), D("41"), D("41"), "5m")
+    rth = Bar(dt.datetime(2026, 12, 15, 20, 35, tzinfo=UTC), D("40.5"), D("40.6"), D("40.4"), D("40.5"), "5m")
+    after = Bar(dt.datetime(2026, 12, 15, 21, 30, tzinfo=UTC), D("99"), D("99"), D("99"), D("99"), "5m")  # after close
+    trig = find_triggers(
+        pos, [rth, ext, after], gap_start=dt.datetime(2026, 12, 15, 18, 0, tzinfo=UTC),
+        gap_end=dt.datetime(2026, 12, 15, 23, 0, tzinfo=UTC), cfg=NO_TP, spent={}, peak=D("40"),
+    )
+    assert trig[0].mark_price == D("41")  # the 20:40 bar is RTH and ended by 20:45; the post-close print is ignored
+    pre = Bar(dt.datetime(2026, 12, 15, 13, 0, tzinfo=UTC), D("1"), D("90"), D("1"), D("1"), "5m")
+    assert initial_peak(pos, [pre, after]) == D("40")
+
+
+def test_last_close_ignores_extended_hours():
+    pos = _pos(side="LONG", hd=1, peak=None, cost="40", entry=dt.datetime(2026, 12, 15, 15, 0, tzinfo=UTC))
+    rth = Bar(dt.datetime(2026, 12, 15, 20, 35, tzinfo=UTC), D("40.5"), D("40.6"), D("40.4"), D("40.5"), "5m")
+    ext = Bar(dt.datetime(2026, 12, 15, 13, 0, tzinfo=UTC), D("7"), D("7"), D("7"), D("7"), "5m")
+    trig = find_triggers(
+        pos, [rth, ext], gap_start=dt.datetime(2026, 12, 15, 12, 0, tzinfo=UTC),
+        gap_end=dt.datetime(2026, 12, 15, 23, 0, tzinfo=UTC), cfg=NO_TP, spent={}, peak=D("40"),
+    )
+    assert trig[0].reason == "EOD_EXIT" and trig[0].mark_price == D("40.5")
+
+
+def test_eod_when_gap_starts_inside_window():
+    pos = _pos(side="LONG", hd=1, peak=None, cost="40", entry=dt.datetime(2026, 12, 15, 15, 0, tzinfo=UTC))
+    gs = dt.datetime(2026, 12, 15, 20, 46, tzinfo=UTC)  # 15:46 NY
+    trig = find_triggers(pos, [], gap_start=gs, gap_end=dt.datetime(2026, 12, 16, 4, 0, tzinfo=UTC), cfg=CFG, spent={}, peak=D("40"))
+    assert [(t.reason, t.trigger_utc) for t in trig] == [("EOD_EXIT", gs)]
+    gs2 = dt.datetime(2026, 12, 15, 20, 58, tzinfo=UTC)  # past the window end (20:58)
+    assert find_triggers(pos, [], gap_start=gs2, gap_end=dt.datetime(2026, 12, 16, 4, 0, tzinfo=UTC), cfg=CFG, spent={}, peak=D("40")) == []
+
+
+def test_spent_at_exact_trigger_time_is_skipped():
+    pos = _pos(side="LONG", hd=5, peak=None, cost="40", stop=2.5)
+    t0 = dt.datetime(2026, 12, 15, 19, 0, tzinfo=UTC)
+    hit = [Bar(t0, D("40"), D("40"), D("38.9"), D("39"), "5m")]
+    key = ("FAZ", "STOP_LOSS", "2026-12-15")
+    t_end = t0 + dt.timedelta(minutes=5)
+    assert find_triggers(pos, hit, **_gap(), cfg=CFG, spent={key: t_end}, peak=D("40")) == []
+    one_later = find_triggers(pos, hit, **_gap(), cfg=CFG, spent={key: t_end + dt.timedelta(seconds=1)}, peak=D("40"))
+    assert [t.reason for t in one_later] == ["STOP_LOSS"]
+
+
+def test_no_entry_record_skips_time_based_exits_only():
+    base = _pos(side="LONG", hd=1, peak=None, cost="40", entry=dt.datetime(2026, 12, 15, 18, 0, tzinfo=UTC))
+    pos = PositionState(**{**base.__dict__, "entry_order_ref": ""})
+    bar = Bar(dt.datetime(2026, 12, 15, 19, 0, tzinfo=UTC), D("40"), D("40"), D("38.9"), D("39"), "5m")
+    trig = find_triggers(pos, [bar], **_gap(b=dt.datetime(2026, 12, 16, 15, 0, tzinfo=UTC)), cfg=CFG, spent={}, peak=D("40"))
+    assert [t.reason for t in trig] == ["STOP_LOSS"]
+
+
+def test_same_bar_order_stop_before_take_profit():
+    pos = _pos(side="LONG", hd=5, peak=None, cost="40", stop=2.5)
+    wild = Bar(dt.datetime(2026, 12, 15, 19, 0, tzinfo=UTC), D("40"), D("50"), D("38"), D("45"), "5m")
+    trig = find_triggers(pos, [wild], **_gap(), cfg=CFG, spent={}, peak=D("40"))
+    assert [t.reason for t in trig] == ["STOP_LOSS", "TAKE_PROFIT"]
+
+
+def test_same_timestamp_price_trigger_before_eod():
+    pos = _pos(side="LONG", hd=1, peak=None, cost="40", stop=2.5, entry=dt.datetime(2026, 12, 15, 15, 0, tzinfo=UTC))
+    bar = Bar(dt.datetime(2026, 12, 15, 20, 40, tzinfo=UTC), D("40"), D("40"), D("38.9"), D("39"), "5m")  # ends 20:45
+    trig = find_triggers(pos, [bar], **_gap(), cfg=CFG, spent={}, peak=D("40"))
+    assert [t.reason for t in trig] == ["STOP_LOSS", "EOD_EXIT"]
+    assert trig[0].trigger_utc == trig[1].trigger_utc

@@ -46,7 +46,7 @@ def initial_peak(pos: PositionState, bars_before_gap: list[Bar]) -> Decimal:
         return pos.peak
     peak = pos.avg_cost
     for b in bars_before_gap:
-        if b.start >= pos.entry_utc and b.h > peak:
+        if b.start >= pos.entry_utc and _is_rth_bar(b) and b.h > peak:
             peak = b.h
     return peak
 
@@ -63,7 +63,7 @@ def _last_close(bars: list[Bar], at: dt.datetime, fallback: Decimal) -> Decimal:
     """Close of the latest bar that had ended by `at` (the replay's stand-in for a mark when no bar triggered)."""
     best: Bar | None = None
     for b in bars:
-        if b.start + dt.timedelta(minutes=BAR_MINUTES) <= at and (best is None or b.start > best.start):
+        if b.start + dt.timedelta(minutes=BAR_MINUTES) <= at and _is_rth_bar(b) and (best is None or b.start > best.start):
             best = b
     return best.c if best else fallback
 
@@ -83,6 +83,7 @@ def find_triggers(
     stop_pct = exits._effective_stop_pct({"stop_pct": pos.stop_pct}, default_stop)
     max_days = exits._max_holding_days({"holding_days": pos.holding_days}, pos.side, inverse_cap)
     cost = pos.avg_cost
+    start_peak = peak
     step = dt.timedelta(minutes=BAR_MINUTES)
     found: list[Trigger] = []
     seen: set[tuple[str, str]] = set()
@@ -92,7 +93,7 @@ def find_triggers(
         if key in seen:
             return
         sp = spent.get((pos.symbol, reason, ny_day.isoformat()))
-        if sp is not None and sp < when:
+        if sp is not None and sp <= when:
             return
         seen.add(key)
         found.append(Trigger(pos.symbol, reason, ny_day.isoformat(), when, mark, peak_now, detail))
@@ -118,26 +119,35 @@ def find_triggers(
             if b.h > peak:
                 peak = b.h
 
+    def peak_at(when: dt.datetime) -> Decimal:
+        # the peak known at `when`: the starting peak plus RTH gap bars already complete by then
+        pk = start_peak
+        for b in bars:
+            if b.start >= gap_start and b.start + step <= when and _is_rth_bar(b) and b.h > pk:
+                pk = b.h
+        return pk
+
     entry_day = pos.entry_utc.astimezone(settings.NY).date()
     lead = exits._eod_lead_minutes(cfg)
     last_day = exits._last_planned_day(pos.entry_utc, max_days) if max_days > 0 else None
     day = gap_start.astimezone(settings.NY).date()
     last_gap_day = gap_end.astimezone(settings.NY).date()
     while day <= last_gap_day:
-        if calendar.is_trading_day(day) and max_days > 0:
+        if calendar.is_trading_day(day) and max_days > 0 and pos.entry_order_ref:
             midnight = dt.datetime.combine(day, dt.time(0), tzinfo=settings.NY).astimezone(dt.timezone.utc)
             if gap_start <= midnight <= gap_end:
                 elapsed = exits._trading_days_elapsed(entry_day, day)
                 if elapsed >= max_days:
                     emit(
-                        "TIME_STOP", day, midnight, _last_close(bars, midnight, cost), peak,
+                        "TIME_STOP", day, midnight, _last_close(bars, midnight, cost), peak_at(midnight),
                         f"held {elapsed} trading days (max {max_days})",
                     )
             if lead > 0 and last_day is not None and day >= last_day:
-                start, _ = exits._eod_window(day, lead)
-                if gap_start <= start <= gap_end and pos.entry_utc < start:
+                start, end = exits._eod_window(day, lead)
+                when = max(start, gap_start)
+                if when < end and when <= gap_end and pos.entry_utc < start:
                     emit(
-                        "EOD_EXIT", day, start, _last_close(bars, start, cost), peak,
+                        "EOD_EXIT", day, when, _last_close(bars, when, cost), peak_at(when),
                         f"last planned day (max {max_days} days): exit before the close",
                     )
         day += dt.timedelta(days=1)
