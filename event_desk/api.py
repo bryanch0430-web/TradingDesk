@@ -436,7 +436,9 @@ _TRADE_PAD = {"5m": dt.timedelta(minutes=30), "1h": dt.timedelta(hours=6), "1d":
 
 
 def _trade_bars(trade: dict, store: store_mod.DeskStore, market_data: MarketDataService, now_utc: dt.datetime) -> dict:
-    """Bars around one trade, from caches only (is_replay=True reads mtf_bars and never fetches)."""
+    """Bars around one trade, from caches only (never a fetcher). Intraday bars are read straight from mtf_bars up to
+    the cutoff, forming bar included, as before the downtime backfill branch: the replay cut (closed bars only) belongs
+    to research as of a past moment, not to this live chart (ruling R30 M2)."""
     sym = trade["symbol"]
     opened = settings.parse_utc(trade["opened_utc"])
     end_trade = settings.parse_utc(trade["closed_utc"]) if trade["closed_utc"] else now_utc
@@ -468,11 +470,11 @@ def _trade_bars(trade: dict, store: store_mod.DeskStore, market_data: MarketData
                 )
     else:
         cutoff = min(end, now_utc)
-        res = market_data.get_timeframe_bars(sym, tf, now_utc, limit=3000, as_of_utc=cutoff, is_replay=True)
-        timezone = res.timezone
-        sma20 = mtf.sma_series([_dec(b["close"]) for b in res.bars], 20)
-        vwap = mtf.vwap_series(res.bars) if tf == "5m" else [None] * len(res.bars)
-        for b, s20, vw in zip(res.bars, sma20, vwap, strict=True):
+        sym = release_guard.assert_allowed(sym, context="api._trade_bars")
+        cached = store.get_mtf_bars(sym, tf, as_of_utc=cutoff, limit=3000)
+        sma20 = mtf.sma_series([_dec(b["close"]) for b in cached], 20)
+        vwap = mtf.vwap_series(cached) if tf == "5m" else [None] * len(cached)
+        for b, s20, vw in zip(cached, sma20, vwap, strict=True):
             if start <= settings.parse_utc(b["bar_utc"]) <= end:
                 out_bars.append(
                     {
@@ -745,6 +747,7 @@ def handle_request(
         for m, leg in zip(markers, trade["legs"], strict=True):
             if leg.get("simulated"):
                 m["simulated"] = True
+                m["label"] = f"{trades_mod.BACKFILL_LABEL} · {leg['action']} {leg['qty']} @ {leg['price']}"
         for piece in (trade.get("backfill") or {}).get("uncounted", []):
             markers.append(
                 {
@@ -756,7 +759,7 @@ def handle_request(
                     "fill_price": piece["price"],
                     "filled_qty": piece["qty"],
                     "order_ref": piece["fill_id"],
-                    "label": f"SELL {piece['qty']} @ {piece['price']} (not counted)",
+                    "label": f"實際賣出 {piece['qty']} @ {piece['price']} · 不計入損益",
                 }
             )
         chart = _trade_bars(trade, store, md, now_utc)

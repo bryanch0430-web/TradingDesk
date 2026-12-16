@@ -357,6 +357,8 @@ CREATE TABLE IF NOT EXISTS downtime_exits (
 # research_runs.trigger_source of the downtime backfill's simulated runs: live past-decision reads and the stale-run
 # recovery skip them (a backfill run is started at a past as-of time, so its started_utc always looks stale).
 BACKFILL_TRIGGER_SOURCE = "downtime_backfill"
+# Shown on every view of a backfill run outside 交易紀錄 (ruling R30 I3); the same text as trades.BACKFILL_LABEL.
+BACKFILL_MARKER_LABEL = "系統關閉 · AI 模擬補登"
 
 
 def _jdump(obj) -> str:
@@ -396,6 +398,9 @@ class DeskStore:
             self._conn.execute("ALTER TABLE events ADD COLUMN error TEXT")
         # last mark the exit monitor priced each position at (live bid in RTH, else daily close): for the holdings table
         self._add_missing_text_columns("position_watermarks", ("last_mark_price", "last_mark_source", "last_mark_utc"))
+        # downtime outages (ruling R30 I2): the reconnect snapshot time survives run_backfill's note rewrites, and the
+        # worker's automatic retries of a FAILED / PARTIAL outage are counted
+        self._add_missing_text_columns("downtime_outages", ("after_from_utc", "retry_count", "last_retry_utc"))
 
     def _add_missing_text_columns(self, table: str, cols: tuple[str, ...], known: set[str] | None = None) -> None:
         """Add nullable TEXT columns. The API and the worker open the DB at the same time after a restart, so a column
@@ -1481,12 +1486,14 @@ class DeskStore:
             self._conn.execute(
                 """
                 INSERT INTO downtime_outages (
-                    outage_id, gap_start_utc, gap_end_utc, detected_utc, basis, status, note, created_utc, updated_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    outage_id, gap_start_utc, gap_end_utc, detected_utc, basis, status, note, created_utc, updated_utc,
+                    after_from_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(outage_id) DO UPDATE SET
                     gap_start_utc = excluded.gap_start_utc, gap_end_utc = excluded.gap_end_utc,
                     basis = excluded.basis, status = excluded.status, note = excluded.note,
-                    updated_utc = excluded.updated_utc
+                    updated_utc = excluded.updated_utc,
+                    after_from_utc = COALESCE(excluded.after_from_utc, downtime_outages.after_from_utc)
                 """,
                 (
                     str(row["outage_id"]),
@@ -1498,8 +1505,37 @@ class DeskStore:
                     row.get("note"),
                     _iso(row.get("created_utc")) or now_s,
                     now_s,
+                    _iso(row.get("after_from_utc")),
                 ),
             )
+
+    def requeue_outage(
+        self, outage_id: str, *, from_statuses: tuple[str, ...], now_utc: dt.datetime, max_retries: int | None = None
+    ) -> bool:
+        """Set one downtime_outages row back to PENDING if its status is still one of from_statuses (one conditional
+        UPDATE). With max_retries, only while retry_count < max_retries; the retry is then counted (retry_count + 1,
+        last_retry_utc = now). True when the row was changed."""
+        if not from_statuses:
+            return False
+        now_s = _iso(now_utc)
+        marks = ", ".join("?" for _ in from_statuses)
+        with self._lock:
+            if max_retries is None:
+                cur = self._conn.execute(
+                    f"UPDATE downtime_outages SET status = 'PENDING', updated_utc = ? WHERE outage_id = ? AND status IN ({marks})",
+                    (now_s, str(outage_id), *from_statuses),
+                )
+            else:
+                cur = self._conn.execute(
+                    f"""
+                    UPDATE downtime_outages
+                    SET status = 'PENDING', retry_count = CAST(COALESCE(retry_count, '0') AS INTEGER) + 1,
+                        last_retry_utc = ?, updated_utc = ?
+                    WHERE outage_id = ? AND status IN ({marks}) AND CAST(COALESCE(retry_count, '0') AS INTEGER) < ?
+                    """,
+                    (now_s, now_s, str(outage_id), *from_statuses, int(max_retries)),
+                )
+        return bool(cur.rowcount)
 
     def insert_downtime_exit(self, row: dict) -> int | None:
         """Insert one replayed exit; None when (outage, symbol, reason, ny_date) already exists."""
@@ -2672,6 +2708,7 @@ class DeskStore:
                         "risk_checks": risks,
                         "orders": orders,
                         "is_replay": bool(r["is_replay"]),
+                        "is_backfill": r["trigger_source"] == BACKFILL_TRIGGER_SOURCE,
                         "latency": _jload(r["latency_json"], {}),
                     }
                 )
@@ -2770,6 +2807,7 @@ class DeskStore:
                 "trigger_snapshot": _jload(r["trigger_snapshot_json"], {}),
                 "holdings_snapshot": _jload(r["holdings_snapshot_json"], {}),
                 "is_replay": bool(r["is_replay"]),
+                "is_backfill": r["trigger_source"] == BACKFILL_TRIGGER_SOURCE,
                 "parent_research_id": r["parent_research_id"],
                 "latency": _jload(r["latency_json"], {}),
                 "tool_calls": tcs,
@@ -2834,6 +2872,8 @@ class DeskStore:
                 if not matched and sym not in syms:
                     continue
                 t_utc = rr["completed_utc"] or rr["started_utc"]
+                # a downtime backfill run is a simulation at a past moment, never a live decision (ruling R30 I3)
+                is_bf = rr["trigger_source"] == BACKFILL_TRIGGER_SOURCE
                 if matched:
                     d0 = matched[0]
                     act = d0.get("action", "HOLD")
@@ -2848,7 +2888,8 @@ class DeskStore:
                             "time_utc": t_utc,
                             "action": act,
                             "status": rr["status"],
-                            "label": f"AI {act} ({rr['status']})",
+                            "is_backfill": is_bf,
+                            "label": f"{BACKFILL_MARKER_LABEL} · {act} ({rr['status']})" if is_bf else f"AI {act} ({rr['status']})",
                             "rationale": d0.get("rationale"),
                             "event_id": rr["event_id"],
                             "research_id": rr["research_id"],
@@ -2865,7 +2906,8 @@ class DeskStore:
                             "time_utc": t_utc,
                             "action": "HOLD",
                             "status": rr["status"],
-                            "label": f"AI {rr['status']} (無下單)",
+                            "is_backfill": is_bf,
+                            "label": f"{BACKFILL_MARKER_LABEL} · {rr['status']} (無下單)" if is_bf else f"AI {rr['status']} (無下單)",
                             "rationale": rr["no_trade_reason"] or rr["market_view"],
                             "event_id": rr["event_id"],
                             "research_id": rr["research_id"],

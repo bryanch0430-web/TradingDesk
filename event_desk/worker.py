@@ -55,6 +55,8 @@ BACKFILL_CLOSE_MAX_AGE_SESSIONS = 5  # a simulated exit older than this many XNY
 BACKFILL_CLOSE_MAX_ORDERS_PER_PASS = ibkr.MAX_ORDERS_PER_RUN  # as the live path's per-run cap
 HEARTBEAT_SNAPSHOT_MAX_AGE_S = 120  # §5.2: a poll counts as connected only with a CONNECTED ibkr_paper snapshot this fresh
 _AFTER_FROM = "after_from="  # PENDING outage note prefix: the reconnect snapshot's time
+BACKFILL_MAX_RETRIES = 3  # ruling R30 I2: automatic re-runs of a FAILED / PARTIAL outage
+BACKFILL_RETRY_SPACING = dt.timedelta(hours=1)  # at least this long after the outage's last attempt
 
 
 def configure_logging(log_dir: Path | None = None) -> logging.Logger:
@@ -198,6 +200,7 @@ class DeskWorker:
         self._bf_peaks: dict[str, dict] = {}  # outage id -> pre-outage peaks of a detected gap, until handed over
         self._bf_waits = 0  # reconciles in a row that could not start the PENDING outages
         self._bf_notes: set[str] = set()  # backfill-trigger warnings already logged in this run
+        self._bf_recovered = False  # RUNNING outages of a previous process set back to PENDING (first completed reconcile)
 
     def _default_llm_caller(self):
         return llm.make_caller(self.cfg)
@@ -705,8 +708,10 @@ class DeskWorker:
                     "detected_utc": now_utc,
                     "basis": "heartbeat",
                     "status": "PENDING",
-                    # the reconnect snapshot: the after-gap holdings are read from it (run_backfill replaces the note)
+                    # the reconnect snapshot: the after-gap holdings are read from it. run_backfill replaces the note;
+                    # after_from_utc keeps it for a retry or a restart mid-run (ruling R30 I2)
                     "note": _AFTER_FROM + settings.parse_utc(snap["taken_utc"]).isoformat(),
+                    "after_from_utc": settings.parse_utc(snap["taken_utc"]),
                     "updated_utc": now_utc,
                 }
             )
@@ -737,14 +742,18 @@ class DeskWorker:
         to the backfill thread, oldest gap first. Completed = no broker error and a fresh CONNECTED snapshot after it.
 
         PENDING rows of a previous worker run are picked up the same way (their peaks come from the stored state). A
-        row whose capture or submit fails stays PENDING and is retried after the next reconcile."""
+        row whose capture or submit fails stays PENDING and is retried after the next reconcile. Before that, a completed
+        reconcile re-queues RUNNING rows of a previous process and due FAILED / PARTIAL retries (_bf_requeue)."""
         if not backfill_rules.backfill_enabled(self.cfg):
             return
+        completed = not (isinstance(res, dict) and res.get("error")) and self._bf_poll_connected(snap, self.clock())
+        if completed:
+            self._bf_requeue(self.clock())
         pending = self.store.list_downtime_outages(("PENDING",))
         if not pending:
             self._bf_waits = 0
             return
-        if (isinstance(res, dict) and res.get("error")) or not self._bf_poll_connected(snap, self.clock()):
+        if not completed:
             self._bf_waits += 1
             if self._bf_waits > 10:
                 for r in pending:
@@ -765,13 +774,17 @@ class DeskWorker:
                 continue
             try:
                 note = str(r.get("note") or "")
+                if note.startswith(_AFTER_FROM):
+                    after_from = settings.parse_utc(note[len(_AFTER_FROM) :])
+                else:  # a re-queued row: run_backfill replaced the note, the column keeps the reconnect snapshot time
+                    after_from = settings.parse_utc(r["after_from_utc"]) if r.get("after_from_utc") else None
                 state = backfill_state.capture_outage_state(
                     self.store,
                     self.cfg,
                     gap_start=settings.parse_utc(r["gap_start_utc"]),
                     gap_end=settings.parse_utc(r["gap_end_utc"]),
                     basis=r.get("basis") or "heartbeat",
-                    after_from=settings.parse_utc(note[len(_AFTER_FROM) :]) if note.startswith(_AFTER_FROM) else None,
+                    after_from=after_from,
                 )
                 peaks = self._bf_peaks.get(oid)
                 if peaks is not None:
@@ -790,13 +803,51 @@ class DeskWorker:
             except Exception:
                 self._bf_note_once("start:" + oid, "downtime backfill %s: could not start; retried after the next reconcile", oid, exc=True)
 
+    def _bf_requeue(self, now_utc: dt.datetime) -> None:
+        """Ruling R30 I2, after a completed reconcile; never raises.
+
+        - Once per process: RUNNING rows left by a previous process (a restart mid-run) go back to PENDING. Rows of
+          this process's own jobs are never touched.
+        - FAILED / PARTIAL rows go back to PENDING at most BACKFILL_MAX_RETRIES times, each at least
+          BACKFILL_RETRY_SPACING after the outage's last attempt (its last update or last retry). A PARTIAL re-run
+          retries only failed researches and symbols without bars (ruling R22)."""
+        try:
+            if not self._bf_recovered:
+                for r in self.store.list_downtime_outages(("RUNNING",)):
+                    oid = r["outage_id"]
+                    if oid in self._bf_jobs:
+                        continue
+                    if self.store.requeue_outage(oid, from_statuses=("RUNNING",), now_utc=now_utc):
+                        logger.warning("downtime backfill %s: left RUNNING by a previous desk process; set back to PENDING", oid)
+                self._bf_recovered = True
+            for r in self.store.list_downtime_outages(("FAILED", "PARTIAL")):
+                oid = r["outage_id"]
+                fut = self._bf_jobs.get(oid)
+                if fut is not None and not fut.done():
+                    continue
+                tries = int(r.get("retry_count") or 0)
+                if tries >= BACKFILL_MAX_RETRIES:
+                    continue
+                last = settings.parse_utc(r["updated_utc"])
+                if r.get("last_retry_utc"):
+                    last = max(last, settings.parse_utc(r["last_retry_utc"]))
+                if now_utc - last < BACKFILL_RETRY_SPACING:
+                    continue
+                if self.store.requeue_outage(oid, from_statuses=("FAILED", "PARTIAL"), now_utc=now_utc, max_retries=BACKFILL_MAX_RETRIES):
+                    self._bf_jobs.pop(oid, None)  # its finished run must not block the new one
+                    logger.info("downtime backfill %s: %s, retry %d of %d", oid, r["status"], tries + 1, BACKFILL_MAX_RETRIES)
+        except Exception:
+            self._bf_note_once("requeue", "downtime backfill: re-queueing RUNNING / FAILED / PARTIAL outages failed", exc=True)
+
     def _bf_executor(self) -> concurrent.futures.ThreadPoolExecutor:
         if self._bf_pool is None:
             self._bf_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="desk-backfill")
         return self._bf_pool
 
     def _bf_shutdown_pool(self) -> None:
-        """Stop the backfill thread without waiting; run_backfill marks leftover RUNNING rows FAILED on its next start."""
+        """Stop the backfill thread without waiting. An outage row it leaves RUNNING is set back to PENDING by the next
+        desk process's first completed reconcile (_bf_requeue); run_backfill marks its leftover RUNNING research runs
+        FAILED on its next start."""
         pool, self._bf_pool = self._bf_pool, None
         if pool is not None:
             pool.shutdown(wait=False, cancel_futures=True)

@@ -230,3 +230,71 @@ def test_api_leaves_a_working_sell_at_gap_start_unmatched(tmp_path, monkeypatch)
         )
     item = get("/api/desk/trades")[1]["items"][0]
     assert item["backfill"]["uncounted"] == []
+
+
+# ---- final review R30: simulated decisions and fills are never shown as live ones ----
+
+
+def _research(store, rid, source, action="SELL", sym="FAZ", started="2026-12-15T20:45:00+00:00"):
+    with store._lock:
+        store._conn.execute(
+            "INSERT INTO research_runs (research_id, event_id, trigger_type, trigger_source, as_of_utc, started_utc, "
+            "completed_utc, provider, model, prompt_version, status, decisions_json, trigger_snapshot_json, "
+            "holdings_snapshot_json, is_replay) VALUES (?,?,'POSITION_EXIT',?,?,?,?,'p','m','v','OK',?,'{}','{}',?)",
+            (rid, "e_" + rid, source, started, started, started,
+             json.dumps([{"symbol": sym, "action": action, "rationale": "exit"}]), 1 if source == store_mod.BACKFILL_TRIGGER_SOURCE else 0),
+        )
+
+
+def test_backfill_decisions_flagged_in_list_detail_and_chart(tmp_path):
+    """R30 I3: the decision list, the detail and the K-line chart markers say which runs are downtime simulations."""
+    store = store_mod.DeskStore(tmp_path / "t.db")
+    _research(store, "r_live", "exit_monitor")
+    _research(store, "r_sim", store_mod.BACKFILL_TRIGGER_SOURCE, started="2026-12-15T20:50:00+00:00")
+    rows = {r["research_id"]: r for r in store.list_decisions()}
+    assert rows["r_sim"]["is_backfill"] is True and rows["r_sim"]["trigger_source"] == "downtime_backfill"
+    assert rows["r_live"]["is_backfill"] is False
+    assert store.get_research_detail("r_sim")["is_backfill"] is True
+    assert store.get_research_detail("r_live")["is_backfill"] is False
+    marks = {m["research_id"]: m for m in store.get_chart_markers("FAZ") if m["kind"] == "AI_DECISION"}
+    assert marks["r_live"]["is_backfill"] is False and marks["r_live"]["label"] == "AI SELL (OK)"
+    sim = marks["r_sim"]
+    assert sim["is_backfill"] is True and sim["label"].startswith("系統關閉 · AI 模擬補登")
+    assert "AI SELL (OK)" not in sim["label"]
+
+
+def test_api_simulated_and_uncounted_marker_labels_are_chinese(tmp_path, monkeypatch):
+    """R30 M4: the simulated SELL carries the backfill label; the uncounted real SELL says 不計入損益, not English."""
+    _, get = _api(tmp_path, monkeypatch, [BUY, REAL], [SIM])
+    item = get("/api/desk/trades")[1]["items"][0]
+    d = get(f"/api/desk/trades/{item['trade_id']}")[1]
+    (sim,) = [m for m in d["markers"] if m.get("simulated")]
+    (unc,) = [m for m in d["markers"] if m.get("counted") is False]
+    assert sim["label"].startswith("系統關閉 · AI 模擬補登") and "79" in sim["label"]
+    assert "不計入損益" in unc["label"] and "not counted" not in unc["label"]
+
+
+def test_trade_chart_keeps_the_forming_bar(tmp_path, monkeypatch):
+    """R30 M2: the live trade chart reads the cache as before the branch; the replay cut (closed bars only) is for
+    research, not for this chart. At 15:02Z the 15:00Z 5m bar is forming and is shown."""
+    now = dt.datetime(2026, 12, 15, 15, 2, tzinfo=UTC)
+    buy = f("ABC", "BUY", 10, "40", "2026-12-15T14:00:00+00:00", "b1", "b1")
+    store, get = _api(tmp_path, monkeypatch, [buy], [])
+    t0 = dt.datetime(2026, 12, 15, 13, 0, tzinfo=UTC)
+    bars = [
+        {"bar_utc": (t0 + dt.timedelta(minutes=5 * i)).isoformat(), "open": "40", "high": "41", "low": "39",
+         "close": "40.5", "volume": "10"}
+        for i in range(25)  # 13:00Z .. 15:00Z
+    ]
+    store.upsert_mtf_bars("ABC", "5m", bars, "test", False, now)
+    md = MarketDataService(store=store, daily_bars_override={})
+    code, p = api.handle_request(
+        method="GET", path=f"/api/desk/trades/{get('/api/desk/trades')[1]['items'][0]['trade_id']}", query={}, body=None,
+        store=store, cfg=settings.load(), market_data=md, clock=lambda: now,
+    )
+    assert code == 200 and p["timeframe"] == "5m"
+    assert settings.parse_utc(p["bars"][-1]["time"]) == dt.datetime(2026, 12, 15, 15, 0, tzinfo=UTC)
+    assert p["timezone"] == "America/New_York"
+    # the research replay cut is unchanged: as of 15:02Z the forming 15:00Z bar stays hidden
+    res = md.get_timeframe_bars("ABC", "5m", now, limit=100, as_of_utc=now, is_replay=True)
+    assert settings.parse_utc(res.bars[-1]["bar_utc"]) == dt.datetime(2026, 12, 15, 14, 55, tzinfo=UTC)

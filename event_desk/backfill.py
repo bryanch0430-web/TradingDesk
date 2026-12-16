@@ -47,8 +47,12 @@ NO_DATA_REASON = "NO_DATA"
 NO_DATA = "NOT_SIMULATED_NO_DATA"
 SUPERSEDED = "SUPERSEDED_BY_LIVE"
 RETIRED = "NOT_SIMULATED_RETRIED"  # a NO_DATA sentinel whose symbol had bars on a later run (history only)
+ENDED_ELSEWHERE = "EXIT_RECORDED_ELSEWHERE"  # SKIPPED row: this entry's simulated exit is APPLIED in another outage
 _FINAL_SELL = ("APPLIED", SUPERSEDED, NO_DATA)  # a SELL row in one of these is never overwritten
-_ENDED_ELSEWHERE = ("APPLIED", SUPERSEDED)  # ruling R21: such a SELL in any outage ends that entry's simulation
+# Rulings R21 / R30: only an APPLIED SELL in another outage ends that entry's simulation. A SUPERSEDED_BY_LIVE SELL
+# does not: the live desk was back and may have kept the position, so a later outage still simulates its later exits
+# (the same trigger is still deduped through other_done).
+_ENDED_ELSEWHERE = ("APPLIED",)
 # Ruling R22, per gap session: at most this many missing bars at each end, no run of more missing bars inside.
 _END_SLACK = 1
 _MAX_HOLE = 3
@@ -445,8 +449,8 @@ class _Backfill:
     def _load_other_outages(self) -> None:
         """Ruling R21: other outages' rows (overlapping gaps) dedupe this one by data, not by outage id.
 
-        A symbol whose same entry already has an APPLIED / SUPERSEDED_BY_LIVE SELL in any outage is not simulated; a
-        (symbol, reason, NY date) row of any other outage that did not fail counts as done."""
+        A symbol whose same entry already has an APPLIED SELL in any outage is not simulated (ruling R30: a SKIPPED row
+        says so); a (symbol, reason, NY date) row of any other outage that did not fail counts as done."""
         statuses = _outage_statuses(self.store)
         for r in self.store.list_downtime_exits():
             if r["outage_id"] == self.oid:
@@ -591,9 +595,22 @@ class _Backfill:
             if release_guard.is_excluded(sym) or sym in self.state.skipped:
                 continue
             if sym in self.ended_elsewhere:
-                logger.info(
-                    "downtime backfill %s: %s not simulated: this entry's exit is already recorded in outage %s",
-                    self.oid, sym, self.ended_elsewhere[sym][1],
+                when, other = self.ended_elsewhere[sym]
+                logger.info("downtime backfill %s: %s not simulated: this entry's exit is already applied in outage %s", self.oid, sym, other)
+                sym_rows.append(
+                    {
+                        "symbol": sym,
+                        "reason_code": SKIPPED_REASON,
+                        "ny_date": self.gap_day,
+                        "status": ENDED_ELSEWHERE,
+                        "entry_order_ref": pos.entry_order_ref or None,
+                        "quantity": pos.qty,
+                        "avg_cost": pos.avg_cost,
+                        "trigger_detail": (
+                            f"not simulated: this entry's simulated exit is already APPLIED in outage {other}"
+                            + (f" (trigger {when.isoformat()})" if when is not None else "")
+                        ),
+                    }
                 )
                 continue
             bars = self._ensure_bars(sym, expected)
@@ -630,7 +647,16 @@ class _Backfill:
         self.out(f"outage {self.oid}: gap {self.gap_start.isoformat()} -> {self.gap_end.isoformat()} ({self.state.basis})")
         for r in sym_rows:
             self.out(f"  {r['symbol']}: {r['status']} ({r.get('trigger_detail') or ''})")
+        planned: list[tuple[Trigger, str]] = []
         for t in triggers:
+            if self._only_superseded(t):
+                planned.append((t, "WOULD_SUPERSEDE"))
+                self.out(
+                    f"  {t.trigger_utc.isoformat()} {t.symbol} {t.reason} ({t.ny_date}): no research, {SUPERSEDED} "
+                    "(a fill could only come after the gap)"
+                )
+                continue
+            planned.append((t, "WOULD_RESEARCH"))
             sess = calendar.session_info(t.trigger_utc)["session"]
             model = llm.select_model(self.cfg, trigger_type="POSITION_EXIT", market_session=sess, trigger_source="exit_monitor")
             self.out(f"  {t.trigger_utc.isoformat()} {t.symbol} {t.reason} ({t.ny_date}): would research (model {model or 'default'})")
@@ -639,8 +665,8 @@ class _Backfill:
             for r in sym_rows
         ]
         rows += [
-            {"symbol": t.symbol, "reason": t.reason, "status": "WOULD_RESEARCH", "decision": None, "fill_price": None, "fill_basis": None}
-            for t in triggers
+            {"symbol": t.symbol, "reason": t.reason, "status": status, "decision": None, "fill_price": None, "fill_basis": None}
+            for t, status in planned
         ]
         return {"outage_id": self.oid, "status": "DRY_RUN", "rows": rows}
 
@@ -692,9 +718,14 @@ class _Backfill:
                 ctx = self._context(at, positions, peaks, removed, {t.symbol: t for t in todo})
                 runs = []
                 for t in todo:  # one research at a time
+                    if self._only_superseded(t):  # ruling R30 I1(a): no AI call whose SELL could only be superseded
+                        self._record_superseded(t, positions[t.symbol])
+                        done_keys.add((t.symbol, t.reason, t.ny_date))
+                        continue
                     logger.info("backfill trigger %s %s at %s (outage %s)", t.symbol, t.reason, at.isoformat(), self.oid)
                     runs.append(self._research(t, positions[t.symbol], fixture, ctx))
-                self._resolve(at, runs, positions, held, ended, sold_at, done_keys, kill_on, require_tool)
+                if runs:
+                    self._resolve(at, runs, positions, held, ended, sold_at, done_keys, kill_on, require_tool)
 
         rows = [r for r in _outage_rows(self.store, self.oid) if r["status"] != RETIRED]
         if not rows:
@@ -712,6 +743,39 @@ class _Backfill:
         result = {"outage_id": self.oid, "status": status, "rows": [_row_view(r) for r in rows]}
         self.out(json.dumps(result, ensure_ascii=False, indent=1))
         return result
+
+    def _only_superseded(self, t: Trigger) -> bool:
+        """Ruling R30 I1(a): True when even the earliest possible decision (trigger + MIN_RESEARCH_SECONDS) could only
+        fill at or after the gap end, by simulated_fill's own rules (next 5m bar open in RTH, next session open outside
+        it). A later decision never fills earlier, so any SELL of this research would be SUPERSEDED_BY_LIVE.
+        Missing bars (NOT_SIMULATED_NO_DATA) do not count: that research still runs."""
+        earliest = t.trigger_utc + dt.timedelta(seconds=MIN_RESEARCH_SECONDS)
+        fill, why = simulated_fill(t.trigger_utc, earliest, _by_session(self.book.bars(t.symbol)), self.gap_end)
+        return fill is None and why == SUPERSEDED
+
+    def _record_superseded(self, t: Trigger, pos: PositionState) -> None:
+        """The row of a trigger not researched because any SELL could only be superseded: decision NONE."""
+        note = (
+            f"not researched: a SELL decided at or after {(t.trigger_utc + dt.timedelta(seconds=MIN_RESEARCH_SECONDS)).isoformat()} "
+            f"could fill only at or after the outage end {self.gap_end.isoformat()}; the live desk was back first"
+        )
+        row = {
+            "symbol": pos.symbol,
+            "reason_code": t.reason,
+            "ny_date": t.ny_date,
+            "entry_order_ref": pos.entry_order_ref or None,
+            "quantity": pos.qty,
+            "avg_cost": pos.avg_cost,
+            "trigger_utc": t.trigger_utc,
+            "trigger_detail": "; ".join(x for x in (t.detail, self.bars_note.get(pos.symbol), note) if x),
+            "research_id": None,
+            "decision": "NONE",
+            "status": SUPERSEDED,
+            "bars_source": _bars_source(self.book.bars(pos.symbol), self.gap_start, self.gap_end) or None,
+            "prompt_version": None,
+            "model": None,
+        }
+        self._write(row, _retryable)
 
     def _next_round(self, queues: dict[str, list[Trigger]], ended: set[str], done_keys: set, at: dt.datetime) -> list[Trigger]:
         """The next not-yet-recorded trigger of each symbol still simulated (symbols in name order)."""
@@ -965,6 +1029,9 @@ def backfill_cmd(argv: list[str], out=print) -> int:
     gap_start, gap_end, dry, force = parsed
     cfg = settings.load()
     settings.ensure_dirs()
+    from event_desk import worker as worker_mod  # lazy: worker imports this module
+
+    worker_mod.configure_logging()  # as the worker and API commands: the INFO lines go to logs/desk/worker.log
     with store_mod.DeskStore(settings.DB_PATH) as store:
         overlap = _uptime_inside(store, gap_start, gap_end)
         if overlap and not (dry or force):

@@ -64,7 +64,7 @@ class FakeExecutor:
         raise AssertionError("the backfill path must never submit an order")
 
 
-def _setup(tmp_path, monkeypatch, *, cfg=None, heartbeat=HEARTBEAT, latest=None, order=None, run_impl=None):
+def _setup(tmp_path, monkeypatch, *, cfg=None, heartbeat=HEARTBEAT, latest=None, order=None, run_impl=None, final_status="DONE"):
     store = store_mod.DeskStore(tmp_path / "desk.db")
     # pre-outage state: a CONNECTED snapshot before the gap and a watermark last moved before it
     store.save_holdings_snapshot(_snap(HEARTBEAT - dt.timedelta(minutes=1)))
@@ -105,9 +105,17 @@ def _setup(tmp_path, monkeypatch, *, cfg=None, heartbeat=HEARTBEAT, latest=None,
         runs.append(kw)
         st = kw["state"]
         res = run_impl(**kw) if run_impl is not None else {"outage_id": st.outage_id, "status": "DONE", "rows": []}
-        # like run_backfill: the outage row leaves PENDING
+        # like run_backfill: the outage row leaves PENDING (its note replaced, stamped with the worker's clock)
         kw["store"].upsert_outage(
-            {"outage_id": st.outage_id, "gap_start_utc": st.gap_start, "gap_end_utc": st.gap_end, "basis": st.basis, "status": "DONE"}
+            {
+                "outage_id": st.outage_id,
+                "gap_start_utc": st.gap_start,
+                "gap_end_utc": st.gap_end,
+                "basis": st.basis,
+                "status": final_status,
+                "note": f"{final_status} run",
+                "updated_utc": kw["clock"](),
+            }
         )
         return res
 
@@ -519,3 +527,90 @@ def test_real_run_backfill_moves_a_pending_row_on(tmp_path):
         ("out_20261216T140000Z", "NOTHING_TO_DO", HEARTBEAT.isoformat(), NOW.isoformat()),
         ("out_20261216T150000Z", "PENDING", NOW.isoformat(), (NOW + dt.timedelta(hours=1)).isoformat()),
     ]
+
+
+# ---------------------------------------------------------------- R30 I2: RUNNING after a restart, FAILED / PARTIAL retries
+
+
+def _outage_row(store, oid):
+    return next(r for r in store.list_downtime_outages() if r["outage_id"] == oid)
+
+
+def _reconcile_at(t, when):
+    t.now[0] = when
+    t.ex.snap_time = when
+    t.w.reconcile_once()
+    _drain(t.w)
+
+
+def test_restart_resets_a_running_outage_to_pending_and_runs_it(tmp_path, monkeypatch):
+    """A desk restart mid-run leaves the outage RUNNING: the new process's first completed reconcile sets it back to
+    PENDING and runs it, with the reconnect snapshot time stored at detection (the RUNNING note no longer has it)."""
+    t = _setup(tmp_path, monkeypatch, heartbeat=NOW - dt.timedelta(minutes=1))  # no new gap for this worker
+    after_from = NOW - dt.timedelta(minutes=5, seconds=20)
+    t.store.upsert_outage(
+        {
+            "outage_id": "out_20261216T140000Z",
+            "gap_start_utc": HEARTBEAT,
+            "gap_end_utc": NOW - dt.timedelta(minutes=5),
+            "detected_utc": NOW - dt.timedelta(minutes=5),
+            "basis": "heartbeat",
+            "status": "RUNNING",
+            "note": None,
+            "after_from_utc": after_from,
+        }
+    )
+    t.ex.reconcile_results = [{"error": "IB Gateway not reachable"}]
+    t.w.reconcile_once()  # not completed: nothing reset yet
+    assert [r[1] for r in _outages(t.store)] == ["RUNNING"] and t.runs == []
+
+    _reconcile_at(t, NOW)
+    assert _windows(t.runs) == [(HEARTBEAT, NOW - dt.timedelta(minutes=5))]
+    assert t.captures[-1]["after_from"] == after_from
+    assert [r[1] for r in _outages(t.store)] == ["DONE"]
+
+
+def test_running_outage_after_the_first_reconcile_is_left_alone(tmp_path, monkeypatch):
+    """Only RUNNING rows left by a previous process are reset (once, at the first completed reconcile)."""
+    t = _setup(tmp_path, monkeypatch, heartbeat=NOW - dt.timedelta(minutes=1))
+    _reconcile_at(t, NOW)
+    t.store.upsert_outage(
+        {"outage_id": "out_20261216T140000Z", "gap_start_utc": HEARTBEAT, "gap_end_utc": NOW, "basis": "heartbeat", "status": "RUNNING"}
+    )
+    _reconcile_at(t, NOW + dt.timedelta(hours=2))
+    assert t.runs == [] and [r[1] for r in _outages(t.store)] == ["RUNNING"]
+
+
+@pytest.mark.parametrize("final", ["FAILED", "PARTIAL"])
+def test_failed_or_partial_outage_retried_three_times_an_hour_apart(tmp_path, monkeypatch, final):
+    t = _setup(tmp_path, monkeypatch, final_status=final)
+    t.w.check_exits_once()  # gap 14:00-15:00, PENDING with the reconnect snapshot's time
+    t.w.reconcile_once()
+    _drain(t.w)
+    assert len(t.runs) == 1
+    first_after = t.captures[-1]["after_from"]
+    assert first_after is not None and first_after < NOW  # the reconnect snapshot, before the gap end
+
+    _reconcile_at(t, NOW + dt.timedelta(minutes=59))  # less than an hour after the run ended: no retry
+    assert len(t.runs) == 1 and _outage_row(t.store, "out_20261216T140000Z")["status"] == final
+    for n in (1, 2, 3):
+        _reconcile_at(t, NOW + dt.timedelta(hours=n))
+        assert len(t.runs) == 1 + n
+        row = _outage_row(t.store, "out_20261216T140000Z")
+        assert row["status"] == final and int(row["retry_count"]) == n
+        assert settings.parse_utc(row["last_retry_utc"]) == NOW + dt.timedelta(hours=n)
+        assert t.captures[-1]["after_from"] == first_after  # the reconnect snapshot, not the gap end
+        _reconcile_at(t, NOW + dt.timedelta(hours=n, minutes=30))  # not an hour after the last attempt
+        assert len(t.runs) == 1 + n
+    _reconcile_at(t, NOW + dt.timedelta(hours=10))
+    assert len(t.runs) == 4  # at most 3 retries
+    assert [(w[0], w[1]) for w in _windows(t.runs)] == [(HEARTBEAT, NOW)] * 4
+
+
+def test_done_outage_is_never_retried(tmp_path, monkeypatch):
+    t = _setup(tmp_path, monkeypatch)
+    t.w.check_exits_once()
+    t.w.reconcile_once()
+    _drain(t.w)
+    _reconcile_at(t, NOW + dt.timedelta(hours=5))
+    assert len(t.runs) == 1 and [r[1] for r in _outages(t.store)] == ["DONE"]

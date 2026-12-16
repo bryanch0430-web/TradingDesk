@@ -14,7 +14,7 @@ from decimal import Decimal
 
 import pytest
 
-from event_desk import alpaca, analytics, backfill, backfill_rules, calendar, data, ibkr, llm, mtf, settings
+from event_desk import alpaca, analytics, backfill, backfill_rules, calendar, data, ibkr, llm, mtf, settings, worker
 from event_desk import store as store_mod
 from event_desk.backfill_state import capture_outage_state
 from event_desk.backfill_types import BACKFILL_QUOTE_SOURCE, Bar
@@ -225,6 +225,8 @@ def _hermetic(tmp_path, monkeypatch):
     monkeypatch.setattr(ibkr, "KILL_SWITCH", tmp_path / "STOP_ORDERS")  # off
     monkeypatch.setattr(ibkr, "PaperExecutor", _boom)
     monkeypatch.setattr(llm, "make_caller", _boom)
+    # backfill_cmd configures the package logger (file handler, propagate off): never in tests, or caplog goes blind
+    monkeypatch.setattr(worker, "configure_logging", lambda *a, **k: None)
 
 
 @pytest.fixture
@@ -650,13 +652,91 @@ def test_sell_quantity_capped_at_held(env):
     assert D(_rows(st)[0]["quantity"]) == D("79")
 
 
-def test_fill_after_gap_end_is_superseded(env):
+def test_fill_after_gap_end_is_superseded_without_an_ai_call(env):
+    """Ruling R30 I1(a): the 20:45Z trigger's earliest fill (the 20:50Z bar, decision >= 20:46Z) is after the 20:48Z gap
+    end, so any SELL could only be superseded: no research, a SUPERSEDED_BY_LIVE row with decision NONE."""
     st, cfg = env
     _seed_bars(st, "FAZ")
     state = _state(st, cfg, gap_end=dt.datetime(2026, 12, 15, 20, 48, tzinfo=UTC))
-    _run(st, cfg, state, _Model({"FAZ": ["FAZ"]}))
-    r = _rows(st)[0]
-    assert r["status"] == "SUPERSEDED_BY_LIVE" and r["decision"] == "SELL" and r["fill_utc"] is None
+    model = _Model({"FAZ": ["FAZ"]})
+    dry = _run(st, cfg, state, model, dry_run=True)
+    assert [(r["reason"], r["status"]) for r in dry["rows"]] == [("EOD_EXIT", "WOULD_SUPERSEDE")]
+    res = _run(st, cfg, state, model)
+    (r,) = _rows(st)
+    assert (r["reason_code"], r["status"], r["decision"]) == ("EOD_EXIT", "SUPERSEDED_BY_LIVE", "NONE")
+    assert r["fill_utc"] is None and r["research_id"] is None and "not researched" in r["trigger_detail"]
+    assert settings.parse_utc(r["trigger_utc"]) == T_EOD
+    assert model.calls == [] and model.models == [] and _count(st, "research_runs", "trigger_source = 'downtime_backfill'") == 0
+    assert res["status"] == "DONE"
+
+
+def test_sell_superseded_by_a_real_fill_still_recorded_as_sell(env):
+    """The SELL + SUPERSEDED_BY_LIVE path stays: the AI is asked (the earliest fill is inside the gap) but a real fill of
+    the symbol came before the simulated one."""
+    st, cfg = env
+    _seed_bars(st, "FAZ")
+    state = dataclasses.replace(_state(st, cfg), stop_at={"FAZ": dt.datetime(2026, 12, 15, 20, 47, tzinfo=UTC)})
+    model = _Model({"FAZ": ["FAZ"]})
+    _run(st, cfg, state, model)
+    (r,) = _rows(st)
+    assert (r["status"], r["decision"]) == ("SUPERSEDED_BY_LIVE", "SELL") and r["fill_utc"] is None
+    assert model.calls
+
+
+def _later_outage(st, cfg, start, end):
+    st.save_holdings_snapshot(_snap(start.isoformat(), [_pos("FAZ", 79, FAZ_COST)]))
+    st.save_holdings_snapshot(_snap(end.isoformat(), [_pos("FAZ", 79, FAZ_COST)]))
+    return capture_outage_state(st, cfg, gap_start=start, gap_end=end, basis="heartbeat")
+
+
+def test_overnight_superseded_time_stop_does_not_block_the_next_outage(env):
+    """Reviewer scenario (final review I1): overnight outage 12-15 21:30Z -> 12-16 06:00Z. The 12-16 midnight TIME_STOP
+    could only fill at the 12-16 open, after the gap: no AI call, a SUPERSEDED_BY_LIVE row. The live desk then kept FAZ
+    and was off again in the afternoon: that outage still simulates the 12-16 EOD_EXIT."""
+    st, cfg = env
+    _entry(st, "FAZ")  # bought 12-15 16:43Z, holding_days 1
+    _seed_bars(st, "FAZ", _bar_rows(dt.date(2026, 12, 15), late=False) + _bar_rows(dt.date(2026, 12, 16), late=False))
+    s1 = _later_outage(st, cfg, dt.datetime(2026, 12, 15, 21, 30, tzinfo=UTC), dt.datetime(2026, 12, 16, 6, 0, tzinfo=UTC))
+    m1 = _Model({"FAZ": ["FAZ"]})
+    r1 = _run(st, cfg, s1, m1)
+    assert m1.calls == []
+    assert [(r["reason"], r["status"], r["decision"]) for r in r1["rows"]] == [("TIME_STOP", "SUPERSEDED_BY_LIVE", "NONE")]
+
+    s2 = _later_outage(st, cfg, dt.datetime(2026, 12, 16, 18, 0, tzinfo=UTC), dt.datetime(2026, 12, 16, 23, 0, tzinfo=UTC))
+    m2 = _Model({"FAZ": ["FAZ"]})
+    r2 = _run(st, cfg, s2, m2)
+    assert m2.calls and r2["status"] == "DONE"
+    assert [(r["reason"], r["status"], r["decision"]) for r in r2["rows"]] == [("EOD_EXIT", "APPLIED", "SELL")]
+    eod = next(r for r in _rows(st) if r["outage_id"] == s2.outage_id)
+    assert eod["ny_date"] == "2026-12-16" and settings.parse_utc(eod["trigger_utc"]) == dt.datetime(2026, 12, 16, 20, 45, tzinfo=UTC)
+
+
+def test_superseded_sell_elsewhere_does_not_end_the_entry(env):
+    """R30 I1(b): only an APPLIED SELL ends the entry for later outages. A SELL superseded by a real fill in one outage
+    leaves the next day's EOD_EXIT to the next outage."""
+    st, cfg = env
+    _seed_bars(st, "FAZ", _bar_rows(dt.date(2026, 12, 15), late=False) + _bar_rows(dt.date(2026, 12, 16), late=False))
+    s1 = dataclasses.replace(_state(st, cfg), stop_at={"FAZ": dt.datetime(2026, 12, 15, 20, 47, tzinfo=UTC)})
+    _run(st, cfg, s1, _Model({"FAZ": ["FAZ"]}))
+    assert [(r["status"], r["decision"]) for r in _rows(st)] == [("SUPERSEDED_BY_LIVE", "SELL")]
+    s2 = _later_outage(st, cfg, dt.datetime(2026, 12, 16, 18, 0, tzinfo=UTC), dt.datetime(2026, 12, 16, 23, 0, tzinfo=UTC))
+    m2 = _Model({"FAZ": ["FAZ"]})
+    _run(st, cfg, s2, m2)
+    assert m2.calls
+    assert [(r["reason_code"], r["ny_date"], r["status"]) for r in _rows(st) if r["outage_id"] == s2.outage_id] == [
+        ("EOD_EXIT", "2026-12-16", "APPLIED")
+    ]
+
+
+def test_cli_configures_logging(tmp_path, monkeypatch):
+    """R30 M1: the manual command logs to logs/desk/worker.log like the worker and the API (after argument parsing)."""
+    calls: list[str] = []
+    monkeypatch.setattr(worker, "configure_logging", lambda *a, **k: calls.append("configured"))
+    _cli_env(tmp_path, monkeypatch)
+    assert backfill.backfill_cmd(["--from=bad"], out=lambda _s: None) == 2
+    assert calls == []
+    assert backfill.backfill_cmd([_FROM, _TO, "--dry-run"], out=lambda _s: None) == 0
+    assert calls == ["configured"]
 
 
 # ---------------------------------------------------------------- the bar quote
@@ -830,8 +910,14 @@ def test_overlapping_outage_does_not_double_count(env):
     model2 = _Model({"FAZ": ["FAZ"]})
     res2 = _run(st, cfg, state2, model2)
     rows = _rows(st)
-    assert [(r["outage_id"], r["status"]) for r in rows] == [(state.outage_id, "APPLIED")]
-    assert model2.calls == [] and res2["status"] == "NOTHING_TO_DO"
+    # R30 I1(c): the skip is a SKIPPED row saying where the exit is recorded, not only a log line
+    assert [(r["outage_id"], r["reason_code"], r["status"], r["decision"]) for r in rows] == [
+        (state.outage_id, "EOD_EXIT", "APPLIED", "SELL"),
+        (state2.outage_id, "SKIPPED", backfill.ENDED_ELSEWHERE, None),
+    ]
+    assert state.outage_id in rows[1]["trigger_detail"] and rows[1]["entry_order_ref"] == "ord_FAZ"
+    assert model2.calls == [] and res2["status"] == "DONE"
+    assert [(r["reason"], r["status"]) for r in res2["rows"]] == [("SKIPPED", backfill.ENDED_ELSEWHERE)]
 
 
 def test_overlapping_outage_skips_keys_done_elsewhere(env):
