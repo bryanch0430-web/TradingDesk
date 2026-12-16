@@ -168,9 +168,10 @@ def _sell(sym):
 class _Model:
     """Fake model. Per research: first a get_quote of the trigger symbol, then the scripted final for that symbol.
 
-    script[sym]: list of symbols to SELL | "HOLD" | "BAD" (decisions not a list -> validation error) | "RAISE"."""
+    script["SYM:REASON"] or script["SYM"]: list of symbols to SELL | "HOLD" | "BAD" (decisions not a list -> validation
+    error) | "RAISE"."""
 
-    _EV = re.compile(r"\(event (ev_bf_out_\d{8}T\d{6}Z_([A-Z0-9.]+)_[A-Z_]+_\d{4}-\d{2}-\d{2}) /")
+    _EV = re.compile(r"\(event (ev_bf_out_\d{8}T\d{6}Z_([A-Z0-9.]+)_([A-Z_]+)_\d{4}-\d{2}-\d{2}) /")
 
     def __init__(self, script: dict | None = None, tools: list[str] | None = None):
         self.script = script or {}
@@ -186,12 +187,12 @@ class _Model:
     def __call__(self, system, user):
         self.calls.append((system, user))
         m = self._EV.search(user)
-        ev, sym = m.group(1), m.group(2)
+        ev, sym, reason = m.group(1), m.group(2), m.group(3)
         n = self.steps[ev] = self.steps.get(ev, 0) + 1
         tools = self.tools or [json.dumps({"tool": "get_quote", "args": {"symbol": sym}, "why": "bid before exit"})]
         if n <= len(tools):
             return {"text": tools[n - 1], "models": ["fake-model"]}
-        what = self.script.get(sym, "HOLD")
+        what = self.script.get(f"{sym}:{reason}", self.script.get(sym, "HOLD"))
         if what == "RAISE":
             raise RuntimeError("model unavailable")
         if what == "BAD":
@@ -698,3 +699,70 @@ def test_cli_usage_error(argv, monkeypatch):
     lines: list[str] = []
     assert backfill.backfill_cmd(argv, out=lines.append) == 2
     assert lines and "usage" in lines[0]
+
+
+# ---------------------------------------------------------------- review round 1
+
+
+def test_cross_sell_updates_an_earlier_hold_row_of_the_same_key(env):
+    """ERY's own TRAILING_STOP (19:05Z) is a HOLD; FAZ's TRAILING_STOP research (19:30Z) then SELLs ERY. That SELL lands
+    on ERY's (TRAILING_STOP, 12-15) row, which already exists: the row becomes APPLIED, not silently dropped."""
+    st, cfg = env
+    _seed_bars(st, "ERY", _bar_rows(low_at={dt.datetime(2026, 12, 15, 19, 0, tzinfo=UTC): "39.2500"}))
+    _seed_bars(st, "FAZ", _bar_rows(low_at={dt.datetime(2026, 12, 15, 19, 25, tzinfo=UTC): "39.2500"}))
+    state = _state(st, cfg, positions=(("FAZ", 79, FAZ_COST), ("ERY", 50, "40.00")))
+    model = _Model({"ERY": "HOLD", "FAZ": ["FAZ", "ERY"]})
+    _run(st, cfg, state, model)
+    rows = {r["symbol"]: r for r in _rows(st)}
+    assert len(_rows(st)) == 2
+    faz, ery = rows["FAZ"], rows["ERY"]
+    assert (faz["reason_code"], faz["status"]) == ("TRAILING_STOP", "APPLIED")
+    assert (ery["reason_code"], ery["status"], ery["decision"]) == ("TRAILING_STOP", "APPLIED", "SELL")
+    assert ery["research_id"] == faz["research_id"]
+    assert settings.parse_utc(ery["fill_utc"]) == dt.datetime(2026, 12, 15, 19, 35, tzinfo=UTC)
+    assert "HOLD" in ery["trigger_detail"]  # the earlier outcome is kept in the detail
+    assert [e.split("_")[4] for e in model.researched()] == ["ERY", "FAZ"]  # ERY's 20:45Z EOD_EXIT: dropped
+    n_calls = len(model.calls)
+    _run(st, cfg, state, model)
+    assert len(model.calls) == n_calls and len(_rows(st)) == 2
+
+
+def test_same_bar_reasons_researched_in_order_stop_at_first_sell(env):
+    """The 20:40Z bar hits the stop: STOP_LOSS and EOD_EXIT both at 20:45Z. STOP_LOSS is researched first; its SELL
+    ends FAZ, so EOD_EXIT makes no AI call."""
+    st, cfg = env
+    _seed_bars(st, "FAZ", _bar_rows(low_at={dt.datetime(2026, 12, 15, 20, 40, tzinfo=UTC): "39.0000"}))
+    model = _Model({"FAZ": ["FAZ"]})
+    _run(st, cfg, _state(st, cfg), model)
+    rows = _rows(st)
+    assert [(r["reason_code"], r["status"]) for r in rows] == [("STOP_LOSS", "APPLIED")]
+    assert "STOP_LOSS" in st.get_research_detail(rows[0]["research_id"])["event_id"]
+    assert len(model.researched()) == 1
+
+
+def test_same_bar_reasons_hold_then_sell(env):
+    st, cfg = env
+    _seed_bars(st, "FAZ", _bar_rows(low_at={dt.datetime(2026, 12, 15, 20, 40, tzinfo=UTC): "39.0000"}))
+    model = _Model({"FAZ:STOP_LOSS": "HOLD", "FAZ:EOD_EXIT": ["FAZ"]})
+    _run(st, cfg, _state(st, cfg), model)
+    rows = {r["reason_code"]: r for r in _rows(st)}
+    assert (rows["STOP_LOSS"]["status"], rows["EOD_EXIT"]["status"]) == ("HOLD", "APPLIED")
+    assert "EOD_EXIT" in st.get_research_detail(rows["EOD_EXIT"]["research_id"])["event_id"]
+    for r in rows.values():  # same moment: same holdings
+        assert _fixture_syms(st, r["research_id"]) == ["FAZ"]
+
+
+def test_caller_build_failure_fails_outage_without_rows(env):
+    st, cfg = env
+    _seed_bars(st, "FAZ")
+    state = _state(st, cfg)
+
+    def factory(model):
+        raise RuntimeError("no LLM key")
+
+    res = backfill.run_backfill(store=st, cfg=cfg, market_data=_md(st, cfg), caller_factory=factory, state=state)
+    assert res["status"] == "FAILED" and _rows(st) == []
+    assert _outage(st, state.outage_id)["status"] == "FAILED"
+    model = _Model({"FAZ": ["FAZ"]})  # a later run retries the trigger
+    assert _run(st, cfg, state, model)["status"] == "DONE"
+    assert [r["status"] for r in _rows(st)] == ["APPLIED"]

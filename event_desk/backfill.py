@@ -51,6 +51,21 @@ _NON_VERIFY_TOOLS = frozenset({"get_holdings", "set_kline_watch", "cancel_kline_
 _SOURCE_RANK = {"ibkr_paper": 0, "alpaca_iex": 1}  # live fetch order; anything else (yfinance) after
 _FAILED_RUN = ("FAILED", "TIMEOUT", "INTERRUPTED")
 _BAR_LIMIT = 50000
+_SELL_ROW_FIELDS = (
+    "entry_order_ref",
+    "quantity",
+    "avg_cost",
+    "trigger_utc",
+    "research_id",
+    "decision",
+    "status",
+    "fill_utc",
+    "fill_price",
+    "fill_basis",
+    "bars_source",
+    "prompt_version",
+    "model",
+)
 _CENT = Decimal("0.01")
 
 
@@ -387,11 +402,34 @@ class _Backfill:
             }
         )
 
-    def _insert(self, row: dict) -> None:
+    def _insert(self, row: dict) -> bool:
         row = {"outage_id": self.oid, "created_utc": self.clock(), **row}
         if self.store.insert_downtime_exit(row) is None:
             logger.info("downtime backfill %s: row %s %s %s already recorded", self.oid, row["symbol"], row["reason_code"], row["ny_date"])
-            return
+            return False
+        self._log_row(row)
+        return True
+
+    def _record_sell(self, row: dict) -> bool:
+        """Insert a SELL row; if its key already holds a non-SELL row (an earlier HOLD / NO_DECISION / BLOCKED of the
+        same symbol, reason and date, e.g. a SELL decided in another symbol's later research), update that row in
+        place, keeping the earlier outcome in the detail. False only if the key already holds a SELL."""
+        if self._insert(row):
+            return True
+        key = (row["symbol"], row["reason_code"], row["ny_date"])
+        prev = next((r for r in _outage_rows(self.store, self.oid) if (r["symbol"], r["reason_code"], r["ny_date"]) == key), None)
+        if prev is None or prev.get("decision") == "SELL":
+            return False
+        fields = {k: row.get(k) for k in _SELL_ROW_FIELDS}
+        fields["trigger_detail"] = (
+            f"{row.get('trigger_detail') or ''} (earlier {prev.get('decision') or '-'} {prev['status']} at {prev.get('trigger_utc')}, "
+            f"research {prev.get('research_id') or '-'})"
+        )
+        self.store.update_downtime_exit(int(prev["id"]), **fields)
+        self._log_row(row)
+        return True
+
+    def _log_row(self, row: dict) -> None:
         logger.info(
             "downtime backfill %s: %s %s -> %s %s %s",
             self.oid,
@@ -507,25 +545,24 @@ class _Backfill:
         for t in triggers:
             groups.setdefault(t.trigger_utc, []).append(t)
         for at in sorted(groups):
-            todo = []
-            for t in groups[at]:
-                if t.symbol in ended:
-                    logger.info("downtime backfill %s: %s %s at %s dropped (already sold)", self.oid, t.symbol, t.reason, at.isoformat())
-                elif (t.symbol, t.reason, t.ny_date) in done_keys:
-                    continue
-                else:
-                    todo.append(t)
-            if not todo:
-                continue
+            # Same-moment triggers all see the same holdings (live runs them in parallel before any fill). Several
+            # reasons of one symbol at that moment are researched in rule order, one per round, stopping at its SELL.
+            queues: dict[str, list[Trigger]] = {}
+            for t in groups[at]:  # already in rule order per symbol
+                queues.setdefault(t.symbol, []).append(t)
             removed = {s for s, when in sold_at.items() if when < at}
-            held = {s: p.qty for s, p in positions.items() if s not in removed}
             fixture = _fixture(self.state.snapshot, at, removed)
-            ctx = self._context(at, positions, peaks, removed, {t.symbol: t for t in todo})
-            runs = []
-            for t in todo:  # one research at a time, all on the same holdings (live runs them in parallel)
-                logger.info("downtime backfill %s: trigger %s %s at %s", self.oid, t.symbol, t.reason, at.isoformat())
-                runs.append(self._research(t, positions[t.symbol], fixture, ctx))
-            self._resolve(at, runs, positions, held, ended, sold_at, done_keys, kill_on, require_tool)
+            while True:
+                todo = self._next_round(queues, ended, done_keys, at)
+                if not todo:
+                    break
+                held = {s: p.qty for s, p in positions.items() if s not in removed}
+                ctx = self._context(at, positions, peaks, removed, {t.symbol: t for t in todo})
+                runs = []
+                for t in todo:  # one research at a time
+                    logger.info("downtime backfill %s: trigger %s %s at %s", self.oid, t.symbol, t.reason, at.isoformat())
+                    runs.append(self._research(t, positions[t.symbol], fixture, ctx))
+                self._resolve(at, runs, positions, held, ended, sold_at, done_keys, kill_on, require_tool)
 
         rows = _outage_rows(self.store, self.oid)
         if not rows:
@@ -544,18 +581,35 @@ class _Backfill:
         self.out(json.dumps(result, ensure_ascii=False, indent=1))
         return result
 
+    def _next_round(self, queues: dict[str, list[Trigger]], ended: set[str], done_keys: set, at: dt.datetime) -> list[Trigger]:
+        """The next not-yet-recorded trigger of each symbol still simulated (symbols in name order)."""
+        todo: list[Trigger] = []
+        for sym in sorted(queues):
+            q = queues[sym]
+            while q:
+                t = q.pop(0)
+                if sym in ended:
+                    logger.info("downtime backfill %s: %s %s at %s dropped (already sold)", self.oid, sym, t.reason, at.isoformat())
+                    q.clear()
+                elif (sym, t.reason, t.ny_date) not in done_keys:
+                    todo.append(t)
+                    break
+        return todo
+
     def _daily_bars(self) -> dict[str, list]:
-        """Daily bars of every universe fund, read once through the given market data (cache files, no fetcher)."""
+        """Daily bars of every universe fund and every held symbol, read once through the given market data (cache
+        files, no fetcher)."""
         if self._daily is None:
             self._daily = {}
-            for e in self.cfg.get("etfs") or []:
-                if release_guard.is_excluded(e.symbol):
+            held = [str(p.get("symbol") or "").upper() for p in self.state.snapshot.get("positions") or []]
+            for sym in dict.fromkeys([*(e.symbol for e in self.cfg.get("etfs") or []), *held]):
+                if not sym or release_guard.is_excluded(sym):
                     continue
                 try:
-                    self._daily[e.symbol] = list(self.md.get_daily_bars(e.symbol))
-                except Exception as exc:  # noqa: BLE001 - research then sees no daily bars for that fund
-                    logger.warning("downtime backfill %s: daily bars for %s unavailable: %s", self.oid, e.symbol, exc)
-                    self._daily[e.symbol] = []
+                    self._daily[sym] = list(self.md.get_daily_bars(sym))
+                except Exception as exc:  # noqa: BLE001 - research then sees no daily bars for that symbol
+                    logger.warning("downtime backfill %s: daily bars for %s unavailable: %s", self.oid, sym, exc)
+                    self._daily[sym] = []
         return self._daily
 
     def _research_md(self, at: dt.datetime) -> MarketDataService:
@@ -587,6 +641,9 @@ class _Backfill:
     def _research(self, trig: Trigger, pos: PositionState, fixture: dict, ctx: BackfillContext) -> _Run:
         event = _event(self.oid, trig, pos)
         model = llm.select_model(self.cfg, trigger_type="POSITION_EXIT", market_session=event["market_session"], trigger_source="exit_monitor")
+        # Outside the try: a caller that cannot be built (no key, provider down) fails the whole outage without writing
+        # NO_DECISION rows, so a later run retries these triggers.
+        caller = self.caller_factory(model)
         t0 = time.monotonic()
         try:
             res = agent.run_research(
@@ -595,7 +652,7 @@ class _Backfill:
                 market_data=self._research_md(trig.trigger_utc),
                 holdings_snapshot=fixture,
                 cfg=self.cfg,
-                caller=self.caller_factory(model),
+                caller=caller,
                 clock=_ReplayClock(trig.trigger_utc),
                 is_replay=True,
                 backfill=ctx,
@@ -622,10 +679,11 @@ class _Backfill:
         )
 
     def _resolve(self, at, runs: list[_Run], positions, held, ended, sold_at, done_keys, kill_on, require_tool) -> None:
-        """Turn one same-moment group's research results into rows; order-independent (spec 5.6).
+        """Turn one round's research results (at most one trigger per symbol, same moment) into rows; order-independent.
 
         Each symbol's SELLs are tried own run first, then the other runs in trigger order; the first that passes the
-        gate is simulated, later ones are second SELLs (live would block them as a working SELL)."""
+        gate is simulated, later ones are second SELLs (live would block them as a working SELL). A SELL is keyed on
+        the symbol's own trigger in this round, else on the selling run's trigger."""
         own = {r.trig.symbol: r for r in runs}
         sells: dict[str, list[tuple[_Run, dict]]] = {}
         for r in runs:
@@ -700,10 +758,13 @@ class _Backfill:
             row["trigger_detail"] = f"SELL decided in the {r.trig.symbol} {r.trig.reason} research; {key_trig.detail}"
         if fill is not None:
             row.update({"status": "APPLIED", "fill_utc": fill.fill_utc, "fill_price": fill.price, "fill_basis": fill.basis})
-            sold_at[sym] = key_trig.trigger_utc
         else:
-            row["status"] = why or NO_DATA
-        self._insert(row)
+            row.update({"status": why or NO_DATA, "fill_utc": None, "fill_price": None, "fill_basis": None})
+        if not self._record_sell(row):
+            logger.warning("downtime backfill %s: SELL %s not recorded (key already holds a SELL)", self.oid, sym)
+            return
+        if fill is not None:
+            sold_at[sym] = key_trig.trigger_utc
         ended.add(sym)
         done_keys.add((sym, key_trig.reason, key_trig.ny_date))
 
