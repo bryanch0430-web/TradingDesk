@@ -6,6 +6,7 @@ Offline: DeskStore on tmp_path, a fake executor (no IBKR), a spied run_backfill,
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import threading
 from decimal import Decimal
 from types import SimpleNamespace
@@ -158,6 +159,11 @@ def test_backfill_starts_after_reconcile(tmp_path, monkeypatch):
     t.w.reconcile_once()  # did not complete: the gap stays pending
     assert t.runs == [] and not t.w._bf_jobs
 
+    t.ex.snap_time = NOW - dt.timedelta(minutes=10)  # completed, but the holdings refresh after it is stale
+    t.w.reconcile_once()
+    assert t.runs == [] and not t.w._bf_jobs
+    t.ex.snap_time = NOW
+
     t.w.reconcile_once()
     _drain(t.w)
     assert len(t.runs) == 1
@@ -260,3 +266,53 @@ def test_cli_backfill_registered(monkeypatch, capsys):
     assert desk_cli.main(["backfill"]) == 2
     assert "usage: python -m event_desk backfill" in capsys.readouterr().out
     assert "python -m event_desk backfill" in (desk_cli.__doc__ or "")
+
+
+def test_same_gap_seen_twice_runs_once_with_first_peaks(tmp_path, monkeypatch, caplog):
+    t = _setup(tmp_path, monkeypatch)
+    real_set = t.store.set_heartbeat
+    calls = {"n": 0}
+
+    def flaky_set(now_utc):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("db busy")
+        real_set(now_utc)
+
+    monkeypatch.setattr(t.store, "set_heartbeat", flaky_set)
+
+    with caplog.at_level(logging.INFO, logger="event_desk.worker"):
+        assert t.w.check_exits_once() == [{"exit": "checked"}]  # heartbeat write fails: the old one stays
+        assert t.w.check_exits_once() == [{"exit": "checked"}]  # same outage seen again after the watermark moved
+        t.w.reconcile_once()
+        _drain(t.w)
+
+    gap_lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("downtime gap detected:")]
+    assert gap_lines == [f"downtime gap detected: start={HEARTBEAT.isoformat()} end={NOW.isoformat()} basis=heartbeat"]
+    assert len(t.runs) == 1
+    assert [(p.symbol, p.peak) for p in t.runs[0]["state"].positions] == [("FAZ", Decimal("45"))]
+    assert t.store.get_heartbeat() == NOW
+
+
+def test_run_forever_submits_after_its_reconcile_and_shuts_the_pool(tmp_path, monkeypatch):
+    t = _setup(tmp_path, monkeypatch)
+    for name in (
+        "refresh_daily_prices_once",
+        "poll_news_once",
+        "poll_sec_edgar_once",
+        "poll_finnhub_once",
+        "poll_macro_once",
+        "scan_kline_alerts_once",
+        "scan_mtf_setups_once",
+        "scan_kline_watches_once",
+        "process_pending_events",
+    ):
+        monkeypatch.setattr(t.w, name, lambda *a, **k: {})
+
+    t.w.run_forever(once=True, no_submit=True)  # real check_exits_once and reconcile_once
+
+    assert list(t.w._bf_jobs) == ["out_20261216T140000Z"]
+    assert t.w._bf_pool is None
+    fut = t.w._bf_jobs["out_20261216T140000Z"]
+    if not fut.cancelled():
+        fut.result(timeout=10)

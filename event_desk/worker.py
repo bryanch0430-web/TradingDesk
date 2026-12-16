@@ -658,12 +658,16 @@ class DeskWorker:
         except Exception:
             logger.exception("downtime backfill: gap check failed; live exits continue (re-run the window with the backfill command)")
 
-    def _bf_after_reconcile(self, res: dict) -> None:
-        """After a completed reconcile (gap fills are in order_fills), capture the outage state and start the backfill."""
+    def _bf_after_reconcile(self, res: dict, snap: dict | None) -> None:
+        """After a completed reconcile (gap fills are in order_fills), capture the outage state and start the backfill.
+
+        Completed = no broker error and a fresh CONNECTED snapshot right after it (the capture's after-gap holdings)."""
         if not self._bf_pending:
             return
         if isinstance(res, dict) and res.get("error"):
             return  # the reconcile did not reach IBKR: wait for the next one
+        if not self._bf_poll_connected(snap, self.clock()):
+            return  # no fresh CONNECTED holdings after the reconcile: wait for the next one
         pending, self._bf_pending = self._bf_pending, []
         for p in pending:
             oid = p["outage_id"]
@@ -1011,9 +1015,9 @@ class DeskWorker:
         if self.executor is None:
             return {"status": "NO_EXECUTOR"}
         res = self.executor.reconcile_orders(self.store)
-        self.refresh_holdings_snapshot(probe_writable=False)
+        snap = self.refresh_holdings_snapshot(probe_writable=False)
         try:
-            self._bf_after_reconcile(res)
+            self._bf_after_reconcile(res, snap)
         except Exception:  # never let the backfill trigger break reconciliation
             logger.exception("downtime backfill: start after reconcile failed")
         return res
