@@ -706,6 +706,39 @@ def test_pending_send_left_by_a_hard_kill_moves_to_reconcile_after_the_grace(tmp
     assert ex.calls == []
 
 
+@pytest.mark.parametrize(
+    "switch_off",
+    [lambda w: setattr(w, "cfg", _cfg(enabled=False)), lambda w: setattr(w, "_no_submit", True)],
+    ids=["backfill-disabled", "no-submit"],
+)
+def test_stuck_close_recovered_even_when_sending_is_off(tmp_path, monkeypatch, switch_off):
+    # the operator restarts with the backfill switched off after an incident: the stuck close must still move on
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    real_update = store.update_order_state
+
+    def killed(order_req, _store):
+        monkeypatch.setattr(store, "update_order_state", _db_locked)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ex, "submit_order", killed)
+    with pytest.raises(KeyboardInterrupt):
+        w.send_backfill_closes_once()
+    monkeypatch.setattr(store, "update_order_state", real_update)
+    assert store.get_order(REF)["status"] == "PENDING_SEND"
+
+    switch_off(w)
+    later = AFTER_CLOSE + dt.timedelta(minutes=2)
+    _restart_at(w, store, later)
+    assert w.send_backfill_closes_once() == []
+    assert store.get_order(REF)["status"] == "PENDING_RECONCILE"
+    _reconcile_nothing_at_broker(store, tmp_path, later)
+    assert store.get_order(REF)["status"] == "RECONCILE_NOT_FOUND"
+    assert _desk_sell(store, "TMF", 105, now=later)["approved"]
+    assert ex.calls == []
+
+
 def test_row_write_failure_before_submit_sends_nothing_and_frees_the_shares(tmp_path, monkeypatch):
     store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
     _row(store, "TMF", 105)

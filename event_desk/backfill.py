@@ -556,8 +556,12 @@ class _Backfill:
             if keep_cached:
                 have = {b.start for b in bars}
                 rows = [r for r in rows if (b := _to_bar(r)) is not None and b.start not in have]
-            if rows:
-                self.store.upsert_mtf_bars(sym, "5m", rows, res.source, res.delayed, self.clock())
+            try:
+                if rows:
+                    self.store.upsert_mtf_bars(sym, "5m", rows, res.source, res.delayed, self.clock())
+            except Exception as exc:  # noqa: BLE001 - as a failed fetch: the symbol may end NOT_SIMULATED_NO_DATA
+                logger.warning("downtime backfill %s: storing %s 5m bars for %s failed: %s", self.oid, name, sym, exc)
+                continue
             self.book.forget(sym)
             bars = self.book.bars(sym)
             if not _missing_bars(bars, expected):

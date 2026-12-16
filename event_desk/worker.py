@@ -886,11 +886,14 @@ class DeskWorker:
 
         Every gate fails closed (sends nothing): config, --no-submit, kill switch, snapshot CONNECTED / writable /
         0..120 s old, unreadable fill times, today's MOO cutoff to close (the order waits for the after-close pass),
-        and unmatched quantity above the shares held."""
-        if not self._bf_close_allowed_by_config():
-            return []
+        and unmatched quantity above the shares held.
+
+        The status sync and stuck-order recovery run before every gate, config included: they send nothing, and a
+        PENDING_SEND close must not keep live SELLs of its symbol blocked after the backfill is switched off."""
         rows = self.store.list_downtime_exits(("APPLIED",))
         self._sync_backfill_close_statuses(rows)
+        if not self._bf_close_allowed_by_config():
+            return []
         if not any(not r.get("close_order_ref") for r in rows):
             return []
         if self._bf_close_target(self.clock()) is None:

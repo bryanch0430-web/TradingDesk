@@ -16,7 +16,7 @@ python -m event_desk run   [--no-llm] [--force-llm] [--no-news] [--offline] [--m
     legacy batch pipeline (daily bars -> alerts -> news -> agent -> MKT/OPG -> HTML report)
 python -m event_desk step <decision_id> --reply-file=PATH [--no-submit]
     apply one model reply to a waiting manual decision
-python -m event_desk backfill --from=<utc> --to=<utc> [--dry-run]
+python -m event_desk backfill --from=<utc> --to=<utc> [--dry-run] [--force]
     paper/testing only: simulate the exits missed during a desk outage from cached bars (no IBKR, no orders)
 python -m event_desk holdings      print the IBKR paper snapshot (read-only connection)
 python -m event_desk kill          create the kill-switch file: no order is sent until `python -m event_desk unkill`
