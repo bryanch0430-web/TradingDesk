@@ -248,6 +248,7 @@ def _research(store, rid, source, action="SELL", sym="FAZ", started="2026-12-15T
 
 def test_backfill_decisions_flagged_in_list_detail_and_chart(tmp_path):
     """R30 I3: the decision list, the detail and the K-line chart markers say which runs are downtime simulations."""
+    assert store_mod.BACKFILL_MARKER_LABEL == trades.BACKFILL_LABEL
     store = store_mod.DeskStore(tmp_path / "t.db")
     _research(store, "r_live", "exit_monitor")
     _research(store, "r_sim", store_mod.BACKFILL_TRIGGER_SOURCE, started="2026-12-15T20:50:00+00:00")
@@ -271,7 +272,7 @@ def test_api_simulated_and_uncounted_marker_labels_are_chinese(tmp_path, monkeyp
     (sim,) = [m for m in d["markers"] if m.get("simulated")]
     (unc,) = [m for m in d["markers"] if m.get("counted") is False]
     assert sim["label"].startswith("系統關閉 · AI 模擬補登") and "79" in sim["label"]
-    assert "不計入損益" in unc["label"] and "not counted" not in unc["label"]
+    assert "不計入損益" in unc["label"] and "not counted" not in unc["label"] and unc["label"].startswith("實際平倉")
 
 
 def test_trade_chart_keeps_the_forming_bar(tmp_path, monkeypatch):

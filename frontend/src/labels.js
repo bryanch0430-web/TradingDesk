@@ -277,7 +277,7 @@ export function exitReasonText(code) {
 const MARKER_VARIANT_META = {
   AI_DECISION_BACKFILL: { label: `${BACKFILL_LABEL}（AI 決策）`, color: 'var(--text-faint)', glyph: '□' },
   FILL_SELL_SIMULATED: { label: `${BACKFILL_LABEL}（模擬賣出）`, color: 'var(--down)', glyph: '▽' },
-  FILL_SELL_UNCOUNTED: { label: '實際賣出（系統恢復後）· 不計入損益', color: 'var(--text-faint)', glyph: '▼' },
+  FILL_SELL_UNCOUNTED: { label: BACKFILL_UNCOUNTED, color: 'var(--text-faint)', glyph: '▼' },
 }
 
 /** The display kind of a chart marker: its kind, or a backfill / simulated / uncounted variant of it. */

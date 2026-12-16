@@ -197,7 +197,7 @@ test('isBackfillDecision uses trigger_source or is_backfill', async () => {
 })
 
 test('markerMeta draws backfill AI decisions, simulated and uncounted SELLs distinctly', async () => {
-  const { markerMeta, markerVariant, BACKFILL_LABEL } = await import('../src/labels.js')
+  const { markerMeta, markerVariant, BACKFILL_LABEL, BACKFILL_UNCOUNTED } = await import('../src/labels.js')
   assert.equal(markerVariant({ kind: 'AI_DECISION' }), 'AI_DECISION')
   assert.deepEqual(markerMeta({ kind: 'AI_DECISION' }), MARKER_META.AI_DECISION)
   const bf = markerMeta({ kind: 'AI_DECISION', is_backfill: true })
@@ -209,7 +209,7 @@ test('markerMeta draws backfill AI decisions, simulated and uncounted SELLs dist
   assert.ok(sim.label.startsWith(BACKFILL_LABEL))
   assert.notEqual(sim.glyph, MARKER_META.FILL_SELL.glyph)
   const unc = markerMeta({ kind: 'FILL_SELL', counted: false })
-  assert.ok(unc.label.includes('不計入損益'))
+  assert.equal(unc.label, BACKFILL_UNCOUNTED)
   assert.notEqual(unc.color, MARKER_META.FILL_SELL.color)
   assert.deepEqual(markerMeta({ kind: 'FILL_SELL' }), MARKER_META.FILL_SELL)
   assert.deepEqual(markerMeta({ kind: 'NOPE' }), { label: 'NOPE', color: 'var(--text-dim)', glyph: '●' })

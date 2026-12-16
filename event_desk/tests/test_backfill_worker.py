@@ -614,3 +614,25 @@ def test_done_outage_is_never_retried(tmp_path, monkeypatch):
     _drain(t.w)
     _reconcile_at(t, NOW + dt.timedelta(hours=5))
     assert len(t.runs) == 1 and [r[1] for r in _outages(t.store)] == ["DONE"]
+
+
+def test_manual_outages_are_never_requeued_by_the_worker(tmp_path, monkeypatch):
+    """The manual command's outages (basis manual) are its own: a RUNNING one may be in flight in that process, and a
+    PARTIAL one (cache-only, possibly --force over up-time) is retried by hand, never by the worker (fail closed)."""
+    t = _setup(tmp_path, monkeypatch, heartbeat=NOW - dt.timedelta(minutes=1))
+    for oid, status in (("out_20261216T100000Z", "RUNNING"), ("out_20261216T110000Z", "PARTIAL"), ("out_20261216T120000Z", "FAILED")):
+        start = settings.parse_utc(f"2026-12-16T{oid[13:15]}:00:00+00:00")
+        t.store.upsert_outage(
+            {
+                "outage_id": oid,
+                "gap_start_utc": start,
+                "gap_end_utc": start + dt.timedelta(minutes=30),
+                "basis": "manual",
+                "status": status,
+                "updated_utc": NOW - dt.timedelta(hours=5),
+            }
+        )
+    _reconcile_at(t, NOW)
+    _reconcile_at(t, NOW + dt.timedelta(hours=3))
+    assert t.runs == []
+    assert [r[1] for r in _outages(t.store)] == ["RUNNING", "PARTIAL", "FAILED"]

@@ -759,7 +759,7 @@ def handle_request(
                     "fill_price": piece["price"],
                     "filled_qty": piece["qty"],
                     "order_ref": piece["fill_id"],
-                    "label": f"實際賣出 {piece['qty']} @ {piece['price']} · 不計入損益",
+                    "label": f"實際平倉 {piece['qty']} @ {piece['price']} · 不計入損益",
                 }
             )
         chart = _trade_bars(trade, store, md, now_utc)

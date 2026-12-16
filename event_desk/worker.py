@@ -808,6 +808,8 @@ class DeskWorker:
 
         - Once per process: RUNNING rows left by a previous process (a restart mid-run) go back to PENDING. Rows of
           this process's own jobs are never touched.
+        - Outages of the manual command (basis "manual") are never re-queued: a RUNNING one may still be running in
+          that process, and a FAILED / PARTIAL one (cache-only, perhaps --force over up-time) is re-run by hand.
         - FAILED / PARTIAL rows go back to PENDING at most BACKFILL_MAX_RETRIES times, each at least
           BACKFILL_RETRY_SPACING after the outage's last attempt (its last update or last retry). A PARTIAL re-run
           retries only failed researches and symbols without bars (ruling R22)."""
@@ -815,13 +817,15 @@ class DeskWorker:
             if not self._bf_recovered:
                 for r in self.store.list_downtime_outages(("RUNNING",)):
                     oid = r["outage_id"]
-                    if oid in self._bf_jobs:
+                    if oid in self._bf_jobs or r.get("basis") == "manual":
                         continue
                     if self.store.requeue_outage(oid, from_statuses=("RUNNING",), now_utc=now_utc):
                         logger.warning("downtime backfill %s: left RUNNING by a previous desk process; set back to PENDING", oid)
                 self._bf_recovered = True
             for r in self.store.list_downtime_outages(("FAILED", "PARTIAL")):
                 oid = r["outage_id"]
+                if r.get("basis") == "manual":
+                    continue
                 fut = self._bf_jobs.get(oid)
                 if fut is not None and not fut.done():
                     continue
