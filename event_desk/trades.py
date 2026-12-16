@@ -487,6 +487,8 @@ def _backfill_block(trade: _Trade, backfill: dict[str, dict]) -> dict | None:
     if not ann:
         return None
     row = ann[-1]["row"]
+    closing = [a["row"] for a in ann if a["row"].get("close_order_ref")]
+    close_row = closing[-1] if closing else row
     return {
         "label": BACKFILL_LABEL,
         "outage_id": row.get("outage_id"),
@@ -497,6 +499,8 @@ def _backfill_block(trade: _Trade, backfill: dict[str, dict]) -> dict | None:
         "fill_basis": row.get("fill_basis"),
         "uncounted": [p for a in ann for p in a["uncounted"]],
         "still_held_qty": _dec_str(sum((a["unmatched_qty"] for a in ann), _ZERO)),
+        "close_order_ref": close_row.get("close_order_ref"),
+        "close_status": close_row.get("close_status"),
     }
 
 

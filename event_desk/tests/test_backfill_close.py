@@ -276,14 +276,49 @@ def test_close_respects_kill_switch(tmp_path, monkeypatch):
 
 
 def test_close_after_cutoff_targets_following_session(tmp_path, monkeypatch):
+    # 09:27 New York: past today's cutoff, before the open. IBKR gets no session date with OPG, so wait (R26).
     store, w, ex = _setup(tmp_path, monkeypatch, now=PAST_CUTOFF, fills=[_buy("TMF", 105)])
     _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(PAST_CUTOFF, [("TMF", 105)]))
 
+    assert w.send_backfill_closes_once() == []
+    _nothing_written(store, ex)
+
+
+@pytest.mark.parametrize(
+    ("now", "target"),
+    [
+        (dt.datetime(2026, 12, 16, 21, 30, tzinfo=UTC), "2026-12-17"),  # Wed after the close -> Thu
+        (dt.datetime(2026, 12, 18, 21, 30, tzinfo=UTC), "2026-12-21"),  # Fri after the close -> Mon
+        (dt.datetime(2026, 12, 24, 21, 30, tzinfo=UTC), "2026-12-28"),  # Thu 12-24 (early close), Fri 12-25 closed
+        (dt.datetime(2026, 12, 19, 15, 0, tzinfo=UTC), "2026-12-21"),  # Saturday -> Mon
+    ],
+    ids=["after-close", "friday", "before-holiday", "weekend"],
+)
+def test_close_after_the_close_targets_next_session(tmp_path, monkeypatch, now, target):
+    assert not worker.calendar.is_trading_day(dt.date(2026, 12, 25))
+    store, w, ex = _setup(tmp_path, monkeypatch, now=now, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(now, [("TMF", 105)]))
+
     out = w.send_backfill_closes_once()
 
-    assert [c["target_session_date"] for c in ex.calls] == ["2026-12-17"]
-    assert out[0]["session"] == "2026-12-17"
+    assert [c["target_session_date"] for c in ex.calls] == [target]
+    assert out[0]["session"] == target
+    with store._lock:
+        expires = store._conn.execute("SELECT expires_utc FROM risk_checks").fetchone()[0]
+    assert expires == worker.calendar.moo_cutoff_utc(dt.date.fromisoformat(target), 5).isoformat(timespec="seconds")
+
+
+def test_close_waits_when_the_lock_wait_crosses_the_cutoff(tmp_path, monkeypatch):
+    times = iter([BEFORE_CUTOFF, PAST_CUTOFF])
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    w.clock = lambda: next(times, PAST_CUTOFF)
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(PAST_CUTOFF, [("TMF", 105)]))
+
+    assert w.send_backfill_closes_once() == []
+    _nothing_written(store, ex)
 
 
 def test_close_before_cutoff_targets_same_day_open(tmp_path, monkeypatch):
@@ -398,8 +433,8 @@ def test_run_forever_arms_close_only_without_no_submit(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "snap_kw",
-    [{"readonly": True}, {"status": "DISCONNECTED"}, {"age_s": 121}, {"source": "unavailable"}],
-    ids=["readonly", "disconnected", "stale", "not-ibkr"],
+    [{"readonly": True}, {"status": "DISCONNECTED"}, {"age_s": 121}, {"source": "unavailable"}, {"age_s": -5}],
+    ids=["readonly", "disconnected", "stale", "not-ibkr", "future-dated"],
 )
 def test_close_not_sent_on_readonly_snapshot(tmp_path, monkeypatch, snap_kw):
     store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
@@ -439,15 +474,32 @@ def test_close_skips_row_without_research_id_and_excluded_symbol(tmp_path, monke
 
 
 def test_two_rows_same_symbol_never_exceed_held(tmp_path, monkeypatch):
-    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 100)])
+    broker_sell = {"symbol": "TMF", "action": "SELL", "quantity": "20", "order_ref": "manual"}
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 120)])
     _row(store, "TMF", 60, research_id="res_a", ny_date="2026-12-14", fill_utc="2026-12-15T16:00:00+00:00")
     _row(store, "TMF", 60, research_id="res_b", ny_date="2026-12-15")
-    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 100)]))
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 120)], open_orders=[broker_sell]))
 
     w.send_backfill_closes_once()
 
-    assert [c["quantity"] for c in ex.calls] == [60, 40]
-    assert sum(c["quantity"] for c in ex.calls) <= 100
+    assert [c["quantity"] for c in ex.calls] == [60, 40]  # second row re-reads the first row's working SELL
+    assert sum(c["quantity"] for c in ex.calls) <= 120 - 20
+
+
+@pytest.mark.parametrize(
+    ("rows", "held"),
+    [([105], 80), ([60, 60], 100)],
+    ids=["one-row", "two-rows"],
+)
+def test_close_skipped_when_unmatched_exceeds_held(tmp_path, monkeypatch, rows, held):
+    # an unrecorded manual sell: the history wants more sold than IBKR holds -> nothing sent, check by hand
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", sum(rows))])
+    for i, qty in enumerate(rows):
+        _row(store, "TMF", qty, research_id=f"res_{i}", ny_date=f"2026-12-1{i}", fill_utc=f"2026-12-15T1{6 + i}:00:00+00:00")
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", held)]))
+
+    assert w.send_backfill_closes_once() == []
+    _nothing_written(store, ex)
 
 
 def test_check_exits_once_calls_close_and_swallows_its_errors(tmp_path, monkeypatch):

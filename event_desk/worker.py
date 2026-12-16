@@ -635,25 +635,54 @@ class DeskWorker:
             age_s = (now_utc - settings.parse_utc(snap["taken_utc"])).total_seconds()
         except (KeyError, TypeError, ValueError):
             return "holdings snapshot time is unreadable"
+        if age_s < 0:
+            return "holdings snapshot is dated in the future"
         if age_s > BACKFILL_CLOSE_SNAPSHOT_MAX_AGE_S:
             return f"holdings snapshot is older than {BACKFILL_CLOSE_SNAPSHOT_MAX_AGE_S} s"
         return None
+
+    def _bf_close_target(self, now_utc: dt.datetime) -> tuple[dt.date, dt.datetime] | None:
+        """(target session, its MOO cutoff) for an OPG close sent now, or None while it must wait.
+
+        IBKR gets no session date with an OPG order, so nothing is sent from today's MOO cutoff until today's close:
+        between the cutoff and the open it could still hit today's auction or be rejected, and during regular hours it
+        would sit working (and lock the shares) while the live AI may still sell them. The after-close pass sends it."""
+        cutoff_min = int((self.cfg.get("execution") or {}).get("moo_cutoff_minutes_before_open", 5))
+        today = now_utc.astimezone(settings.NY).date()
+        if calendar.is_trading_day(today):
+            _, close_today = calendar.session_bounds_utc(today)
+            if calendar.moo_cutoff_utc(today, cutoff_min) < now_utc < close_today:
+                return None
+        sess = calendar.session_info(now_utc, moo_cutoff_minutes=cutoff_min)
+        target = dt.date.fromisoformat(sess["next_moo_session_date"])
+        cutoff_dt = calendar.moo_cutoff_utc(target, cutoff_min)
+        if not now_utc <= cutoff_dt:  # cannot happen after the wait above; fail closed if it ever does
+            return None
+        return target, cutoff_dt
 
     def send_backfill_closes_once(self) -> list[dict]:
         """§5.13 (testing mode only): one MKT/OPG SELL for the next session per APPLIED downtime exit whose simulated
         quantity real SELL fills have not matched yet, capped at held minus working SELLs.
 
         Every gate fails closed (sends nothing): config, --no-submit, kill switch, snapshot CONNECTED / writable /
-        <= 120 s, unreadable fill times, regular hours (the live AI may still sell; the order waits for the close)."""
+        0..120 s old, unreadable fill times, today's MOO cutoff to close (the order waits for the after-close pass),
+        and unmatched quantity above the shares held."""
         if not self._bf_close_allowed_by_config():
             return []
         rows = self.store.list_downtime_exits(("APPLIED",))
         self._sync_backfill_close_statuses(rows)
         if not any(not r.get("close_order_ref") for r in rows):
             return []
+        if self._bf_close_target(self.clock()) is None:
+            self._bf_close_note("between today's MOO cutoff and the close; the close order waits for the session close")
+            return []
         sent: list[dict] = []
         with self._exec_lock:
             now_utc = self.clock()
+            planned = self._bf_close_target(now_utc)  # the lock may have waited; re-check with the fresh clock
+            if planned is None:
+                return []
+            target, cutoff_dt = planned
             if self.kill_switch_path.exists():
                 self._bf_close_note(f"kill switch on ({self.kill_switch_path.name}); no close order sent", logging.WARNING)
                 return []
@@ -667,21 +696,17 @@ class DeskWorker:
                 self._bf_close_note(f"{bad_times} fill(s) have unreadable times; no close order sent", logging.WARNING)
                 return []
             unmatched = trades.backfill_unmatched(fills, rows)
-            cutoff_min = int((self.cfg.get("execution") or {}).get("moo_cutoff_minutes_before_open", 5))
-            sess = calendar.session_info(now_utc, moo_cutoff_minutes=cutoff_min)
-            if sess["session"] == "RTH":
-                self._bf_close_note("regular hours; the close order waits for the session close")
-                return []
-            target = dt.date.fromisoformat(sess["next_moo_session_date"])
-            cutoff_dt = calendar.moo_cutoff_utc(target, cutoff_min)
-            if now_utc > cutoff_dt:  # session_info already rolls past the cutoff; never aim at a closed auction
-                target = calendar.next_trading_day(target, inclusive=False)
-                cutoff_dt = calendar.moo_cutoff_utc(target, cutoff_min)
+            unmatched_by_sym: dict[str, Decimal] = {}
+            for r in rows:
+                left = unmatched.get(int(r["id"]))
+                if left is not None and left > 0:
+                    key = str(r.get("symbol") or "").upper()
+                    unmatched_by_sym[key] = unmatched_by_sym.get(key, Decimal("0")) + left
             for row in rows:
                 if row.get("close_order_ref"):
                     continue
                 try:
-                    res = self._send_one_backfill_close(row, unmatched, snap, now_utc, target, cutoff_dt)
+                    res = self._send_one_backfill_close(row, unmatched, unmatched_by_sym, snap, now_utc, target, cutoff_dt)
                 except Exception:
                     logger.exception("backfill close failed for downtime exit %s", row.get("id"))
                     continue
@@ -706,6 +731,7 @@ class DeskWorker:
         self,
         row: dict,
         unmatched: dict[int, Decimal],
+        unmatched_by_sym: dict[str, Decimal],
         snap: dict,
         now_utc: dt.datetime,
         target: dt.date,
@@ -734,7 +760,14 @@ class DeskWorker:
         left = unmatched.get(row_id)
         if left is None or left <= 0:
             return None
-        room = _bf_held_qty(sym, snap) - _bf_working_sell_qty(sym, self.store, snap)
+        held = _bf_held_qty(sym, snap)
+        if unmatched_by_sym.get(sym, left) > held:  # the history wants more sold than IBKR holds: an unrecorded sell?
+            self._bf_close_note(
+                f"downtime exit {row_id}: {sym} unmatched quantity exceeds the shares held; skipped, check by hand",
+                logging.WARNING,
+            )
+            return None
+        room = held - _bf_working_sell_qty(sym, self.store, snap)
         qty = int(min(left, room).to_integral_value(rounding=ROUND_DOWN)) if room > 0 else 0
         if qty < 1:
             return None
@@ -776,7 +809,7 @@ class DeskWorker:
             limit_price=None,
             nlv=_bf_dec(vals.get("NetLiquidation")),
             available_funds=_bf_dec(vals.get("AvailableFunds")),
-            held_qty=_bf_held_qty(sym, snap),
+            held_qty=held,
             broker_open_orders=snap.get("open_orders") or [],
             requested_size_pct=Decimal("0"),
             proposed_qty=qty,  # always >= 1 here: a falsy proposed_qty would mean "sell everything held"

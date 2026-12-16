@@ -95,6 +95,16 @@ def test_quantity_conserved_with_partial_split_and_two_rows():
     assert [(c["fill_id"], c["filled_qty"]) for c in real] == [("s2", 41)]  # s1 fully, s2 partly uncounted
 
 
+def test_backfill_block_carries_close_order_status():
+    sim = SIM | {"close_order_ref": "desk:rs7:ABC:SELL", "close_status": "SUBMITTED"}
+    _, _, _, out = _run([BUY], [sim], {"ABC": D("79")})
+    bf = out[0]["backfill"]
+    assert bf["still_held_qty"] == "79"
+    assert bf["close_order_ref"] == "desk:rs7:ABC:SELL" and bf["close_status"] == "SUBMITTED"
+    _, _, _, plain = _run([BUY], [SIM], {"ABC": D("79")})
+    assert plain[0]["backfill"]["close_status"] is None and plain[0]["backfill"]["close_order_ref"] is None
+
+
 def test_no_rows_is_identity_and_no_backfill_key():
     fills = [BUY, REAL]
     counted, adj, ann = trades.apply_backfill(fills, [], {"ABC": D(1)})
