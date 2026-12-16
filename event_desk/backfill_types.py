@@ -1,0 +1,72 @@
+"""Shared value types for the downtime exit backfill (paper/testing mode only)."""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+
+@dataclass(frozen=True)
+class PositionState:
+    symbol: str
+    qty: Decimal
+    avg_cost: Decimal
+    side: str
+    entry_order_ref: str
+    entry_research_id: str
+    entry_utc: dt.datetime
+    stop_pct: float
+    holding_days: int
+    peak: Decimal | None  # None means "derive from bars"
+
+
+@dataclass(frozen=True)
+class OutageState:
+    outage_id: str
+    gap_start: dt.datetime
+    gap_end: dt.datetime
+    basis: str
+    snapshot: dict
+    positions: tuple[PositionState, ...]
+    # (symbol, reason, ny_date) -> live event received_utc
+    spent: dict[tuple[str, str, str], dt.datetime] = field(default_factory=dict)
+    # symbol -> time of the first real fill inside the gap (simulate only before it)
+    stop_at: dict[str, dt.datetime] = field(default_factory=dict)
+    # symbol -> status for a symbol not simulated at all (REAL_SELL_WORKING, REAL_POSITION_CHANGED)
+    skipped: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Bar:
+    start: dt.datetime
+    o: Decimal
+    h: Decimal
+    l: Decimal  # noqa: E741
+    c: Decimal
+    source: str  # 5m unless stated
+
+
+@dataclass(frozen=True)
+class Trigger:
+    symbol: str
+    reason: str
+    ny_date: str
+    trigger_utc: dt.datetime
+    mark_price: Decimal
+    peak: Decimal | None
+    detail: str
+
+
+@dataclass(frozen=True)
+class SimFill:
+    fill_utc: dt.datetime
+    price: Decimal
+    basis: str  # next_5m_open | last_bar_close | next_session_open
+
+
+@dataclass(frozen=True)
+class BackfillContext:
+    exit_plans: dict[str, dict]
+    quote_fn: Callable[[str], object | None]

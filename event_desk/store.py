@@ -308,6 +308,50 @@ CREATE TABLE IF NOT EXISTS kline_watches (
 );
 
 CREATE INDEX IF NOT EXISTS idx_kline_watches_status ON kline_watches(status, symbol);
+
+CREATE TABLE IF NOT EXISTS desk_heartbeat (
+    name TEXT PRIMARY KEY,
+    last_connected_poll_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS downtime_outages (
+    outage_id TEXT PRIMARY KEY,
+    gap_start_utc TEXT NOT NULL,
+    gap_end_utc TEXT NOT NULL,
+    detected_utc TEXT NOT NULL,
+    basis TEXT,
+    status TEXT NOT NULL,
+    note TEXT,
+    created_utc TEXT NOT NULL,
+    updated_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS downtime_exits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    outage_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    entry_order_ref TEXT,
+    quantity TEXT,
+    avg_cost TEXT,
+    reason_code TEXT NOT NULL,
+    ny_date TEXT NOT NULL,
+    trigger_utc TEXT,
+    trigger_detail TEXT,
+    research_id TEXT,
+    decision TEXT,
+    status TEXT NOT NULL,
+    fill_utc TEXT,
+    fill_price TEXT,
+    fill_basis TEXT,
+    bars_source TEXT,
+    prompt_version TEXT,
+    model TEXT,
+    close_order_ref TEXT,
+    close_status TEXT,
+    created_utc TEXT NOT NULL,
+    updated_utc TEXT NOT NULL,
+    UNIQUE(outage_id, symbol, reason_code, ny_date)
+);
 """
 
 
@@ -1317,27 +1361,159 @@ class DeskStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    @staticmethod
+    def _snapshot_row_to_dict(row: sqlite3.Row) -> dict:
+        vals = _jload(row["values_json"], {})
+        ccy_info = vals.pop("_currency_info", None) if isinstance(vals, dict) else None
+        return {
+            "id": row["id"],
+            "taken_utc": row["taken_utc"],
+            "source": row["source"],
+            "account": row["account_masked"],
+            "port": row["port"],
+            "readonly_only": bool(row["readonly_only"]),
+            "connection_status": row["connection_status"],
+            "connection_note": row["connection_note"],
+            "currency_info": ccy_info or {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
+            "values": vals,
+            "positions": _jload(row["positions_json"], []),
+            "open_orders": _jload(row["open_orders_json"], []),
+        }
+
     def latest_holdings_snapshot(self) -> dict | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM holdings_snapshots ORDER BY id DESC LIMIT 1").fetchone()
-            if row is None:
-                return None
-            vals = _jload(row["values_json"], {})
-            ccy_info = vals.pop("_currency_info", None) if isinstance(vals, dict) else None
-            return {
-                "id": row["id"],
-                "taken_utc": row["taken_utc"],
-                "source": row["source"],
-                "account": row["account_masked"],
-                "port": row["port"],
-                "readonly_only": bool(row["readonly_only"]),
-                "connection_status": row["connection_status"],
-                "connection_note": row["connection_note"],
-                "currency_info": ccy_info or {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
-                "values": vals,
-                "positions": _jload(row["positions_json"], []),
-                "open_orders": _jload(row["open_orders_json"], []),
-            }
+            return self._snapshot_row_to_dict(row) if row is not None else None
+
+    def last_connected_snapshot_at_or_before(self, utc: dt.datetime) -> dict | None:
+        """Newest CONNECTED ibkr_paper snapshot taken at or before `utc` (ISO strings sort chronologically)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM holdings_snapshots WHERE source = 'ibkr_paper' AND connection_status = 'CONNECTED' "
+                "AND taken_utc <= ? ORDER BY taken_utc DESC, id DESC LIMIT 1",
+                (_iso(utc),),
+            ).fetchone()
+            return self._snapshot_row_to_dict(row) if row is not None else None
+
+    # ------------------------------------------------------------------ downtime backfill
+    def set_heartbeat(self, now_utc: dt.datetime) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO desk_heartbeat (name, last_connected_poll_utc) VALUES ('desk', ?) "
+                "ON CONFLICT(name) DO UPDATE SET last_connected_poll_utc = excluded.last_connected_poll_utc",
+                (_iso(now_utc),),
+            )
+
+    def get_heartbeat(self) -> dt.datetime | None:
+        with self._lock:
+            row = self._conn.execute("SELECT last_connected_poll_utc FROM desk_heartbeat WHERE name = 'desk'").fetchone()
+        return settings.parse_utc(row["last_connected_poll_utc"]) if row else None
+
+    def upsert_outage(self, row: dict) -> None:
+        now_s = _iso(row.get("updated_utc")) or _iso(settings.utcnow()) or ""
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO downtime_outages (
+                    outage_id, gap_start_utc, gap_end_utc, detected_utc, basis, status, note, created_utc, updated_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(outage_id) DO UPDATE SET
+                    gap_start_utc = excluded.gap_start_utc, gap_end_utc = excluded.gap_end_utc,
+                    basis = excluded.basis, status = excluded.status, note = excluded.note,
+                    updated_utc = excluded.updated_utc
+                """,
+                (
+                    str(row["outage_id"]),
+                    _iso(row["gap_start_utc"]) or "",
+                    _iso(row["gap_end_utc"]) or "",
+                    _iso(row.get("detected_utc")) or now_s,
+                    row.get("basis"),
+                    str(row.get("status") or "DETECTED"),
+                    row.get("note"),
+                    _iso(row.get("created_utc")) or now_s,
+                    now_s,
+                ),
+            )
+
+    def insert_downtime_exit(self, row: dict) -> int | None:
+        """Insert one replayed exit; None when (outage, symbol, reason, ny_date) already exists."""
+        now_s = _iso(row.get("created_utc")) or _iso(settings.utcnow()) or ""
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO downtime_exits (
+                    outage_id, symbol, entry_order_ref, quantity, avg_cost, reason_code, ny_date,
+                    trigger_utc, trigger_detail, research_id, decision, status, fill_utc, fill_price,
+                    fill_basis, bars_source, prompt_version, model, close_order_ref, close_status,
+                    created_utc, updated_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(row["outage_id"]),
+                    str(row["symbol"]).upper(),
+                    row.get("entry_order_ref"),
+                    None if row.get("quantity") is None else str(row["quantity"]),
+                    None if row.get("avg_cost") is None else str(row["avg_cost"]),
+                    str(row["reason_code"]),
+                    str(row["ny_date"]),
+                    _iso(row.get("trigger_utc")),
+                    row.get("trigger_detail"),
+                    row.get("research_id"),
+                    row.get("decision"),
+                    str(row.get("status") or "PENDING"),
+                    _iso(row.get("fill_utc")),
+                    None if row.get("fill_price") is None else str(row["fill_price"]),
+                    row.get("fill_basis"),
+                    row.get("bars_source"),
+                    row.get("prompt_version"),
+                    row.get("model"),
+                    row.get("close_order_ref"),
+                    row.get("close_status"),
+                    now_s,
+                    now_s,
+                ),
+            )
+            return int(cur.lastrowid) if cur.rowcount else None
+
+    _DOWNTIME_EXIT_COLS = frozenset(
+        {
+            "entry_order_ref", "quantity", "avg_cost", "trigger_utc", "trigger_detail", "research_id", "decision",
+            "status", "fill_utc", "fill_price", "fill_basis", "bars_source", "prompt_version", "model",
+            "close_order_ref", "close_status",
+        }
+    )
+
+    def update_downtime_exit(self, row_id: int, **fields) -> None:
+        bad = set(fields) - self._DOWNTIME_EXIT_COLS
+        if bad:
+            raise ValueError(f"unknown downtime_exits columns: {sorted(bad)}")
+        if not fields:
+            return
+        vals = []
+        for k, v in fields.items():
+            if k in ("trigger_utc", "fill_utc"):
+                vals.append(_iso(v))
+            elif isinstance(v, (Decimal, int, float)) and not isinstance(v, bool):
+                vals.append(str(v))
+            else:
+                vals.append(v)
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE downtime_exits SET {sets}, updated_utc = ? WHERE id = ?",
+                (*vals, _iso(settings.utcnow()), int(row_id)),
+            )
+
+    def list_downtime_exits(self, statuses: tuple[str, ...] | None = None) -> list[dict]:
+        with self._lock:
+            if statuses:
+                marks = ", ".join("?" for _ in statuses)
+                rows = self._conn.execute(
+                    f"SELECT * FROM downtime_exits WHERE status IN ({marks}) ORDER BY id ASC", tuple(statuses)
+                ).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM downtime_exits ORDER BY id ASC").fetchall()
+        return [dict(r) for r in rows]
 
     def get_position_watermark(self, symbol: str, entry_key: str) -> Decimal | None:
         """Stored high watermark of an open position; read-only twin of update_position_watermark."""
