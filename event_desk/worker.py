@@ -54,10 +54,11 @@ BACKFILL_CLOSE_STUCK_GRACE_S = 60  # a close order still PENDING_SEND this long 
 BACKFILL_CLOSE_MAX_AGE_SESSIONS = 5  # a simulated exit older than this many XNYS sessions is held back (check by hand)
 BACKFILL_CLOSE_MAX_ORDERS_PER_PASS = ibkr.MAX_ORDERS_PER_RUN  # as the live path's per-run cap
 BACKFILL_CLOSE_MAX_ATTEMPTS = 3  # R32: close orders per downtime exit row in all (the first one and up to two more)
-BACKFILL_CLOSE_RETRY_STATUSES = ("CANCELLED", "EXPIRED", "REJECTED")  # R32-R34: a close ending so may be followed
-# R34: the message ibkr reconcile adds when the desk's own cancel-after (intraday TTL) cancelled the order; a CANCELLED
-# close without it was cancelled by someone else (e.g. by hand in TWS) and stops the row's retries.
+# R34 / R38: the message ibkr reconcile adds when the desk's own cancel-after (intraday TTL) cancelled the order and
+# IBKR confirmed it. Only such a CANCELLED close, or a REJECTED one that never reached IBKR, is followed by another.
 BACKFILL_CLOSE_TTL_CANCEL_MSG = "intraday order expired and cancelled"
+BACKFILL_CLOSE_LMT_STUCK_GRACE_S = 60  # R37: an active close limit this long past its cancel-after goes to reconcile
+BACKFILL_CLOSE_MAX_QUOTES_PER_PASS = 2  # R40: quote fetches per close pass (they run under the executor lock)
 BACKFILL_CLOSE_NO_LMT_BEFORE_CLOSE = dt.timedelta(minutes=5)  # R35: no backfill limit in the last 5 min of a session
 HEARTBEAT_SNAPSHOT_MAX_AGE_S = 120  # §5.2: a poll counts as connected only with a CONNECTED ibkr_paper snapshot this fresh
 _AFTER_FROM = "after_from="  # PENDING outage note prefix: the reconnect snapshot's time
@@ -209,6 +210,7 @@ class DeskWorker:
         # §5.13 close orders stay disarmed until run_forever(no_submit=False) arms them (fail closed)
         self._no_submit: bool = True
         self._bf_close_notes: set[str] = set()
+        self._bf_quotes_left = BACKFILL_CLOSE_MAX_QUOTES_PER_PASS  # reset at the start of each close pass (R40)
         # §5.2-§5.3 downtime backfill (ruling R27): a gap found at reconnect is stored as a PENDING downtime_outages
         # row; the next completed reconcile hands every PENDING row (this run's or a previous run's) to one thread
         self._bf_jobs: dict[str, concurrent.futures.Future] = {}
@@ -971,8 +973,10 @@ class DeskWorker:
         cap, risk._limit_price; no usable quote: nothing sent, the next pass tries again); before today's MOO cutoff,
         after the close and on non-trading days a MKT/OPG SELL for the next session; from the cutoff to the open, wait.
 
-        A row's close that ended CANCELLED / EXPIRED / REJECTED without any fill may be followed by a new one (new
-        intent key and order ref) on a later pass, BACKFILL_CLOSE_MAX_ATTEMPTS in all, never while one is active.
+        A row's close that the desk's own cancel-after cancelled, or that was REJECTED before reaching IBKR, may be
+        followed by a new one (new intent key and order ref) on a later pass for the still-unmatched quantity (partial
+        fills included), BACKFILL_CLOSE_MAX_ATTEMPTS in all, never while one is active, and only when IBKR's held
+        quantity matches the desk's records since the previous close was sent (R38, R39; _bf_close_next_attempt).
 
         Every gate fails closed (sends nothing): config, --no-submit, kill switch, snapshot CONNECTED / writable /
         0..120 s old, unreadable fill times, today's MOO cutoff to the open, no usable quote in regular hours, and
@@ -1006,6 +1010,7 @@ class DeskWorker:
             planned = self._bf_close_target(now_utc)  # the lock may have waited; re-check with the fresh clock
             if planned is None:
                 return []
+            self._bf_quotes_left = BACKFILL_CLOSE_MAX_QUOTES_PER_PASS
             if self.kill_switch_path.exists():
                 self._bf_close_note(f"kill switch on ({self.kill_switch_path.name}); no close order sent", logging.WARNING)
                 return []
@@ -1098,10 +1103,12 @@ class DeskWorker:
         """The close attempt to create for this row now (1 when it has none), or None.
 
         A row with a close order gets another only when its latest one (as synced onto the row) is this path's own,
-        ended EXPIRED / REJECTED or CANCELLED by the desk's own cancel-after (R34: BACKFILL_CLOSE_TTL_CANCEL_MSG), no
-        attempt of the row is active, and fewer than BACKFILL_CLOSE_MAX_ATTEMPTS exist. A partial fill does not stop it
-        (R33): the new close is sized from the still-unmatched quantity. A close CANCELLED by anyone else stops the
-        row's retries (logged once). Unmatched quantity and every other gate are checked when sending."""
+        no attempt of the row is active, fewer than BACKFILL_CLOSE_MAX_ATTEMPTS exist, and it ended either CANCELLED
+        by the desk's own confirmed cancel-after (BACKFILL_CLOSE_TTL_CANCEL_MSG) or REJECTED before reaching IBKR (no
+        broker order id, never sent) (R38). A partial fill does not stop it (R33): the new close is sized from the
+        still-unmatched quantity. Any other end (a cancel by anyone else, RECONCILE_NOT_FOUND, a REJECTED IBKR
+        acknowledged, EXPIRED, BLOCKED) stops the row's closes with one "check by hand" note. Unmatched quantity, the
+        held-quantity check (R39) and every other gate are checked when sending."""
         ref = row.get("close_order_ref")
         if not ref:
             return 1
@@ -1123,15 +1130,17 @@ class DeskWorker:
         cur = self.store.get_order(str(ref))
         if cur is None or cur.get("intent_key") != _bf_close_ids(row_id, research_id, sym, attempt)[1]:
             return None
-        if cur.get("status") not in BACKFILL_CLOSE_RETRY_STATUSES:
-            return None
-        if cur.get("status") == "CANCELLED" and BACKFILL_CLOSE_TTL_CANCEL_MSG not in (cur.get("messages") or []):
-            self._bf_close_note(
-                f"downtime exit {row_id}: close {ref} was cancelled outside the desk (not its own cancel-after); "
-                "no more close orders for this row, check by hand",
-                logging.WARNING,
-                key=f"outside_cancel:{row_id}",
-            )
+        status = cur.get("status")
+        own_ttl_cancel = status == "CANCELLED" and BACKFILL_CLOSE_TTL_CANCEL_MSG in (cur.get("messages") or [])
+        never_reached_ibkr = status == "REJECTED" and cur.get("broker_order_id") is None and not cur.get("sent_utc")
+        if not (own_ttl_cancel or never_reached_ibkr):
+            if status != "FILLED":
+                what = "was cancelled outside the desk (not its own cancel-after)" if status == "CANCELLED" else f"ended {status}"
+                self._bf_close_note(
+                    f"downtime exit {row_id}: close {ref} {what}; no more close orders for this row, check by hand",
+                    logging.WARNING,
+                    key=f"stop:{row_id}",
+                )
             return None
         if attempt >= BACKFILL_CLOSE_MAX_ATTEMPTS:
             self._bf_close_note(
@@ -1144,24 +1153,40 @@ class DeskWorker:
         return attempt + 1
 
     def _bf_recover_stuck_close(self, order: dict, now_utc: dt.datetime) -> dict:
-        """A close order still PENDING_SEND after the grace never got a status from submit_order (interrupt, kill,
-        failed write): move it to PENDING_RECONCILE, so reconcile finds it at IBKR or marks it RECONCILE_NOT_FOUND
-        (which frees the reserved shares). It is never re-sent. An unreadable created_utc counts as past the grace."""
-        if order.get("status") != "PENDING_SEND":
-            return order
-        try:
-            age_s = (now_utc - settings.parse_utc(order["created_utc"])).total_seconds()
-        except (KeyError, TypeError, ValueError):
-            age_s = None
-        if age_s is not None and age_s < BACKFILL_CLOSE_STUCK_GRACE_S:
-            return order
+        """Move a close order that can no longer get a status to PENDING_RECONCILE, so reconcile finds it at IBKR or
+        marks it RECONCILE_NOT_FOUND (which frees the reserved shares). It is never re-sent.
+
+        - PENDING_SEND after BACKFILL_CLOSE_STUCK_GRACE_S: submit_order never gave it a status (interrupt, kill,
+          failed write). An unreadable created_utc counts as past the grace.
+        - R37: an LMT still PRE_SUBMITTED / SUBMITTED / PARTIALLY_FILLED BACKFILL_CLOSE_LMT_STUCK_GRACE_S after its
+          cancel_after_utc. IBKR drops a cancelled, expired or rejected order from openTrades (ib_async DoneStates)
+          and reconcile only resolves PENDING_RECONCILE orders that are gone, so without this a cancel confirmed late,
+          a cancel in TWS or an end-of-day expiry would keep the shares reserved against live SELLs. If IBKR still
+          lists it, reconcile sets its live status again (and its cancel-after cancels it)."""
+        status = order.get("status")
         ref = str(order["order_ref"])
-        self.store.update_order_state(
-            ref,
-            status="PENDING_RECONCILE",
-            messages=[*(order.get("messages") or []), "backfill close: no submit status after the grace; reconcile decides"],
-        )
-        logger.warning("backfill close %s: PENDING_SEND past %s s -> PENDING_RECONCILE", ref, BACKFILL_CLOSE_STUCK_GRACE_S)
+        if status == "PENDING_SEND":
+            try:
+                age_s = (now_utc - settings.parse_utc(order["created_utc"])).total_seconds()
+            except (KeyError, TypeError, ValueError):
+                age_s = None
+            if age_s is not None and age_s < BACKFILL_CLOSE_STUCK_GRACE_S:
+                return order
+            msg = "backfill close: no submit status after the grace; reconcile decides"
+        elif status in ("PRE_SUBMITTED", "SUBMITTED", "PARTIALLY_FILLED") and order.get("order_type") == "LMT":
+            if not order.get("cancel_after_utc"):
+                return order
+            try:
+                past_s = (now_utc - settings.parse_utc(order["cancel_after_utc"])).total_seconds()
+            except (TypeError, ValueError):
+                past_s = None
+            if past_s is not None and past_s < BACKFILL_CLOSE_LMT_STUCK_GRACE_S:
+                return order
+            msg = "backfill close: still active after its cancel-after; reconcile decides"
+        else:
+            return order
+        self.store.update_order_state(ref, status="PENDING_RECONCILE", messages=[*(order.get("messages") or []), msg])
+        logger.warning("backfill close %s: %s -> PENDING_RECONCILE (%s)", ref, status, msg)
         return self.store.get_order(ref) or {**order, "status": "PENDING_RECONCILE"}
 
     def _bf_close_hold_reason(self, row: dict, sym: str, fills: list[dict], now_utc: dt.datetime) -> str | None:
@@ -1181,11 +1206,18 @@ class DeskWorker:
             return f"the simulated exit is older than {BACKFILL_CLOSE_MAX_AGE_SESSIONS} sessions"
         return None
 
-    def _bf_close_retry_block(self, row_id: int, research_id: str, sym: str, attempt: int, snap: dict) -> str | None:
-        """Why close attempt `attempt` (> 1) must wait, or None. The previous close is dead in the desk's records,
-        but IBKR may still list it (Inactive maps to REJECTED): the holdings snapshot must be taken after the previous
-        close's last recorded time, so its broker open SELLs (counted as working SELLs when sizing) include it if
-        IBKR still has it. Unreadable times fail closed."""
+    def _bf_close_retry_block(
+        self, row_id: int, research_id: str, sym: str, attempt: int, snap: dict, fills: list[dict]
+    ) -> str | None:
+        """Why close attempt `attempt` (> 1) must not be sent now, or None. Anything unreadable fails closed.
+
+        - The holdings snapshot must be taken after the previous close's last recorded time.
+        - R39: IBKR's held quantity in it must equal the held quantity recorded when the previous close was sent
+          (`held_qty` in that close's risk_checks account_snapshot, with its snapshot's `taken_utc`) plus the desk's
+          recorded fills of the symbol after that snapshot up to this one (SELL minus, BUY plus; the previous close's
+          own fills included). Fewer shares means a fill the desk never recorded (e.g. one between reconcile's fills
+          read and a confirmed cancel): a new close sized from the desk's records could then sell another lot, so it
+          is held back (check by hand). The check repeats every pass, so a fill reconcile records later clears it."""
         prev = self.store.get_order(_bf_close_ids(row_id, research_id, sym, attempt - 1)[0]) or {}
         try:
             ended = max(settings.parse_utc(prev[k]) for k in ("completed_utc", "broker_ack_utc", "sent_utc", "created_utc") if prev.get(k))
@@ -1194,6 +1226,27 @@ class DeskWorker:
             return "the previous close's times are unreadable"
         if taken <= ended:
             return "waiting for a holdings snapshot taken after the previous close ended"
+        risk_row = self.store.get_risk_check(str(prev.get("risk_id") or "")) or {}
+        acct = risk_row.get("account_snapshot") or {}
+        try:
+            held_then = Decimal(str(acct["held_qty"]))
+            taken_then = settings.parse_utc(acct["taken_utc"])
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            return f"the shares held when close {prev.get('order_ref')} was sent are not recorded; check by hand"
+        expected = held_then
+        for f in fills:
+            if str(f.get("symbol") or "").upper() != sym:
+                continue
+            t = settings.parse_utc(f["fill_utc"])
+            if taken_then < t <= taken:
+                q = _bf_dec(f.get("filled_qty"))
+                expected += -q if f.get("action") == "SELL" else q if f.get("action") == "BUY" else Decimal("0")
+        held_now = _bf_held_qty(sym, snap)
+        if held_now != expected:
+            return (
+                f"IBKR holds {held_now} {sym}, but {held_then} were held when close {prev.get('order_ref')} was sent and "
+                f"the desk's fills since leave {expected}: a fill the desk did not record? check by hand"
+            )
         return None
 
     def _send_one_backfill_close(
@@ -1231,10 +1284,19 @@ class DeskWorker:
             else:
                 self._bf_close_note(f"downtime exit {row_id}: order ref {order_ref} belongs to another order; skipped", logging.WARNING)
             return None
+        now_utc = self.clock()  # R40: a fresh reading per row (earlier rows may have waited on IBKR)
+        fresh_plan = self._bf_close_target(now_utc)
+        if fresh_plan is None or fresh_plan[:2] != planned[:2]:
+            return None  # the session moved on while earlier rows were sent; the next pass plans again
+        planned = fresh_plan
+        why = self._bf_close_snapshot_block(snap, now_utc)
+        if why:
+            self._bf_close_note(f"{why}; retrying on the next poll")
+            return None
         if attempt > 1:
-            why = self._bf_close_retry_block(row_id, research_id, sym, attempt, snap)
+            why = self._bf_close_retry_block(row_id, research_id, sym, attempt, snap, fills)
             if why:
-                self._bf_close_note(f"downtime exit {row_id}: {why}; retrying on the next pass", key=f"retry:{row_id}:{attempt}")
+                self._bf_close_note(f"downtime exit {row_id}: {why}; nothing sent", logging.WARNING, key=f"retry:{row_id}:{attempt}")
                 return None
 
         left = unmatched.get(row_id)
@@ -1292,7 +1354,8 @@ class DeskWorker:
             "ref_price": str(ref_price) if ref_price is not None else None,
             "limit_price": str(limit_price) if limit_price is not None else None,
             "quote_snapshot": quote_snap,
-            "account_snapshot": {"account": snap.get("account"), "taken_utc": snap.get("taken_utc")},
+            # held_qty (R39): IBKR's shares at send, so a later retry can find a fill the desk never recorded
+            "account_snapshot": {"account": snap.get("account"), "taken_utc": snap.get("taken_utc"), "held_qty": str(held)},
             "expires_utc": expires_utc,
         }
         res = self.store.reserve_and_create_order(
@@ -1390,6 +1453,13 @@ class DeskWorker:
         max_spread = Decimal(str(icfg.get("max_spread_bps", risk.INTRADAY_MAX_SPREAD_BPS)))
         max_age = int(icfg.get("max_quote_age_seconds", risk.INTRADAY_MAX_QUOTE_AGE_S))
         slippage = int(icfg.get("limit_slippage_bps", risk.INTRADAY_LIMIT_SLIPPAGE_BPS))
+        if self._bf_quotes_left <= 0:
+            self._bf_close_note(
+                f"{BACKFILL_CLOSE_MAX_QUOTES_PER_PASS} quote fetches used in this pass; the rest wait for the next pass",
+                key=f"quote_budget:{session.isoformat()}",
+            )
+            return None
+        self._bf_quotes_left -= 1
         why = None
         try:
             q = self.market_data.get_quote(sym, now_utc)

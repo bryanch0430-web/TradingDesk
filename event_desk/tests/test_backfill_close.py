@@ -1171,16 +1171,44 @@ def _next_poll(w, store, *, after_s=60, held=105, open_orders=()):
 
 
 
-@pytest.mark.parametrize("dead", ["TTL_CANCELLED", "EXPIRED", "REJECTED"])
+def _rejected_before_ibkr(ex):
+    """A submit that ends REJECTED before placeOrder (ibkr: contract not qualified): no broker id, never sent."""
+
+    def submit(order_req, store):
+        ex.calls.append(dict(order_req))
+        store.update_order_state(order_req["order_ref"], status="REJECTED", completed_utc=AFTER_CLOSE, messages=["無法驗證合約 TMF"])
+        return store.get_order(order_req["order_ref"])
+
+    return submit
+
+
+def _rejected_at_ack(ex):
+    """IBKR acknowledged the order and rejected it (or reported Inactive): it has a broker id and a sent time."""
+
+    def submit(order_req, store):
+        ex.calls.append(dict(order_req))
+        store.update_order_state(
+            order_req["order_ref"], status="REJECTED", broker_order_id=11, sent_utc=AFTER_CLOSE, broker_ack_utc=AFTER_CLOSE
+        )
+        return store.get_order(order_req["order_ref"])
+
+    return submit
+
+
+@pytest.mark.parametrize("dead", ["TTL_CANCELLED", "REJECTED_BEFORE_IBKR"])
 def test_unfilled_dead_close_is_retried_with_a_new_intent(tmp_path, monkeypatch, dead):
     store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
     row_id = _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
-    w.send_backfill_closes_once()
     if dead == "TTL_CANCELLED":
+        w.send_backfill_closes_once()
         _ttl_cancel(store, REF, AFTER_CLOSE)
     else:
-        store.update_order_state(REF, status=dead, completed_utc=AFTER_CLOSE)
+        real = ex.submit_order
+        monkeypatch.setattr(ex, "submit_order", _rejected_before_ibkr(ex))
+        w.send_backfill_closes_once()
+        monkeypatch.setattr(ex, "submit_order", real)
+        assert store.get_order(REF)["broker_order_id"] is None and store.get_order(REF)["sent_utc"] is None
     _next_poll(w, store)
 
     out = w.send_backfill_closes_once()
@@ -1224,16 +1252,25 @@ def test_no_retry_while_a_close_is_active(tmp_path, monkeypatch, live):
     assert len(ex.calls) == 1 and len(store.list_orders()) == 1
 
 
-@pytest.mark.parametrize(("status", "filled"), [("BLOCKED", 0), ("RECONCILE_NOT_FOUND", 0), ("FILLED", 105)])
-def test_no_retry_after_a_fill_or_another_end_state(tmp_path, monkeypatch, status, filled):
+@pytest.mark.parametrize(
+    ("status", "filled"),
+    [("BLOCKED", 0), ("RECONCILE_NOT_FOUND", 0), ("RECONCILE_NOT_FOUND", 40), ("EXPIRED", 0), ("REJECTED", 0), ("FILLED", 105)],
+)
+def test_no_retry_after_a_fill_or_another_end_state(tmp_path, monkeypatch, caplog, status, filled):
+    # R38: REJECTED here was acknowledged by IBKR (the fake executor gave it broker id 1)
     store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
     _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
     w.send_backfill_closes_once()
-    store.update_order_state(REF, status=status, filled_qty=filled, remaining_qty=105 - filled)
+    store.update_order_state(REF, status=status, filled_qty=filled, remaining_qty=105 - filled, completed_utc=AFTER_CLOSE)
+    _next_poll(w, store, held=105 - filled)
 
-    assert w.send_backfill_closes_once() == []
+    with caplog.at_level("WARNING", logger=worker.logger.name):
+        assert w.send_backfill_closes_once() == []
+        assert w.send_backfill_closes_once() == []
     assert len(ex.calls) == 1
+    notes = [r.getMessage() for r in caplog.records if "check by hand" in r.getMessage()]
+    assert len(notes) == (0 if status == "FILLED" else 1)
 
 
 def test_regular_hours_limit_cancelled_unfilled_is_retried_with_a_fresh_quote(tmp_path, monkeypatch):
@@ -1291,12 +1328,11 @@ def test_stuck_retry_moves_to_reconcile_after_the_grace(tmp_path, monkeypatch):
 
 
 def test_retry_waits_for_a_snapshot_taken_after_the_previous_close_ended(tmp_path, monkeypatch):
-    # IBKR may still list the dead order (e.g. Inactive -> REJECTED); only a later snapshot shows its open orders
     store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
     _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
     w.send_backfill_closes_once()
-    store.update_order_state(REF, status="REJECTED", completed_utc=AFTER_CLOSE)
+    _ttl_cancel(store, REF, AFTER_CLOSE)
 
     assert w.send_backfill_closes_once() == []  # the snapshot predates the rejection
     assert len(ex.calls) == 1 and len(store.list_orders()) == 1
@@ -1305,17 +1341,21 @@ def test_retry_waits_for_a_snapshot_taken_after_the_previous_close_ended(tmp_pat
     assert [r["order_ref"] for r in w.send_backfill_closes_once()] == [f"{REF}:2"]
 
 
-def test_retry_held_while_ibkr_still_lists_an_earlier_close(tmp_path, monkeypatch):
+def test_rejected_at_the_submit_ack_is_not_retried_with_a_production_snapshot(tmp_path, monkeypatch, caplog):
+    # R38 / HIGH2: IBKR Inactive -> REJECTED may still work; the read-only snapshot client never lists the desk's
+    # own orders (open_orders = []), so nothing at sizing would see it. Such a close is never followed by another.
     store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
     _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    monkeypatch.setattr(ex, "submit_order", _rejected_at_ack(ex))
     w.send_backfill_closes_once()
-    store.update_order_state(REF, status="REJECTED", completed_utc=AFTER_CLOSE)
-    listed = {"symbol": "TMF", "action": "SELL", "quantity": "105", "order_ref": REF, "status": "Inactive"}
-    _next_poll(w, store, open_orders=[listed])
+    assert store.get_order(REF)["status"] == "REJECTED"
+    _next_poll(w, store, open_orders=[])
 
-    assert w.send_backfill_closes_once() == []
+    with caplog.at_level("WARNING", logger=worker.logger.name):
+        assert w.send_backfill_closes_once() == []
     assert len(ex.calls) == 1 and len(store.list_orders()) == 1
+    assert any("ended REJECTED" in r.getMessage() and "check by hand" in r.getMessage() for r in caplog.records)
 
 
 # ---- fix round 1: R33 partial fill, R34 who cancelled, R35 last 5 minutes ----
@@ -1371,38 +1411,108 @@ class _Trade:
         self.contract = type("C", (), {"symbol": "TMF"})()
 
 
-def _ib_with(trade):
+_DONE_STATES = frozenset(["Filled", "Cancelled", "ApiCancelled", "Inactive"])  # ib_async OrderStatus.DoneStates
+
+
+def _ib_with(trade, *, cancel_to="Cancelled"):
+    """Reconcile fake that lists `trade` the way ib_async's openTrades() does: not once it is in a done state."""
+
     class _IB(_NoBrokerIB):
         def openTrades(self):
-            return [trade]
+            return [trade] if trade.orderStatus.status not in _DONE_STATES else []
 
         def cancelOrder(self, order):
-            trade.orderStatus.status = "Cancelled"
+            trade.orderStatus.status = cancel_to
 
     return _IB
 
 
-@pytest.mark.parametrize(("broker_status", "retried"), [("Submitted", True), ("Cancelled", False)], ids=["desk-ttl", "outside"])
-def test_reconcile_tells_the_desk_ttl_cancel_from_an_outside_cancel(tmp_path, monkeypatch, broker_status, retried):
-    # end to end through ibkr reconcile: its own cancel-after writes the marker; a Cancelled status IBKR reports does not
+def _reconcile_with(store, tmp_path, ib_factory, now):
+    return ibkr.PaperExecutor(
+        expected_account="DU1234567", ib_factory=ib_factory, clock=lambda: now, kill_switch_path=tmp_path / "STOP_ORDERS"
+    ).reconcile_orders(store)
+
+
+def test_reconcile_desk_ttl_cancel_confirmed_is_retried(tmp_path, monkeypatch):
+    # end to end through ibkr reconcile with a DoneStates-filtering fake: its own cancel-after writes the marker
     store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=[_buy("TMF", 105)])
     _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
     q = _quotes(monkeypatch, w, _quote(IN_RTH))
     w.send_backfill_closes_once()
-    later = IN_RTH + dt.timedelta(seconds=95)  # past the 90 s cancel-after
-    pex = ibkr.PaperExecutor(
-        expected_account="DU1234567", ib_factory=_ib_with(_Trade(REF, broker_status)), clock=lambda: later,
-        kill_switch_path=tmp_path / "STOP_ORDERS",
-    )
-    pex.reconcile_orders(store)
+    _reconcile_with(store, tmp_path, _ib_with(_Trade(REF, "Submitted")), IN_RTH + dt.timedelta(seconds=95))
     assert store.get_order(REF)["status"] == "CANCELLED"
     _next_poll(w, store, after_s=200)  # a snapshot taken after reconcile's write
     q.quote = _quote(w.clock())
 
     w.send_backfill_closes_once()
 
-    assert [c["order_ref"] for c in ex.calls] == ([REF, f"{REF}:2"] if retried else [REF])
+    assert [c["order_ref"] for c in ex.calls] == [REF, f"{REF}:2"]
+
+
+def _gone_close(tmp_path, monkeypatch, how):
+    """A backfill limit close that leaves IBKR's openTrades without the desk ever seeing a done status."""
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
+    q = _quotes(monkeypatch, w, _quote(IN_RTH))
+    w.send_backfill_closes_once()
+    trade = _Trade(REF, "Submitted")
+    if how == "pending-cancel":  # the desk's cancel-after: IBKR does not confirm within 0.5 s
+        _reconcile_with(store, tmp_path, _ib_with(trade, cancel_to="PendingCancel"), IN_RTH + dt.timedelta(seconds=95))
+        trade.orderStatus.status = "Cancelled"  # confirmed later; a fresh connection no longer lists it
+    elif how == "tws-cancel":  # cancelled by hand in TWS before the desk's cancel-after
+        _reconcile_with(store, tmp_path, _ib_with(trade), IN_RTH + dt.timedelta(seconds=30))
+        trade.orderStatus.status = "Cancelled"
+    else:  # "eod-expired": IBKR expired the DAY limit at the close, no fills
+        trade.orderStatus.status = "Cancelled"
+    _reconcile_with(store, tmp_path, _ib_with(trade), IN_RTH + dt.timedelta(seconds=120))
+    assert store.get_order(REF)["status"] == "SUBMITTED"  # the stuck state the safety review proved (HIGH1)
+    return store, w, ex, q, trade
+
+
+@pytest.mark.parametrize("how", ["pending-cancel", "tws-cancel", "eod-expired"])
+def test_close_gone_from_ibkr_never_sticks_and_frees_live_sells(tmp_path, monkeypatch, caplog, how):
+    store, w, ex, q, trade = _gone_close(tmp_path, monkeypatch, how)
+    still = IN_RTH + dt.timedelta(seconds=90 + worker.BACKFILL_CLOSE_LMT_STUCK_GRACE_S - 1)
+    w.clock = lambda: still
+    w.send_backfill_closes_once()
+    assert store.get_order(REF)["status"] == "SUBMITTED"  # not before cancel-after + grace
+
+    later = IN_RTH + dt.timedelta(seconds=90 + worker.BACKFILL_CLOSE_LMT_STUCK_GRACE_S + 5)
+    w.clock = lambda: later
+    with caplog.at_level("WARNING", logger=worker.logger.name):
+        w.send_backfill_closes_once()
+        assert store.get_order(REF)["status"] == "PENDING_RECONCILE"
+        _reconcile_with(store, tmp_path, _ib_with(trade), later + dt.timedelta(seconds=5))
+        assert store.get_order(REF)["status"] == "RECONCILE_NOT_FOUND"
+        _next_poll(w, store, after_s=60)
+        q.quote = _quote(w.clock())
+        assert w.send_backfill_closes_once() == []  # R38: RECONCILE_NOT_FOUND is not retried
+
+    assert len(ex.calls) == 1
+    assert store.list_downtime_exits()[0]["close_status"] == "RECONCILE_NOT_FOUND"
+    assert any("ended RECONCILE_NOT_FOUND" in r.getMessage() for r in caplog.records)
+    res = _desk_sell(store, "TMF", 105, now=w.clock(), order_type="LMT", tif="DAY")
+    assert res["approved"] and res["order"]["quantity"] == 105  # the reservation is released
+
+
+def test_close_still_listed_at_ibkr_goes_back_to_its_live_status(tmp_path, monkeypatch):
+    # R37 moves it to PENDING_RECONCILE; reconcile still finds it working, sets SUBMITTED and its cancel-after cancels it
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
+    _quotes(monkeypatch, w, _quote(IN_RTH))
+    w.send_backfill_closes_once()
+    later = IN_RTH + dt.timedelta(seconds=90 + worker.BACKFILL_CLOSE_LMT_STUCK_GRACE_S + 5)
+    w.clock = lambda: later
+    w.send_backfill_closes_once()
+    assert store.get_order(REF)["status"] == "PENDING_RECONCILE"
+
+    _reconcile_with(store, tmp_path, _ib_with(_Trade(REF, "Submitted")), later)
+
+    cur = store.get_order(REF)
+    assert cur["status"] == "CANCELLED" and worker.BACKFILL_CLOSE_TTL_CANCEL_MSG in cur["messages"]
 
 
 @pytest.mark.parametrize(
@@ -1455,3 +1565,137 @@ def test_ttl_marker_matches_what_ibkr_reconcile_writes():
     import inspect
 
     assert worker.BACKFILL_CLOSE_TTL_CANCEL_MSG in inspect.getsource(ibkr.PaperExecutor._reconcile_orders_unlocked)
+
+
+# ---- fix round 2: R39 held quantity before a retry, R40 per-row clock and quote budget ----
+
+
+def _two_lots(tmp_path, monkeypatch, *, recorded_fill):
+    """105 simulated-sold shares plus another 100-share lot; attempt 1 (105) part-fills 40, then the desk's TTL cancel."""
+    fills = [_buy("TMF", 105), _buy("TMF", 100, fid="b2")]
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=fills)
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 205)]))
+    q = _quotes(monkeypatch, w, _quote(IN_RTH))
+    w.send_backfill_closes_once()
+    assert [c["quantity"] for c in ex.calls] == [105]
+    if recorded_fill:
+        fills.append(
+            {
+                "fill_id": "c1", "order_ref": REF, "research_id": "res_bf_1", "symbol": "TMF", "action": "SELL",
+                "filled_qty": 40, "fill_price": "39.95", "fill_utc": (IN_RTH + dt.timedelta(seconds=5)).isoformat(),
+                "commission": None,
+            }
+        )
+    _ttl_cancel(store, REF, IN_RTH + dt.timedelta(seconds=90), filled=40 if recorded_fill else 0)
+    later = _next_poll(w, store, after_s=120, held=165)  # IBKR really sold 40
+    q.quote = _quote(later)
+    return store, w, ex
+
+
+def test_lost_partial_fill_stops_the_retry(tmp_path, monkeypatch, caplog):
+    store, w, ex = _two_lots(tmp_path, monkeypatch, recorded_fill=False)
+
+    with caplog.at_level("WARNING", logger=worker.logger.name):
+        assert w.send_backfill_closes_once() == []
+        assert w.send_backfill_closes_once() == []
+
+    assert len(ex.calls) == 1  # without R39 it would sell 105 again: 40 of them from the other lot
+    notes = [r.getMessage() for r in caplog.records if "did not record" in r.getMessage()]
+    assert len(notes) == 1 and "check by hand" in notes[0]
+
+
+def test_recorded_partial_fill_with_matching_holdings_retries_the_true_remainder(tmp_path, monkeypatch):
+    store, w, ex = _two_lots(tmp_path, monkeypatch, recorded_fill=True)
+
+    out = w.send_backfill_closes_once()
+
+    assert [(c["order_ref"], c["quantity"]) for c in ex.calls] == [(REF, 105), (f"{REF}:2", 65)]
+    assert out[0]["quantity"] == 65
+
+
+def test_held_qty_at_send_is_kept_on_the_risk_row(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+
+    rk = store.get_risk_check(store.get_order(REF)["risk_id"])
+    assert rk["account_snapshot"]["held_qty"] == "105"
+    assert rk["account_snapshot"]["taken_utc"] == (AFTER_CLOSE - dt.timedelta(seconds=30)).isoformat(timespec="seconds")
+
+
+def test_retry_without_a_recorded_held_qty_is_held_back(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+    with store._lock:
+        store._conn.execute("UPDATE risk_checks SET account_snapshot_json = '{}'")
+    _ttl_cancel(store, REF, AFTER_CLOSE)
+    _next_poll(w, store)
+
+    assert w.send_backfill_closes_once() == []
+    assert len(ex.calls) == 1
+
+
+def test_at_most_two_quote_fetches_per_pass(tmp_path, monkeypatch):
+    syms = ["ZZA", "ZZB", "ZZC"]
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=[_buy(s, 10, fid=f"b_{s}") for s in syms])
+    for s in syms:
+        _row(store, s, 10, research_id=f"res_{s}")
+    store.save_holdings_snapshot(_snap(IN_RTH, [(s, 10) for s in syms]))
+    asked = _quotes(monkeypatch, w, _quote(IN_RTH))
+
+    w.send_backfill_closes_once()
+    assert len(asked) == 2 and len(ex.calls) == 2
+    w.send_backfill_closes_once()
+    assert len(asked) == 3 and len(ex.calls) == 3
+
+
+def test_each_row_uses_a_fresh_clock(tmp_path, monkeypatch):
+    syms = ["ZZA", "ZZB"]
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=[_buy(s, 10, fid=f"b_{s}") for s in syms])
+    for s in syms:
+        _row(store, s, 10, research_id=f"res_{s}")
+    store.save_holdings_snapshot(_snap(IN_RTH, [(s, 10) for s in syms], age_s=1))
+    asked = _quotes(monkeypatch, w, _quote(IN_RTH))
+    t = {"now": IN_RTH}
+    real_submit = ex.submit_order
+
+    def slow_submit(order_req, st):  # IBKR took 30 s for the first row
+        out = real_submit(order_req, st)
+        t["now"] = t["now"] + dt.timedelta(seconds=30)
+        asked.quote = _quote(t["now"])
+        return out
+
+    monkeypatch.setattr(ex, "submit_order", slow_submit)
+    w.clock = lambda: t["now"]
+    w.send_backfill_closes_once()
+
+    cancel_after = [c["cancel_after_utc"] for c in ex.calls]
+    assert cancel_after == [
+        (IN_RTH + dt.timedelta(seconds=90)).isoformat(timespec="seconds"),
+        (IN_RTH + dt.timedelta(seconds=120)).isoformat(timespec="seconds"),
+    ]
+
+
+def test_snapshot_age_is_checked_per_row(tmp_path, monkeypatch):
+    syms = ["ZZA", "ZZB"]
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy(s, 10, fid=f"b_{s}") for s in syms])
+    for s in syms:
+        _row(store, s, 10, research_id=f"res_{s}")
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [(s, 10) for s in syms], age_s=100))
+    t = {"now": AFTER_CLOSE}
+    real_submit = ex.submit_order
+
+    def slow_submit(order_req, st):  # the snapshot is past 120 s old by the second row
+        out = real_submit(order_req, st)
+        t["now"] = t["now"] + dt.timedelta(seconds=30)
+        return out
+
+    monkeypatch.setattr(ex, "submit_order", slow_submit)
+    w.clock = lambda: t["now"]
+    w.send_backfill_closes_once()
+
+    assert len(ex.calls) == 1

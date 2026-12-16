@@ -2178,6 +2178,19 @@ class DeskStore:
             row = self._conn.execute("SELECT * FROM orders WHERE order_ref = ?", (order_ref,)).fetchone()
             return self._row_to_order(row) if row else None
 
+    def get_risk_check(self, risk_id: str) -> dict | None:
+        """One risk_checks row (read only), with its JSON fields decoded."""
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM risk_checks WHERE risk_id = ?", (risk_id,)).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d["approved"] = bool(d["approved"])
+        d["reasons"] = _jload(d.pop("reasons_json"), [])
+        d["quote_snapshot"] = _jload(d.pop("quote_snapshot_json"), None)
+        d["account_snapshot"] = _jload(d.pop("account_snapshot_json"), None)
+        return d
+
     def list_orders(self, statuses: tuple[str, ...] | None = None, symbol: str | None = None, limit: int = 200) -> list[dict]:
         clauses: list[str] = []
         params: list[object] = []
