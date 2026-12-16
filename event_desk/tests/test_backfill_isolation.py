@@ -163,6 +163,20 @@ def test_replay_1m_is_cache_only_and_excludes_forming_bar(tmp_path):
     store.close()
 
 
+def test_replay_bars_hide_a_fetch_time_after_as_of(tmp_path):
+    """Bars filled after the restart carry that fetch time in updated_utc; a replay result must not show it."""
+    store = store_mod.DeskStore(tmp_path / "desk.db")
+    fetched = dt.datetime(2026, 12, 16, 7, 0, tzinfo=UTC)  # after the outage
+    store.upsert_mtf_bars("SOXL", "5m", [_mtf_row(dt.datetime(2026, 12, 15, 20, 40, tzinfo=UTC), "50")], "ibkr_paper", False, fetched)
+    store.upsert_intraday_bars("SOXL", [_mtf_row(dt.datetime(2026, 12, 15, 20, 40, tzinfo=UTC), "50")], "ibkr_paper", False, fetched)
+    md = MarketDataService(store=store)
+    for tf in ("5m", "1m"):
+        res = md.get_timeframe_bars("SOXL", tf, AS_OF, as_of_utc=AS_OF, is_replay=True).to_dict()
+        assert res["available"] is True and res["updated_utc"] == "2026-12-15T20:46:00+00:00"
+        assert "2026-12-16" not in json.dumps(res)
+    store.close()
+
+
 def test_replay_daily_excludes_same_day_before_close(tmp_path):
     md = MarketDataService(daily_bars_override={"SOXL": [_bar(D_PREV, "50"), _bar(D_SAME, SENT_DAILY)]})
     before = md.get_daily_bars("SOXL", as_of_date=D_SAME, as_of_utc=dt.datetime(2026, 12, 15, 20, 46, tzinfo=UTC))

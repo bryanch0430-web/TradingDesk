@@ -447,6 +447,8 @@ class MarketDataService:
                 else:
                     cached = self.store.get_mtf_bars(sym, tf, as_of_utc=closed_cutoff, limit=limit)
             if cached:
+                # A bar's updated_utc is when it was fetched (after the as-of time for bars filled after an outage):
+                # not shown in replay; the result is stamped with the cutoff instead.
                 return IntradayBarsResult(
                     symbol=sym,
                     timeframe=tf,
@@ -454,9 +456,9 @@ class MarketDataService:
                     delayed=bool(cached[-1]["delayed"]),
                     source=str(cached[-1]["source"]),
                     timezone="America/New_York",
-                    updated_utc=cached[-1]["updated_utc"],
+                    updated_utc=cutoff_s,
                     reason="",
-                    bars=cached,
+                    bars=[{**b, "updated_utc": None} for b in cached],
                 )
             return IntradayBarsResult(
                 symbol=sym,
