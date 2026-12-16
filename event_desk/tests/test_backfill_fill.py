@@ -125,6 +125,32 @@ def test_naive_datetimes_rejected():
         simulated_fill(_d(2026, 12, 15, 20, 0), _d(2026, 12, 15, 20, 1), {}, dt.datetime(2026, 12, 18))
 
 
+def test_bar_times_normalised_to_utc_and_sorted_filtered():
+    import dataclasses
+    from zoneinfo import ZoneInfo
+
+    ny = ZoneInfo("America/New_York")
+    bars = _session(15, 100)
+    ny_bars = [dataclasses.replace(b, start=b.start.astimezone(ny)) for b in reversed(bars)]  # unsorted, NY tz
+    stray = dataclasses.replace(bars[0], start=_d(2026, 12, 14, 15, 0))  # other NY date under this key
+    f, why = _fill(_d(2026, 12, 15, 20, 45, 55), {"2026-12-15": [stray, *ny_bars]})
+    assert why == "" and f.fill_utc == _d(2026, 12, 15, 20, 50) and f.fill_utc.utcoffset() == dt.timedelta(0)
+    assert f.fill_utc.tzinfo is dt.timezone.utc and f.price == Decimal(176)
+    f, _ = _fill(_d(2026, 12, 16, 1, 0), {"2026-12-16": [dataclasses.replace(b, start=b.start.astimezone(ny)) for b in _session(16, 200)]})
+    assert f.fill_utc.tzinfo is dt.timezone.utc and f.fill_utc == _d(2026, 12, 16, 14, 30)
+
+
+def test_naive_bar_start_rejected():
+    import dataclasses
+
+    import pytest
+
+    bars = _session(15, 100)
+    bars[3] = dataclasses.replace(bars[3], start=bars[3].start.replace(tzinfo=None))
+    with pytest.raises(ValueError):
+        _fill(_d(2026, 12, 15, 20, 45), {"2026-12-15": bars})
+
+
 def test_sell_gate_reasons():
     held = {"AAA": Decimal(10)}
     base = dict(symbol="AAA", held=held, already_sold=set(), tools_used=1, require_tool=True, kill_switch_on=False)

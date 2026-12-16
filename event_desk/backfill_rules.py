@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 from decimal import Decimal
 
@@ -156,18 +157,16 @@ def find_triggers(
     return found
 
 
-def _session_rth_bars(bars_by_session: dict[str, list[Bar]], day: dt.date) -> list[Bar]:
-    """RTH bars of session `day` only (their NY date must equal `day`), sorted by start."""
-    return sorted(
-        (b for b in bars_by_session.get(day.isoformat(), []) if _is_rth_bar(b) and b.start.astimezone(settings.NY).date() == day),
-        key=lambda b: b.start,
-    )
-
-
 def _utc(t: dt.datetime, name: str) -> dt.datetime:
     if t.tzinfo is None:
         raise ValueError(f"{name} must be timezone-aware")
     return t.astimezone(dt.timezone.utc)
+
+
+def _session_rth_bars(bars_by_session: dict[str, list[Bar]], day: dt.date) -> list[Bar]:
+    """RTH bars of session `day` only (NY date must equal `day`), starts normalised to UTC, sorted."""
+    norm = [dataclasses.replace(b, start=_utc(b.start, "bar.start")) for b in bars_by_session.get(day.isoformat(), [])]
+    return sorted((b for b in norm if _is_rth_bar(b) and b.start.astimezone(settings.NY).date() == day), key=lambda b: b.start)
 
 
 _SUPERSEDED = "SUPERSEDED_BY_LIVE"
@@ -186,7 +185,8 @@ def simulated_fill(
     NOT_SIMULATED_NO_DATA (bars missing/truncated). `trigger_utc` is informational only.
     In RTH: open of the first bar starting at/after the decision; if none, the last bar's close at session close,
     allowed only when that bar really is the session's final bar. Outside RTH: open of the next session's first bar,
-    which must start at the session open. Never fills before the decision (except the session-close case).
+    which must start at the session open. Bar times are normalised to UTC. A fill is never before the decision;
+    the session-close case fills at close_utc, which is after the decision.
     """
     decision_utc = _utc(decision_utc, "decision_utc")
     gap_end = _utc(gap_end, "gap_end")
@@ -229,7 +229,8 @@ def sell_gate(
     """Decide whether an AI SELL during replay counts. Returns (ok, reason); reason is "" when ok.
 
     `tools_used` must be the count of valid verifying tool calls (as risk.py counts them). Quantity capping stays
-    with the caller: simulated qty = min(proposed_qty or held, held).
+    with the caller: simulated qty = min(proposed_qty or held, held); `proposed_qty` None or 0 means "all held",
+    matching store.py's SELL cap.
     """
     if held.get(symbol, Decimal(0)) <= 0:
         return False, "NOT_HELD"
