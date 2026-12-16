@@ -103,9 +103,13 @@ def _setup(tmp_path, monkeypatch, *, cfg=None, heartbeat=HEARTBEAT, latest=None,
 
     def fake_run_backfill(**kw):
         runs.append(kw)
-        if run_impl is not None:
-            return run_impl(**kw)
-        return {"outage_id": kw["state"].outage_id, "status": "DONE", "rows": []}
+        st = kw["state"]
+        res = run_impl(**kw) if run_impl is not None else {"outage_id": st.outage_id, "status": "DONE", "rows": []}
+        # like run_backfill: the outage row leaves PENDING
+        kw["store"].upsert_outage(
+            {"outage_id": st.outage_id, "gap_start_utc": st.gap_start, "gap_end_utc": st.gap_end, "basis": st.basis, "status": "DONE"}
+        )
+        return res
 
     monkeypatch.setattr(worker.backfill, "run_backfill", fake_run_backfill)
 
@@ -122,6 +126,14 @@ def _setup(tmp_path, monkeypatch, *, cfg=None, heartbeat=HEARTBEAT, latest=None,
         baseline_path=tmp_path / "paper_baseline.json",
     )
     return SimpleNamespace(store=store, w=w, ex=ex, order=order, captures=captures, runs=runs, now=now)
+
+
+def _outages(store):
+    return [(r["outage_id"], r["status"], r["gap_start_utc"], r["gap_end_utc"]) for r in store.list_downtime_outages()]
+
+
+def _windows(runs):
+    return [(kw["state"].gap_start, kw["state"].gap_end) for kw in runs]
 
 
 def _drain(w):
@@ -156,7 +168,8 @@ def test_backfill_starts_after_reconcile(tmp_path, monkeypatch):
 
     t.w.check_exits_once()
     assert t.runs == [] and not t.w._bf_jobs  # nothing submitted by the exit poll itself
-    assert t.store.get_heartbeat() == HEARTBEAT  # held while the gap is pending
+    assert t.store.get_heartbeat() == NOW  # the heartbeat always advances on a connected poll (R27)
+    assert _outages(t.store) == [("out_20261216T140000Z", "PENDING", HEARTBEAT.isoformat(), NOW.isoformat())]
 
     t.ex.reconcile_results = [{"checked": 1, "error": "IB Gateway not reachable"}]
     t.w.reconcile_once()  # did not complete: the gap stays pending
@@ -171,11 +184,11 @@ def test_backfill_starts_after_reconcile(tmp_path, monkeypatch):
     _drain(t.w)
     assert len(t.runs) == 1
 
-    t.w.check_exits_once()  # handed over: the heartbeat advances, no second run
-    assert t.store.get_heartbeat() == NOW
+    t.w.check_exits_once()  # no new gap, no second run
     t.w.reconcile_once()
     _drain(t.w)
     assert len(t.runs) == 1
+    assert [r[1] for r in _outages(t.store)] == ["DONE"]
 
 
 def test_no_heartbeat_no_gap(tmp_path, monkeypatch):
@@ -185,7 +198,7 @@ def test_no_heartbeat_no_gap(tmp_path, monkeypatch):
     t.w.reconcile_once()
     _drain(t.w)
 
-    assert t.captures == [] and t.runs == []
+    assert t.captures == [] and t.runs == [] and _outages(t.store) == []
     assert t.store.get_heartbeat() == NOW  # the first deploy only starts the heartbeat
 
 
@@ -231,7 +244,7 @@ def test_heartbeat_set_only_when_connected(tmp_path, monkeypatch, latest, expect
 
     assert t.store.get_heartbeat() == (NOW if expect_set else recent)
     t.w.reconcile_once()
-    assert t.runs == [] and not t.w._bf_pending
+    assert t.runs == [] and _outages(t.store) == []
     _drain(t.w)
 
 
@@ -244,6 +257,7 @@ def test_disabled_no_capture(tmp_path, monkeypatch):
 
     assert t.captures == [] and t.runs == []
     assert "watermark_read" not in t.order
+    assert _outages(t.store) == []  # no PENDING row when the backfill is off
     assert t.store.get_heartbeat() == NOW
 
 
@@ -260,7 +274,8 @@ def test_backfill_errors_never_break_exits(tmp_path, monkeypatch):
     assert t.w.check_exits_once() == [{"exit": "checked"}]
     _drain(t.w)
     assert t.runs == []
-    assert t.store.get_heartbeat() == HEARTBEAT  # held: a restart finds the same gap again
+    assert t.store.get_heartbeat() == NOW
+    assert [r[1] for r in _outages(t.store)] == ["PENDING"]  # kept: retried after the next reconcile or a restart
 
 
 def test_cli_backfill_registered(monkeypatch, capsys):
@@ -273,33 +288,98 @@ def test_cli_backfill_registered(monkeypatch, capsys):
     assert "python -m event_desk backfill" in (desk_cli.__doc__ or "")
 
 
-def test_pending_gap_holds_heartbeat_and_runs_once_with_first_peaks(tmp_path, monkeypatch, caplog):
+def test_same_gap_seen_twice_recorded_once_with_first_peaks(tmp_path, monkeypatch, caplog):
     t = _setup(tmp_path, monkeypatch)
+    real_set = t.store.set_heartbeat
+    calls = {"n": 0}
+
+    def flaky_set(now_utc):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("db busy")
+        real_set(now_utc)
+
+    monkeypatch.setattr(t.store, "set_heartbeat", flaky_set)
 
     with caplog.at_level(logging.INFO, logger="event_desk.worker"):
-        assert t.w.check_exits_once() == [{"exit": "checked"}]
-        assert t.store.get_heartbeat() == HEARTBEAT
+        assert t.w.check_exits_once() == [{"exit": "checked"}]  # heartbeat write fails: the old one stays
         t.now[0] = NOW + dt.timedelta(seconds=20)
-        assert t.w.check_exits_once() == [{"exit": "checked"}]  # same outage again, after the watermark moved
-        assert t.store.get_heartbeat() == HEARTBEAT
+        assert t.w.check_exits_once() == [{"exit": "checked"}]  # same outage seen again after the watermark moved
         t.w.reconcile_once()
         _drain(t.w)
-        t.w.check_exits_once()
 
     gap_lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("downtime gap detected:")]
     assert gap_lines == [f"downtime gap detected: start={HEARTBEAT.isoformat()} end={NOW.isoformat()} basis=heartbeat"]
-    assert len(t.runs) == 1
-    state = t.runs[0]["state"]
-    assert state.gap_end == NOW
-    assert [(p.symbol, p.peak) for p in state.positions] == [("FAZ", Decimal("45"))]
+    assert _windows(t.runs) == [(HEARTBEAT, NOW)]
+    assert [(p.symbol, p.peak) for p in t.runs[0]["state"].positions] == [("FAZ", Decimal("45"))]
     assert t.store.get_heartbeat() == NOW + dt.timedelta(seconds=20)
+
+
+def test_second_outage_while_pending_gets_its_own_run(tmp_path, monkeypatch):
+    t = _setup(tmp_path, monkeypatch)
+    t.w.check_exits_once()  # 15:00: gap 14:00-15:00 recorded PENDING, heartbeat 15:00
+    t.ex.reconcile_results = [{"error": "IB Gateway not reachable"}]
+    t.w.reconcile_once()  # IB drops before a reconcile completes
+    t.now[0] = NOW + dt.timedelta(minutes=30)
+    t.store.save_holdings_snapshot(_snap(t.now[0] - dt.timedelta(seconds=10), status="DISCONNECTED"))
+    t.w.check_exits_once()  # still down
+    later = NOW + dt.timedelta(hours=1)
+    t.now[0] = later
+    t.store.save_holdings_snapshot(_snap(later - dt.timedelta(seconds=10)))
+    t.w.check_exits_once()  # 16:00: reconnected, gap 15:00-16:00
+    t.ex.snap_time = later
+    t.w.reconcile_once()
+    _drain(t.w)
+
+    assert _windows(t.runs) == [(HEARTBEAT, NOW), (NOW, later)]  # both windows, oldest first
+    assert [(r[0], r[1]) for r in _outages(t.store)] == [("out_20261216T140000Z", "DONE"), ("out_20261216T150000Z", "DONE")]
+
+
+def test_restart_requeues_pending_row_once(tmp_path, monkeypatch):
+    t = _setup(tmp_path, monkeypatch, heartbeat=NOW - dt.timedelta(minutes=1))  # no new gap for this worker
+    t.store.upsert_outage(
+        {
+            "outage_id": "out_20261216T140000Z",
+            "gap_start_utc": HEARTBEAT,
+            "gap_end_utc": NOW - dt.timedelta(minutes=5),
+            "detected_utc": NOW - dt.timedelta(minutes=5),
+            "basis": "heartbeat",
+            "status": "PENDING",
+            "note": "after_from=" + (NOW - dt.timedelta(minutes=5, seconds=20)).isoformat(),
+        }
+    )
+    t.w.check_exits_once()
+    t.w.reconcile_once()  # a previous run's PENDING outage is picked up
+    _drain(t.w)
+    t.w.check_exits_once()
+    t.w.reconcile_once()
+    _drain(t.w)
+
+    assert _windows(t.runs) == [(HEARTBEAT, NOW - dt.timedelta(minutes=5))]
+    assert t.captures[-1]["after_from"] == NOW - dt.timedelta(minutes=5, seconds=20)
+    assert [r[1] for r in _outages(t.store)] == ["DONE"]
+
+
+def test_outage_right_after_handoff_is_detected(tmp_path, monkeypatch):
+    t = _setup(tmp_path, monkeypatch)
+    t.w.check_exits_once()
+    t.w.reconcile_once()  # first outage handed over
+    later = NOW + dt.timedelta(minutes=30)  # the desk went down again right after
+    t.now[0] = later
+    t.store.save_holdings_snapshot(_snap(later - dt.timedelta(seconds=10)))
+    t.w.check_exits_once()
+    t.ex.snap_time = later
+    t.w.reconcile_once()
+    _drain(t.w)
+
+    assert _windows(t.runs) == [(HEARTBEAT, NOW), (NOW, later)]
 
 
 def test_restart_with_stale_snapshot_keeps_peak(tmp_path, monkeypatch):
     # worker restarted after being down: the latest stored snapshot is the pre-outage one
     t = _setup(tmp_path, monkeypatch, latest=_snap(HEARTBEAT - dt.timedelta(seconds=30)))
     t.w.check_exits_once()  # not connected: peaks stashed before this exit check rewrites the watermark
-    assert t.w._bf_pending == []
+    assert _outages(t.store) == []
     t.w.reconcile_once()  # saves a fresh CONNECTED snapshot; nothing pending yet
     t.w.check_exits_once()  # connected: gap detected with the stashed peaks
     t.w.reconcile_once()
@@ -332,25 +412,43 @@ def test_capture_raises_once_gap_retried(tmp_path, monkeypatch, caplog):
 
     def flaky(*a, **k):
         calls["n"] += 1
-        if calls["n"] == 1:
+        if calls["n"] == 2:  # the hand-off capture fails once
             raise RuntimeError("db busy")
         return real_capture(*a, **k)
 
     monkeypatch.setattr(worker.backfill_state, "capture_outage_state", flaky)
 
     with caplog.at_level(logging.INFO, logger="event_desk.worker"):
-        assert t.w.check_exits_once() == [{"exit": "checked"}]  # capture fails: not marked seen, heartbeat held
-        assert t.store.get_heartbeat() == HEARTBEAT
-        assert t.w._bf_seen == set() and t.w._bf_pending == []
-        t.w.reconcile_once()
-        assert t.runs == []
-        assert t.w.check_exits_once() == [{"exit": "checked"}]  # retried
-        assert len(t.w._bf_pending) == 1
-        t.w.reconcile_once()
+        t.w.check_exits_once()
+        t.w.reconcile_once()  # capture fails: the row stays PENDING
+        assert t.runs == [] and [r[1] for r in _outages(t.store)] == ["PENDING"]
+        t.w.reconcile_once()  # retried
         _drain(t.w)
 
     assert len(t.runs) == 1
-    assert sum("gap capture failed" in r.getMessage() for r in caplog.records) == 1
+    assert [(p.symbol, p.peak) for p in t.runs[0]["state"].positions] == [("FAZ", Decimal("45"))]
+    assert sum("could not start" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_detection_failure_does_not_block_later_gaps(tmp_path, monkeypatch, caplog):
+    t = _setup(tmp_path, monkeypatch)
+    real_upsert = t.store.upsert_outage
+
+    def failing_upsert(row):
+        if row["outage_id"] == "out_20261216T140000Z":
+            raise RuntimeError("db busy")
+        real_upsert(row)
+
+    monkeypatch.setattr(t.store, "upsert_outage", failing_upsert)
+    with caplog.at_level(logging.WARNING, logger="event_desk.worker"):
+        t.w.check_exits_once()  # this gap cannot be recorded; the heartbeat still advances
+        assert t.store.get_heartbeat() == NOW
+        later = NOW + dt.timedelta(minutes=30)
+        t.now[0] = later
+        t.store.save_holdings_snapshot(_snap(later - dt.timedelta(seconds=10)))
+        t.w.check_exits_once()  # a later outage is still recorded
+    assert [(r[0], r[1]) for r in _outages(t.store)] == [("out_20261216T150000Z", "PENDING")]
+    assert sum("gap could not be recorded" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_long_pending_gap_logged_once(tmp_path, monkeypatch, caplog):
@@ -360,9 +458,11 @@ def test_long_pending_gap_logged_once(tmp_path, monkeypatch, caplog):
     with caplog.at_level(logging.WARNING, logger="event_desk.worker"):
         for _ in range(12):
             t.w.reconcile_once()
-    waits = [r.getMessage() for r in caplog.records if "still waiting" in r.getMessage()]
-    assert waits == ["downtime backfill out_20261216T140000Z: still waiting after 11 reconciles (none reached IB Gateway with a fresh snapshot)"]
-    assert t.runs == [] and len(t.w._bf_pending) == 1
+    waits = [r.getMessage() for r in caplog.records if "still PENDING after" in r.getMessage()]
+    assert waits == [
+        "downtime backfill out_20261216T140000Z: still PENDING after 11 reconciles (none reached IB Gateway with a fresh snapshot)"
+    ]
+    assert t.runs == [] and [r[1] for r in _outages(t.store)] == ["PENDING"]
 
 
 def test_run_forever_submits_after_its_reconcile_and_shuts_the_pool(tmp_path, monkeypatch):
@@ -387,3 +487,35 @@ def test_run_forever_submits_after_its_reconcile_and_shuts_the_pool(tmp_path, mo
     fut = t.w._bf_jobs["out_20261216T140000Z"]
     if not fut.cancelled():
         fut.result(timeout=10)
+
+
+def test_real_run_backfill_moves_a_pending_row_on(tmp_path):
+    """R27 item 4: run_backfill takes over an existing PENDING row; another outage's PENDING row (no exit rows) is left
+    alone and does not count as done for R21."""
+    from event_desk import backfill
+    from event_desk.backfill_types import OutageState
+
+    store = store_mod.DeskStore(tmp_path / "desk.db")
+    for oid, start, end in (
+        ("out_20261216T140000Z", HEARTBEAT, NOW),
+        ("out_20261216T150000Z", NOW, NOW + dt.timedelta(hours=1)),
+    ):
+        store.upsert_outage(
+            {"outage_id": oid, "gap_start_utc": start, "gap_end_utc": end, "detected_utc": end, "basis": "heartbeat", "status": "PENDING"}
+        )
+    state = OutageState(outage_id="out_20261216T140000Z", gap_start=HEARTBEAT, gap_end=NOW, basis="heartbeat", snapshot={}, positions=())
+
+    res = backfill.run_backfill(
+        store=store,
+        cfg=_cfg(),
+        market_data=MarketDataService(store=store, daily_bars_override={}),
+        caller_factory=lambda _m: (_ for _ in ()).throw(AssertionError("no AI call expected")),
+        state=state,
+        clock=lambda: NOW,
+    )
+
+    assert res["status"] == "NOTHING_TO_DO"
+    assert _outages(store) == [
+        ("out_20261216T140000Z", "NOTHING_TO_DO", HEARTBEAT.isoformat(), NOW.isoformat()),
+        ("out_20261216T150000Z", "PENDING", NOW.isoformat(), (NOW + dt.timedelta(hours=1)).isoformat()),
+    ]

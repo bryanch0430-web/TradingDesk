@@ -1581,6 +1581,19 @@ class DeskStore:
                 rows = self._conn.execute("SELECT * FROM downtime_exits ORDER BY id ASC").fetchall()
         return [dict(r) for r in rows]
 
+    def list_downtime_outages(self, statuses: tuple[str, ...] | None = None) -> list[dict]:
+        """downtime_outages rows (optionally only these statuses), oldest gap first; read-only."""
+        with self._lock:
+            if statuses:
+                marks = ", ".join("?" for _ in statuses)
+                rows = self._conn.execute(
+                    f"SELECT * FROM downtime_outages WHERE status IN ({marks}) ORDER BY gap_start_utc ASC, outage_id ASC",
+                    tuple(statuses),
+                ).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM downtime_outages ORDER BY gap_start_utc ASC, outage_id ASC").fetchall()
+        return [dict(r) for r in rows]
+
     def get_downtime_outage_gaps(self, outage_ids) -> dict[str, dict]:
         """outage_id -> {"gap_start_utc", "gap_end_utc"}; read-only."""
         ids = sorted(set(outage_ids))

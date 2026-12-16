@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 BACKFILL_CLOSE_SNAPSHOT_MAX_AGE_S = 120  # §5.13: a close order is never sized from an older or disconnected snapshot
 BACKFILL_CLOSE_REASON = "BACKFILL_CLOSE"
 HEARTBEAT_SNAPSHOT_MAX_AGE_S = 120  # §5.2: a poll counts as connected only with a CONNECTED ibkr_paper snapshot this fresh
+_AFTER_FROM = "after_from="  # PENDING outage note prefix: the reconnect snapshot's time
 
 
 def configure_logging(log_dir: Path | None = None) -> logging.Logger:
@@ -173,12 +174,13 @@ class DeskWorker:
         # §5.13 close orders stay disarmed until run_forever(no_submit=False) arms them (fail closed)
         self._no_submit: bool = True
         self._bf_close_notes: set[str] = set()
-        # §5.2-§5.3 downtime backfill: gaps found at reconnect wait here for the next completed reconcile
-        self._bf_pending: list[dict] = []
-        self._bf_seen: set[str] = set()  # outage ids already pending or submitted in this worker run
+        # §5.2-§5.3 downtime backfill (ruling R27): a gap found at reconnect is stored as a PENDING downtime_outages
+        # row; the next completed reconcile hands every PENDING row (this run's or a previous run's) to one thread
         self._bf_jobs: dict[str, concurrent.futures.Future] = {}
         self._bf_pool: concurrent.futures.ThreadPoolExecutor | None = None
         self._bf_peaks_stash: dict[str, dict] = {}  # outage id -> peaks read before a not-connected poll's exit check
+        self._bf_peaks: dict[str, dict] = {}  # outage id -> pre-outage peaks of a detected gap, until handed over
+        self._bf_waits = 0  # reconciles in a row that could not start the PENDING outages
         self._bf_notes: set[str] = set()  # backfill-trigger warnings already logged in this run
 
     def _default_llm_caller(self):
@@ -600,8 +602,11 @@ class DeskWorker:
         snap = self.store.latest_holdings_snapshot() or self.refresh_holdings_snapshot(probe_writable=False)
         now_utc = self.clock()
         connected = self._bf_poll_connected(snap, now_utc)
-        # §5.3: both run before check_position_exits, which rewrites the watermarks
-        hold_heartbeat = self._bf_detect_gap(snap, now_utc) if connected else self._bf_stash_peaks(now_utc)
+        # §5.3: both hooks run before check_position_exits, which rewrites the watermarks; neither raises
+        if connected:
+            self._bf_detect_gap(snap, now_utc)
+        else:
+            self._bf_stash_peaks(now_utc)
         result = exits.check_position_exits(
             holdings_snapshot=snap,
             store=self.store,
@@ -614,7 +619,7 @@ class DeskWorker:
             self.send_backfill_closes_once()
         except Exception:  # §5.13 must never break the exit check; the next poll re-evaluates from stored state
             logger.exception("backfill close pass failed")
-        if connected and not hold_heartbeat and not self._bf_pending:
+        if connected:
             try:
                 self.store.set_heartbeat(now_utc)
             except Exception:
@@ -643,121 +648,131 @@ class DeskWorker:
         pre = backfill_state.capture_outage_state(self.store, self.cfg, gap_start=gap_start, gap_end=now_utc, basis="heartbeat")
         return {(p.symbol, p.entry_order_ref): p.peak for p in pre.positions}
 
-    def _bf_stash_peaks(self, now_utc: dt.datetime) -> bool:
+    def _bf_stash_peaks(self, now_utc: dt.datetime) -> None:
         """A poll that is not connected (IB Gateway down, or a stale snapshot right after a restart): keep the peaks at
-        the last heartbeat once, before this poll's exit check can rewrite the watermarks. Never raises; returns False."""
-        try:
-            if not backfill_rules.backfill_enabled(self.cfg):
-                return False
-            hb = self.store.get_heartbeat()
-            if hb is None:
-                return False
-            oid = backfill_rules.outage_id_for(hb.astimezone(dt.timezone.utc))
-            if oid in self._bf_peaks_stash or oid in self._bf_seen:
-                return False
-            self._bf_peaks_stash[oid] = self._bf_read_peaks(hb, now_utc)
-        except Exception:
-            self._bf_note_once("stash", "downtime backfill: pre-outage peak read failed; live exits continue", exc=True)
-        return False
-
-    def _bf_detect_gap(self, snap: dict, now_utc: dt.datetime) -> bool:
-        """Find an outage from the heartbeat and keep it pending with its pre-outage peaks.
-
-        Returns True while the heartbeat must not advance (a gap found but not yet handed to the backfill thread), so
-        a restart finds the same gap again. Never raises into the exit poll."""
+        the last heartbeat once, before this poll's exit check can rewrite the watermarks. Never raises."""
         oid = ""
         try:
             if not backfill_rules.backfill_enabled(self.cfg):
-                return False
+                return
+            hb = self.store.get_heartbeat()
+            if hb is None:
+                return
+            oid = backfill_rules.outage_id_for(hb.astimezone(dt.timezone.utc))
+            if oid in self._bf_peaks_stash or oid in self._bf_peaks:
+                return
+            self._bf_peaks_stash[oid] = self._bf_read_peaks(hb, now_utc)
+        except Exception:
+            self._bf_note_once("stash:" + oid, "downtime backfill %s: pre-outage peak read failed; live exits continue", oid or "-", exc=True)
+
+    def _bf_detect_gap(self, snap: dict, now_utc: dt.datetime) -> None:
+        """Ruling R27: record an outage found from the heartbeat as a PENDING downtime_outages row (each outage its own
+        row), then keep its pre-outage peaks in memory. Never raises into the exit poll."""
+        oid = ""
+        try:
+            if not backfill_rules.backfill_enabled(self.cfg):
+                return
             min_gap = int((self.cfg.get("downtime_backfill") or {}).get("min_gap_minutes", 10))
             gap = backfill_rules.find_gap(self.store.get_heartbeat(), now_utc, min_gap)
             if gap is None:
                 self._bf_peaks_stash.clear()  # short blips: their stashed peaks are not needed
-                return False
+                return
             gap_start, gap_end = gap
             oid = backfill_rules.outage_id_for(gap_start.astimezone(dt.timezone.utc))
-            if oid in self._bf_seen:  # already pending (hold the heartbeat) or handed over (let it advance)
-                return any(p["outage_id"] == oid for p in self._bf_pending)
-            self._bf_note_once(
-                "gap:" + oid,
-                "downtime gap detected: start=%s end=%s basis=%s",
-                gap_start.isoformat(),
-                gap_end.isoformat(),
-                "heartbeat",
-                level=logging.INFO,
-            )
-            peaks = self._bf_peaks_stash.get(oid)
-            if peaks is None:  # nothing stashed: this poll is still before its own exit check
-                peaks = self._bf_read_peaks(gap_start, now_utc)
-            self._bf_pending.append(
+            if any(r["outage_id"] == oid for r in self.store.list_downtime_outages()):
+                return  # already recorded (e.g. the last heartbeat write failed): keep the first record and peaks
+            self.store.upsert_outage(
                 {
                     "outage_id": oid,
-                    "gap_start": gap_start,
-                    "gap_end": gap_end,
-                    "after_from": settings.parse_utc(snap["taken_utc"]),
-                    "peaks": peaks,
-                    "reconciles": 0,
+                    "gap_start_utc": gap_start,
+                    "gap_end_utc": gap_end,
+                    "detected_utc": now_utc,
+                    "basis": "heartbeat",
+                    "status": "PENDING",
+                    # the reconnect snapshot: the after-gap holdings are read from it (run_backfill replaces the note)
+                    "note": _AFTER_FROM + settings.parse_utc(snap["taken_utc"]).isoformat(),
+                    "updated_utc": now_utc,
                 }
             )
-            self._bf_seen.add(oid)
-            self._bf_peaks_stash.pop(oid, None)
-            return True
+            logger.info("downtime gap detected: start=%s end=%s basis=%s", gap_start.isoformat(), gap_end.isoformat(), "heartbeat")
         except Exception:
             self._bf_note_once(
                 "detect:" + oid,
-                "downtime backfill %s: gap capture failed; heartbeat held, retried next poll (or use the backfill command)",
+                "downtime backfill %s: gap could not be recorded; live exits continue (use the backfill command)",
                 oid or "-",
                 exc=True,
             )
-            return True
+            return
+        try:
+            peaks = self._bf_peaks_stash.pop(oid, None)
+            if peaks is None:  # nothing stashed: this poll is still before its own exit check
+                peaks = self._bf_read_peaks(gap_start, now_utc)
+            self._bf_peaks[oid] = peaks
+        except Exception:
+            self._bf_note_once(
+                "peaks:" + oid,
+                "downtime backfill %s: pre-outage peaks unavailable; the backfill uses the stored state",
+                oid,
+                exc=True,
+            )
 
     def _bf_after_reconcile(self, res: dict, snap: dict | None) -> None:
-        """After a completed reconcile (gap fills are in order_fills), capture the outage state and start the backfill.
+        """After a completed reconcile (gap fills are in order_fills), capture each PENDING outage's state and hand it
+        to the backfill thread, oldest gap first. Completed = no broker error and a fresh CONNECTED snapshot after it.
 
-        Completed = no broker error and a fresh CONNECTED snapshot right after it. A gap that cannot start stays pending
-        (the heartbeat is held, so a restart finds it again)."""
-        if not self._bf_pending:
+        PENDING rows of a previous worker run are picked up the same way (their peaks come from the stored state). A
+        row whose capture or submit fails stays PENDING and is retried after the next reconcile."""
+        if not backfill_rules.backfill_enabled(self.cfg):
             return
-        completed = not (isinstance(res, dict) and res.get("error")) and self._bf_poll_connected(snap, self.clock())
-        keep: list[dict] = []
-        for p in self._bf_pending:
-            oid = p["outage_id"]
-            if not completed:
-                p["reconciles"] += 1
-                if p["reconciles"] > 10:
+        pending = self.store.list_downtime_outages(("PENDING",))
+        if not pending:
+            self._bf_waits = 0
+            return
+        if (isinstance(res, dict) and res.get("error")) or not self._bf_poll_connected(snap, self.clock()):
+            self._bf_waits += 1
+            if self._bf_waits > 10:
+                for r in pending:
                     self._bf_note_once(
-                        "wait:" + oid,
-                        "downtime backfill %s: still waiting after %d reconciles (none reached IB Gateway with a fresh snapshot)",
-                        oid,
-                        p["reconciles"],
+                        "wait:" + r["outage_id"],
+                        "downtime backfill %s: still PENDING after %d reconciles (none reached IB Gateway with a fresh snapshot)",
+                        r["outage_id"],
+                        self._bf_waits,
                     )
-                keep.append(p)
+            return
+        self._bf_waits = 0
+        for r in pending:
+            oid = r["outage_id"]
+            fut = self._bf_jobs.get(oid)
+            if fut is not None:
+                if fut.done():  # its run ended without moving the row on (e.g. disabled meanwhile): no hot retry loop
+                    self._bf_note_once("stuck:" + oid, "downtime backfill %s: still PENDING after its run; retried after a restart", oid)
                 continue
             try:
+                note = str(r.get("note") or "")
                 state = backfill_state.capture_outage_state(
                     self.store,
                     self.cfg,
-                    gap_start=p["gap_start"],
-                    gap_end=p["gap_end"],
-                    basis="heartbeat",
-                    after_from=p["after_from"],
+                    gap_start=settings.parse_utc(r["gap_start_utc"]),
+                    gap_end=settings.parse_utc(r["gap_end_utc"]),
+                    basis=r.get("basis") or "heartbeat",
+                    after_from=settings.parse_utc(note[len(_AFTER_FROM) :]) if note.startswith(_AFTER_FROM) else None,
                 )
-                peaks = p["peaks"]
-                state = dataclasses.replace(
-                    state,
-                    positions=tuple(
-                        dataclasses.replace(pos, peak=peaks[(pos.symbol, pos.entry_order_ref)])
-                        if (pos.symbol, pos.entry_order_ref) in peaks
-                        else pos
-                        for pos in state.positions
-                    ),
-                )
+                peaks = self._bf_peaks.get(oid)
+                if peaks is not None:
+                    state = dataclasses.replace(
+                        state,
+                        positions=tuple(
+                            dataclasses.replace(pos, peak=peaks[(pos.symbol, pos.entry_order_ref)])
+                            if (pos.symbol, pos.entry_order_ref) in peaks
+                            else pos
+                            for pos in state.positions
+                        ),
+                    )
                 self._bf_jobs[oid] = self._bf_executor().submit(self._bf_run_job, state)
+                self._bf_peaks.pop(oid, None)
                 logger.info("downtime backfill %s: started in the background", oid)
             except Exception:
                 self._bf_note_once("start:" + oid, "downtime backfill %s: could not start; retried after the next reconcile", oid, exc=True)
-                keep.append(p)
-        self._bf_pending = keep
 
     def _bf_executor(self) -> concurrent.futures.ThreadPoolExecutor:
         if self._bf_pool is None:
