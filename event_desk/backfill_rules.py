@@ -8,11 +8,11 @@ from event_desk.ibkr import PAPER_PORT
 
 
 def backfill_enabled(cfg: dict) -> bool:
-    """True only when the flag is on AND the desk is in paper_submit mode on the IB Gateway paper port."""
+    """True only when the flag is on AND the desk is in paper_submit or log_only mode on the IB Gateway paper port."""
     if not bool((cfg.get("downtime_backfill") or {}).get("enabled", False)):
         return False
     ex = cfg.get("execution") or {}
-    if ex.get("mode") != "paper_submit":
+    if ex.get("mode") not in ("paper_submit", "log_only"):
         return False
     try:
         return int(ex.get("port")) == PAPER_PORT

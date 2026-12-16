@@ -15,6 +15,7 @@ def _cfg(**over):
 
 def test_backfill_enabled_requires_flag_paper_and_port():
     assert backfill_enabled(_cfg()) is True
+    assert backfill_enabled(_cfg(execution={"mode": "log_only", "port": 4002})) is True
     assert backfill_enabled(_cfg(downtime_backfill={"enabled": False})) is False
     assert backfill_enabled(_cfg(execution={"mode": "paper_submit", "port": 4001})) is False
     assert backfill_enabled(_cfg(execution={"mode": "live", "port": 4002})) is False
