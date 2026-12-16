@@ -4,6 +4,8 @@ import datetime as dt
 import json
 from decimal import Decimal
 
+import pytest
+
 from event_desk import api, settings, trades
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
@@ -103,6 +105,15 @@ def test_backfill_block_carries_close_order_status():
     assert bf["close_order_ref"] == "desk:rs7:ABC:SELL" and bf["close_status"] == "SUBMITTED"
     _, _, _, plain = _run([BUY], [SIM], {"ABC": D("79")})
     assert plain[0]["backfill"]["close_status"] is None and plain[0]["backfill"]["close_order_ref"] is None
+
+
+def test_backfill_block_carries_close_order_tif():
+    # R36: the UI note says 「平倉單已送出」 for a working DAY limit and 「已排程於下次開盤平倉」 for an OPG close
+    sim = SIM | {"close_order_ref": "desk:rs7:ABC:SELL", "close_status": "SUBMITTED", "close_tif": "DAY"}
+    _, _, _, out = _run([BUY], [sim], {"ABC": D("79")})
+    assert out[0]["backfill"]["close_tif"] == "DAY"
+    _, _, _, plain = _run([BUY], [SIM], {"ABC": D("79")})
+    assert plain[0]["backfill"]["close_tif"] is None
 
 
 def test_no_rows_is_identity_and_no_backfill_key():
@@ -299,3 +310,30 @@ def test_trade_chart_keeps_the_forming_bar(tmp_path, monkeypatch):
     # the research replay cut is unchanged: as of 15:02Z the forming 15:00Z bar stays hidden
     res = md.get_timeframe_bars("ABC", "5m", now, limit=100, as_of_utc=now, is_replay=True)
     assert settings.parse_utc(res.bars[-1]["bar_utc"]) == dt.datetime(2026, 12, 15, 14, 55, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(("order_type", "tif"), [("LMT", "DAY"), ("MKT", "OPG")])
+def test_api_backfill_block_has_the_close_order_tif(tmp_path, monkeypatch, order_type, tif):
+    store, get = _api(tmp_path, monkeypatch, [BUY], [SIM])
+    ref = "desk:rs:ABC:SELL"
+    made = store.reserve_and_create_order(
+        risk_row={
+            "risk_id": store_mod.new_id("risk"), "research_id": "rs", "event_id": "ev_bf_close_1",
+            "intent_key": "backfill_close:1", "symbol": "ABC", "action": "SELL", "execution_policy": "X",
+            "checked_utc": NOW, "reasons": ["BACKFILL_CLOSE"],
+        },
+        intent_key="backfill_close:1", order_ref=ref, account_masked="DU****567", port=4002, symbol="ABC",
+        action="SELL", order_type=order_type, tif=tif, sizing_price=D("40"), decision_ref_price=None,
+        limit_price=D("39.90") if order_type == "LMT" else None, nlv=D("100000"), available_funds=D("50000"),
+        held_qty=D("79"), broker_open_orders=[], requested_size_pct=D("0"), proposed_qty=79, max_symbol_pct=25,
+        max_total_buy_pct=100, now_utc=NOW, cancel_after_utc=None, target_session_date=None,
+    )
+    assert made["approved"]
+    rid = store.list_downtime_exits()[0]["id"]
+    store.update_downtime_exit(rid, close_order_ref=ref, close_status="PENDING_SEND")
+
+    code, p = get("/api/desk/trades")
+
+    assert code == 200
+    bf = p["items"][0]["backfill"]
+    assert (bf["close_order_ref"], bf["close_status"], bf["close_tif"]) == (ref, "PENDING_SEND", tif)

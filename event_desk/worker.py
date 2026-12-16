@@ -54,7 +54,11 @@ BACKFILL_CLOSE_STUCK_GRACE_S = 60  # a close order still PENDING_SEND this long 
 BACKFILL_CLOSE_MAX_AGE_SESSIONS = 5  # a simulated exit older than this many XNYS sessions is held back (check by hand)
 BACKFILL_CLOSE_MAX_ORDERS_PER_PASS = ibkr.MAX_ORDERS_PER_RUN  # as the live path's per-run cap
 BACKFILL_CLOSE_MAX_ATTEMPTS = 3  # R32: close orders per downtime exit row in all (the first one and up to two more)
-BACKFILL_CLOSE_RETRY_STATUSES = ("CANCELLED", "EXPIRED", "REJECTED")  # R32: an unfilled close ending so may be followed
+BACKFILL_CLOSE_RETRY_STATUSES = ("CANCELLED", "EXPIRED", "REJECTED")  # R32-R34: a close ending so may be followed
+# R34: the message ibkr reconcile adds when the desk's own cancel-after (intraday TTL) cancelled the order; a CANCELLED
+# close without it was cancelled by someone else (e.g. by hand in TWS) and stops the row's retries.
+BACKFILL_CLOSE_TTL_CANCEL_MSG = "intraday order expired and cancelled"
+BACKFILL_CLOSE_NO_LMT_BEFORE_CLOSE = dt.timedelta(minutes=5)  # R35: no backfill limit in the last 5 min of a session
 HEARTBEAT_SNAPSHOT_MAX_AGE_S = 120  # §5.2: a poll counts as connected only with a CONNECTED ibkr_paper snapshot this fresh
 _AFTER_FROM = "after_from="  # PENDING outage note prefix: the reconnect snapshot's time
 BACKFILL_MAX_RETRIES = 3  # ruling R30 I2: automatic re-runs of a FAILED / PARTIAL outage
@@ -936,6 +940,8 @@ class DeskWorker:
 
         - XNYS regular hours (desk calendar, half days included): INTRADAY_LMT, a marketable LMT DAY SELL for today's
           session, sent at once (the user's 「補登之後即刻賣」); the end is today's close.
+        - The last BACKFILL_CLOSE_NO_LMT_BEFORE_CLOSE (5 min) before today's close: wait (R35): a limit sent then could
+          be left working when IBKR expires it, which reconcile does not resolve. The after-close pass sends OPG.
         - From today's MOO cutoff until the open: wait. IBKR gets no session date with an OPG order, so one sent now
           could still hit today's auction or be rejected; at the open the regular-hours branch applies.
         - Otherwise (before today's cutoff, after the close, non-trading days): NEXT_SESSION_MOO, a MKT/OPG SELL for
@@ -944,7 +950,10 @@ class DeskWorker:
         sess = calendar.session_info(now_utc, moo_cutoff_minutes=cutoff_min)
         today = now_utc.astimezone(settings.NY).date()
         if sess["session"] == "RTH":
-            return "INTRADAY_LMT", today, settings.parse_utc(sess["rth_close_utc"])
+            close_today = settings.parse_utc(sess["rth_close_utc"])
+            if now_utc >= close_today - BACKFILL_CLOSE_NO_LMT_BEFORE_CLOSE:
+                return None
+            return "INTRADAY_LMT", today, close_today
         if calendar.is_trading_day(today):
             open_today, _ = calendar.session_bounds_utc(today)
             if calendar.moo_cutoff_utc(today, cutoff_min) < now_utc < open_today:
@@ -987,7 +996,9 @@ class DeskWorker:
         if not todo:
             return []
         if self._bf_close_target(self.clock()) is None:
-            self._bf_close_note("between today's MOO cutoff and the open; the close order waits for the open")
+            self._bf_close_note(
+                "between today's MOO cutoff and the open, or in the last 5 minutes before the close; the close order waits"
+            )
             return []
         sent: list[dict] = []
         with self._exec_lock:
@@ -1087,8 +1098,10 @@ class DeskWorker:
         """The close attempt to create for this row now (1 when it has none), or None.
 
         A row with a close order gets another only when its latest one (as synced onto the row) is this path's own,
-        ended CANCELLED / EXPIRED / REJECTED without any fill, no attempt of the row is active, and fewer than
-        BACKFILL_CLOSE_MAX_ATTEMPTS exist. Unmatched quantity and every other gate are checked when sending."""
+        ended EXPIRED / REJECTED or CANCELLED by the desk's own cancel-after (R34: BACKFILL_CLOSE_TTL_CANCEL_MSG), no
+        attempt of the row is active, and fewer than BACKFILL_CLOSE_MAX_ATTEMPTS exist. A partial fill does not stop it
+        (R33): the new close is sized from the still-unmatched quantity. A close CANCELLED by anyone else stops the
+        row's retries (logged once). Unmatched quantity and every other gate are checked when sending."""
         ref = row.get("close_order_ref")
         if not ref:
             return 1
@@ -1110,11 +1123,20 @@ class DeskWorker:
         cur = self.store.get_order(str(ref))
         if cur is None or cur.get("intent_key") != _bf_close_ids(row_id, research_id, sym, attempt)[1]:
             return None
-        if cur.get("status") not in BACKFILL_CLOSE_RETRY_STATUSES or _bf_dec(cur.get("filled_qty")) != 0:
+        if cur.get("status") not in BACKFILL_CLOSE_RETRY_STATUSES:
+            return None
+        if cur.get("status") == "CANCELLED" and BACKFILL_CLOSE_TTL_CANCEL_MSG not in (cur.get("messages") or []):
+            self._bf_close_note(
+                f"downtime exit {row_id}: close {ref} was cancelled outside the desk (not its own cancel-after); "
+                "no more close orders for this row, check by hand",
+                logging.WARNING,
+                key=f"outside_cancel:{row_id}",
+            )
             return None
         if attempt >= BACKFILL_CLOSE_MAX_ATTEMPTS:
             self._bf_close_note(
-                f"downtime exit {row_id}: {BACKFILL_CLOSE_MAX_ATTEMPTS} close attempts ended unfilled; no more are sent, check by hand",
+                f"downtime exit {row_id}: {BACKFILL_CLOSE_MAX_ATTEMPTS} close attempts ended without selling everything; "
+                "no more are sent, check by hand",
                 logging.WARNING,
                 key=f"attempts:{row_id}",
             )

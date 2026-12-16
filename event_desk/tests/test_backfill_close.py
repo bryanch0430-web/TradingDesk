@@ -22,7 +22,8 @@ PAST_CUTOFF = dt.datetime(2026, 12, 16, 14, 27, tzinfo=UTC)  # 09:27 New York, p
 BEFORE_CUTOFF = dt.datetime(2026, 12, 16, 14, 20, tzinfo=UTC)  # 09:20 New York, before the 12-16 cutoff
 IN_RTH = dt.datetime(2026, 12, 16, 16, 0, tzinfo=UTC)  # 11:00 New York
 AT_OPEN = dt.datetime(2026, 12, 16, 14, 30, 5, tzinfo=UTC)  # 09:30:05 New York
-NEAR_CLOSE = dt.datetime(2026, 12, 16, 20, 59, tzinfo=UTC)  # 15:59 New York
+NEAR_CLOSE = dt.datetime(2026, 12, 16, 20, 50, tzinfo=UTC)  # 15:50 New York, before the last 5 minutes
+LAST_MINUTES = dt.datetime(2026, 12, 16, 20, 56, tzinfo=UTC)  # 15:56 New York: close - 4 min
 JUST_CLOSED = dt.datetime(2026, 12, 16, 21, 1, tzinfo=UTC)  # 16:01 New York
 
 
@@ -1124,7 +1125,7 @@ def test_close_lock_wait_across_the_open_sends_the_limit_not_opg(tmp_path, monke
 
 def test_close_lock_wait_across_the_close_sends_opg_for_the_next_session(tmp_path, monkeypatch):
     store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
-    _clock_seq(w, NEAR_CLOSE, NEAR_CLOSE, JUST_CLOSED)
+    _clock_seq(w, NEAR_CLOSE, NEAR_CLOSE, JUST_CLOSED)  # 15:50 -> 16:01
     _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(JUST_CLOSED, [("TMF", 105)]))
     q = _quotes(monkeypatch, w, _quote(JUST_CLOSED))
@@ -1148,6 +1149,19 @@ def test_close_lock_wait_into_the_pre_open_window_waits(tmp_path, monkeypatch):
 # ---- R32 item 5: an unfilled CANCELLED / EXPIRED / REJECTED close may be followed by a new one (3 attempts) ----
 
 
+def _ttl_cancel(store, ref, when, *, filled=0, qty=105):
+    """What ibkr reconcile writes when the desk's own cancel-after (intraday TTL) cancels a working limit."""
+    cur = store.get_order(ref)
+    store.update_order_state(
+        ref,
+        status="CANCELLED",
+        completed_utc=when,
+        filled_qty=filled,
+        remaining_qty=qty - filled,
+        messages=[*(cur.get("messages") or []), worker.BACKFILL_CLOSE_TTL_CANCEL_MSG],
+    )
+
+
 def _next_poll(w, store, *, after_s=60, held=105, open_orders=()):
     """Move the clock on and save a snapshot taken after the previous close ended (a retry needs one)."""
     now = w.clock() + dt.timedelta(seconds=after_s)
@@ -1157,13 +1171,16 @@ def _next_poll(w, store, *, after_s=60, held=105, open_orders=()):
 
 
 
-@pytest.mark.parametrize("dead", ["CANCELLED", "EXPIRED", "REJECTED"])
+@pytest.mark.parametrize("dead", ["TTL_CANCELLED", "EXPIRED", "REJECTED"])
 def test_unfilled_dead_close_is_retried_with_a_new_intent(tmp_path, monkeypatch, dead):
     store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
     row_id = _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
     w.send_backfill_closes_once()
-    store.update_order_state(REF, status=dead, completed_utc=AFTER_CLOSE)
+    if dead == "TTL_CANCELLED":
+        _ttl_cancel(store, REF, AFTER_CLOSE)
+    else:
+        store.update_order_state(REF, status=dead, completed_utc=AFTER_CLOSE)
     _next_poll(w, store)
 
     out = w.send_backfill_closes_once()
@@ -1182,7 +1199,7 @@ def test_retries_capped_at_three_attempts(tmp_path, monkeypatch, caplog):
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
     for ref in (REF, f"{REF}:2", f"{REF}:3"):
         w.send_backfill_closes_once()
-        store.update_order_state(ref, status="CANCELLED", completed_utc=w.clock())
+        _ttl_cancel(store, ref, w.clock())
         _next_poll(w, store)
 
     with caplog.at_level("WARNING", logger=worker.logger.name):
@@ -1207,7 +1224,7 @@ def test_no_retry_while_a_close_is_active(tmp_path, monkeypatch, live):
     assert len(ex.calls) == 1 and len(store.list_orders()) == 1
 
 
-@pytest.mark.parametrize(("status", "filled"), [("CANCELLED", 5), ("BLOCKED", 0), ("RECONCILE_NOT_FOUND", 0), ("FILLED", 105)])
+@pytest.mark.parametrize(("status", "filled"), [("BLOCKED", 0), ("RECONCILE_NOT_FOUND", 0), ("FILLED", 105)])
 def test_no_retry_after_a_fill_or_another_end_state(tmp_path, monkeypatch, status, filled):
     store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
     _row(store, "TMF", 105)
@@ -1225,7 +1242,7 @@ def test_regular_hours_limit_cancelled_unfilled_is_retried_with_a_fresh_quote(tm
     store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
     q = _quotes(monkeypatch, w, _quote(IN_RTH))
     w.send_backfill_closes_once()
-    store.update_order_state(REF, status="CANCELLED", completed_utc=IN_RTH)  # reconcile's cancel-after
+    _ttl_cancel(store, REF, IN_RTH)  # reconcile's cancel-after
     later = _next_poll(w, store, after_s=95)
     q.quote = _quote(later, bid="39.50", ask="39.52")
 
@@ -1240,7 +1257,7 @@ def test_lost_row_write_of_a_retry_is_adopted_not_resent(tmp_path, monkeypatch):
     row_id = _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
     w.send_backfill_closes_once()
-    store.update_order_state(REF, status="CANCELLED", completed_utc=AFTER_CLOSE)
+    _ttl_cancel(store, REF, AFTER_CLOSE)
     _next_poll(w, store)
     w.send_backfill_closes_once()
     store.update_downtime_exit(row_id, close_order_ref=REF, close_status="CANCELLED")  # the attempt-2 write was lost
@@ -1257,7 +1274,7 @@ def test_stuck_retry_moves_to_reconcile_after_the_grace(tmp_path, monkeypatch):
     _row(store, "TMF", 105)
     store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
     w.send_backfill_closes_once()
-    store.update_order_state(REF, status="CANCELLED", completed_utc=AFTER_CLOSE)
+    _ttl_cancel(store, REF, AFTER_CLOSE)
     monkeypatch.setattr(ex, "submit_order", lambda order_req, st: st.get_order(order_req["order_ref"]))  # never answers
     sent_at = _next_poll(w, store)
     w.send_backfill_closes_once()
@@ -1299,3 +1316,142 @@ def test_retry_held_while_ibkr_still_lists_an_earlier_close(tmp_path, monkeypatc
 
     assert w.send_backfill_closes_once() == []
     assert len(ex.calls) == 1 and len(store.list_orders()) == 1
+
+
+# ---- fix round 1: R33 partial fill, R34 who cancelled, R35 last 5 minutes ----
+
+
+def test_partially_filled_ttl_cancelled_close_is_retried_for_the_remainder(tmp_path, monkeypatch):
+    fills = [_buy("TMF", 105)]
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=fills)
+    row_id = _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
+    q = _quotes(monkeypatch, w, _quote(IN_RTH))
+    w.send_backfill_closes_once()
+    fills.append(
+        {
+            "fill_id": "c1", "order_ref": REF, "research_id": "res_bf_1", "symbol": "TMF", "action": "SELL",
+            "filled_qty": 40, "fill_price": "39.95", "fill_utc": (IN_RTH + dt.timedelta(seconds=5)).isoformat(),
+            "commission": None,
+        }
+    )
+    _ttl_cancel(store, REF, IN_RTH + dt.timedelta(seconds=90), filled=40)
+    later = _next_poll(w, store, after_s=120, held=65)
+    q.quote = _quote(later)
+
+    out = w.send_backfill_closes_once()
+
+    assert [(c["order_ref"], c["quantity"]) for c in ex.calls] == [(REF, 105), (f"{REF}:2", 65)]
+    assert ex.calls[1]["intent_key"] == f"backfill_close:{row_id}:2" and out[0]["quantity"] == 65
+
+
+@pytest.mark.parametrize("filled", [0, 40])
+def test_close_cancelled_by_someone_else_stops_retries(tmp_path, monkeypatch, caplog, filled):
+    # IBKR reports Cancelled without the desk's own cancel-after (e.g. cancelled by hand in TWS): R34
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    row_id = _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+    store.update_order_state(REF, status="CANCELLED", completed_utc=AFTER_CLOSE, filled_qty=filled, remaining_qty=105 - filled)
+    _next_poll(w, store, held=105 - filled)
+
+    with caplog.at_level("WARNING", logger=worker.logger.name):
+        assert w.send_backfill_closes_once() == []
+        assert w.send_backfill_closes_once() == []
+
+    assert len(ex.calls) == 1 and len(store.list_orders()) == 1
+    notes = [r.getMessage() for r in caplog.records if "cancelled outside the desk" in r.getMessage()]
+    assert len(notes) == 1 and f"downtime exit {row_id}" in notes[0]
+
+
+class _Trade:
+    def __init__(self, ref, status):
+        self.order = type("O", (), {"orderRef": ref, "orderId": 7})()
+        self.orderStatus = type("S", (), {"status": status})()
+        self.contract = type("C", (), {"symbol": "TMF"})()
+
+
+def _ib_with(trade):
+    class _IB(_NoBrokerIB):
+        def openTrades(self):
+            return [trade]
+
+        def cancelOrder(self, order):
+            trade.orderStatus.status = "Cancelled"
+
+    return _IB
+
+
+@pytest.mark.parametrize(("broker_status", "retried"), [("Submitted", True), ("Cancelled", False)], ids=["desk-ttl", "outside"])
+def test_reconcile_tells_the_desk_ttl_cancel_from_an_outside_cancel(tmp_path, monkeypatch, broker_status, retried):
+    # end to end through ibkr reconcile: its own cancel-after writes the marker; a Cancelled status IBKR reports does not
+    store, w, ex = _setup(tmp_path, monkeypatch, now=IN_RTH, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(IN_RTH, [("TMF", 105)]))
+    q = _quotes(monkeypatch, w, _quote(IN_RTH))
+    w.send_backfill_closes_once()
+    later = IN_RTH + dt.timedelta(seconds=95)  # past the 90 s cancel-after
+    pex = ibkr.PaperExecutor(
+        expected_account="DU1234567", ib_factory=_ib_with(_Trade(REF, broker_status)), clock=lambda: later,
+        kill_switch_path=tmp_path / "STOP_ORDERS",
+    )
+    pex.reconcile_orders(store)
+    assert store.get_order(REF)["status"] == "CANCELLED"
+    _next_poll(w, store, after_s=200)  # a snapshot taken after reconcile's write
+    q.quote = _quote(w.clock())
+
+    w.send_backfill_closes_once()
+
+    assert [c["order_ref"] for c in ex.calls] == ([REF, f"{REF}:2"] if retried else [REF])
+
+
+@pytest.mark.parametrize(
+    "now",
+    [LAST_MINUTES, dt.datetime(2026, 12, 24, 17, 56, tzinfo=UTC)],  # 15:56; 12:56 on the 12-24 half day (closes 13:00)
+    ids=["close-4min", "half-day-close-4min"],
+)
+def test_no_limit_in_the_last_five_minutes_before_the_close(tmp_path, monkeypatch, now):
+    store, w, ex = _setup(tmp_path, monkeypatch, now=now, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105, fill_utc=(now - dt.timedelta(hours=20)).isoformat())
+    store.save_holdings_snapshot(_snap(now, [("TMF", 105)]))
+    q = _quotes(monkeypatch, w, _quote(now))
+
+    assert w.send_backfill_closes_once() == []
+    _nothing_written(store, ex)
+    assert q == []
+
+    after = worker.calendar.session_bounds_utc(now.astimezone(settings.NY).date())[1] + dt.timedelta(minutes=1)
+    w.clock = lambda: after
+    store.save_holdings_snapshot(_snap(after, [("TMF", 105)]))
+    w.send_backfill_closes_once()
+    assert [(c["order_type"], c["tif"]) for c in ex.calls] == [("MKT", "OPG")]
+
+
+def test_close_at_close_minus_six_minutes_still_sends_the_limit(tmp_path, monkeypatch):
+    now = dt.datetime(2026, 12, 16, 20, 54, tzinfo=UTC)  # 15:54 New York
+    store, w, ex = _setup(tmp_path, monkeypatch, now=now, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(now, [("TMF", 105)]))
+    _quotes(monkeypatch, w, _quote(now))
+
+    w.send_backfill_closes_once()
+
+    assert [(c["order_type"], c["tif"]) for c in ex.calls] == [("LMT", "DAY")]
+
+
+def test_close_lock_wait_into_the_last_five_minutes_waits(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _clock_seq(w, NEAR_CLOSE, NEAR_CLOSE, LAST_MINUTES)
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(LAST_MINUTES, [("TMF", 105)]))
+    q = _quotes(monkeypatch, w, _quote(LAST_MINUTES))
+
+    assert w.send_backfill_closes_once() == []
+    _nothing_written(store, ex)
+    assert q == []
+
+
+def test_ttl_marker_matches_what_ibkr_reconcile_writes():
+    import inspect
+
+    assert worker.BACKFILL_CLOSE_TTL_CANCEL_MSG in inspect.getsource(ibkr.PaperExecutor._reconcile_orders_unlocked)

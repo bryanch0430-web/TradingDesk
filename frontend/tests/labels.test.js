@@ -169,6 +169,7 @@ test('labels export exact backfill copy', async () => {
   assert.equal(m.BACKFILL_UNCOUNTED, '實際平倉（系統恢復後）· 不計入損益')
   assert.equal(m.backfillStillHeld('79'), '實際仍持有 79 股，待平倉')
   assert.equal(m.BACKFILL_CLOSE_SCHEDULED, '已排程於下次開盤平倉')
+  assert.equal(m.BACKFILL_CLOSE_SENT, '平倉單已送出')
   assert.equal(m.BACKFILL_NOTE, '含 AI 模擬補登；與 IBKR 帳戶淨值不同')
   assert.equal(m.DECISION_SIM, '決策詳情（模擬）')
 })

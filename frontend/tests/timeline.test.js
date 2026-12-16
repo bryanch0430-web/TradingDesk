@@ -191,6 +191,19 @@ test('buildTimeline scheduled note only for active order status', () => {
   }
 })
 
+test('buildTimeline close note follows the close order tif (R36)', () => {
+  for (const st of ['PENDING_SEND', 'SUBMITTED', 'PARTIALLY_FILLED']) {
+    const day = buildTimeline(SIM_LEGS, [], { ...bfBase, still_held_qty: '3', close_status: st, close_tif: 'DAY' })
+    assert.equal(day[2].note, '平倉單已送出', st)
+    const opg = buildTimeline(SIM_LEGS, [], { ...bfBase, still_held_qty: '3', close_status: st, close_tif: 'OPG' })
+    assert.equal(opg[2].note, '已排程於下次開盤平倉', st)
+  }
+  const old = buildTimeline(SIM_LEGS, [], { ...bfBase, still_held_qty: '3', close_status: 'SUBMITTED' })
+  assert.equal(old[2].note, '已排程於下次開盤平倉')
+  const done = buildTimeline(SIM_LEGS, [], { ...bfBase, still_held_qty: '3', close_status: 'CANCELLED', close_tif: 'DAY' })
+  assert.equal(done[2].note, undefined)
+})
+
 test('buildTimeline reason line on simulated exit', () => {
   const rows = buildTimeline(SIM_LEGS, [], {
     ...bfBase, reason_code: 'EOD_EXIT',

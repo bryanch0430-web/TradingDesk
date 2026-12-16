@@ -5,6 +5,7 @@ import {
   BACKFILL_LABEL,
   BACKFILL_UNCOUNTED,
   BACKFILL_CLOSE_SCHEDULED,
+  BACKFILL_CLOSE_SENT,
   DECISION_SIM,
   backfillStillHeld,
   exitReasonText,
@@ -160,7 +161,10 @@ export function buildTimeline(legs, decisions, backfill = null) {
       linkable: false,
       stillHeld: true,
     }
-    if (ACTIVE_ORDER_STATUSES.has(backfill.close_status)) row.note = BACKFILL_CLOSE_SCHEDULED
+    // R36: a DAY limit is working now; an OPG close (or an unknown tif) waits for the next open
+    if (ACTIVE_ORDER_STATUSES.has(backfill.close_status)) {
+      row.note = backfill.close_tif === 'DAY' ? BACKFILL_CLOSE_SENT : BACKFILL_CLOSE_SCHEDULED
+    }
     sorted.push(row)
   }
   return sorted

@@ -405,6 +405,9 @@ def _trades_context(store: store_mod.DeskStore, market_data: MarketDataService, 
     ]
     gaps = store.get_downtime_outage_gaps({str(r["outage_id"]) for r in bf_rows})
     bf_rows = [{**r, **gaps.get(str(r["outage_id"]), {})} for r in bf_rows]
+    for r in bf_rows:  # R36: the close order's tif tells the UI a working limit from an OPG for the next open
+        ref = r.get("close_order_ref")
+        r["close_tif"] = (store.get_order(str(ref)) or {}).get("tif") if ref else None
     holdings, holdings_utc = _snapshot_holdings(store)
     created = store.get_order_created_utc({f["order_ref"] for f in fills if f.get("action") == "SELL"}) if bf_rows else {}
     fills, holdings, annotations = trades_mod.apply_backfill(fills, bf_rows, holdings, order_created=created)

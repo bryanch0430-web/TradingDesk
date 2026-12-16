@@ -528,6 +528,7 @@ def _backfill_block(trade: _Trade, backfill: dict[str, dict]) -> dict | None:
         "still_held_qty": _dec_str(sum((a["unmatched_qty"] for a in ann), _ZERO)),
         "close_order_ref": close_row.get("close_order_ref"),
         "close_status": close_row.get("close_status"),
+        "close_tif": close_row.get("close_tif"),  # DAY: a working limit sent today; OPG: the next open (R36)
     }
 
 
