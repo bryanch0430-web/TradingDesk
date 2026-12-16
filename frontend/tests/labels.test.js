@@ -162,3 +162,13 @@ test('reasonText translates known codes, NO_CLOSE/STALE_MARK patterns, and prese
   assert.equal(reasonText('BAD_FILL_TIME'), '有成交時間無法解析，已略過')
   assert.equal(reasonText('UNKNOWN_CODE'), 'UNKNOWN_CODE')
 })
+
+test('labels export exact backfill copy', async () => {
+  const m = await import('../src/labels.js')
+  assert.equal(m.BACKFILL_LABEL, '系統關閉 · AI 模擬補登')
+  assert.equal(m.BACKFILL_UNCOUNTED, '實際平倉（系統恢復後）· 不計入損益')
+  assert.equal(m.backfillStillHeld('79'), '實際仍持有 79 股，待平倉')
+  assert.equal(m.BACKFILL_CLOSE_SCHEDULED, '已排程於下次開盤平倉')
+  assert.equal(m.BACKFILL_NOTE, '含 AI 模擬補登；與 IBKR 帳戶淨值不同')
+  assert.equal(m.DECISION_SIM, '決策詳情（模擬）')
+})

@@ -118,3 +118,40 @@ test('buildTimeline handles empty inputs, missing ids, and duplicate order_ref s
   assert.equal(rows[0].linkable, false)
   assert.equal(rows[1].timeUtc, '2026-12-10T16:00:00Z')
 })
+
+const SIM_LEGS = [
+  { order_ref: 'a', action: 'BUY', role: 'entry', qty: 79, price: '40.21', first_fill_utc: '2026-12-15T16:43:00+00:00' },
+  { order_ref: 'b', action: 'SELL', role: 'exit', qty: 79, price: '39.99', simulated: true, research_id: 'r9', first_fill_utc: '2026-12-15T20:50:00+00:00' },
+]
+
+test('buildTimeline marks simulated exit', () => {
+  const rows = buildTimeline(SIM_LEGS, [{ research_id: 'r9', found: true, action: 'SELL' }], { uncounted: [], still_held_qty: '0' })
+  assert.equal(rows[0].badge, undefined)
+  assert.equal(rows[1].badge, '系統關閉 · AI 模擬補登')
+  assert.equal(rows[1].linkText, '決策詳情（模擬）')
+  assert.equal(rows.length, 2)
+})
+
+test('buildTimeline adds uncounted real sell row', () => {
+  const bf = { uncounted: [{ fill_id: 'f1', qty: 79, price: '40.30', fill_utc: '2026-12-16T14:30:00+00:00' }], still_held_qty: '0' }
+  const rows = buildTimeline(SIM_LEGS, [], bf)
+  assert.equal(rows.length, 3)
+  assert.equal(rows[2].roleLabel, '實際平倉（系統恢復後）· 不計入損益')
+  assert.equal(rows[2].counted, false)
+  assert.equal(rows[2].text, '賣 79 @ 40.30')
+})
+
+test('buildTimeline still-held row', () => {
+  const rows = buildTimeline(SIM_LEGS, [], { uncounted: [], still_held_qty: '79', close_status: 'SCHEDULED' })
+  const last = rows[rows.length - 1]
+  assert.equal(last.roleLabel, '實際仍持有 79 股，待平倉')
+  assert.equal(last.note, '已排程於下次開盤平倉')
+  const rows2 = buildTimeline(SIM_LEGS, [], { uncounted: [], still_held_qty: '79' })
+  assert.equal(rows2[rows2.length - 1].note, undefined)
+})
+
+test('buildTimeline without backfill unchanged', () => {
+  const rows = buildTimeline(SIM_LEGS.slice(0, 1), [])
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].badge, undefined)
+})

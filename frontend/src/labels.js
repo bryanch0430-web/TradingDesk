@@ -245,6 +245,13 @@ export const LEG_ROLE = {
   exit: '出場',
 }
 
+export const BACKFILL_LABEL = '系統關閉 · AI 模擬補登'
+export const BACKFILL_UNCOUNTED = '實際平倉（系統恢復後）· 不計入損益'
+export const backfillStillHeld = (n) => `實際仍持有 ${n} 股，待平倉`
+export const BACKFILL_CLOSE_SCHEDULED = '已排程於下次開盤平倉'
+export const BACKFILL_NOTE = '含 AI 模擬補登；與 IBKR 帳戶淨值不同'
+export const DECISION_SIM = '決策詳情（模擬）'
+
 const REASON_LABELS = {
   NO_MARK: '缺少即時價格',
   SELL_EXCEEDS_POSITION: '賣出數量超過持倉（成交紀錄不完整）',

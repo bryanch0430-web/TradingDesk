@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import { num, signed, pct, tone, show, formatTaipei, formatTaipeiTime, formatMonthDay } from '../../format.js'
-import { reasonText } from '../../labels.js'
+import { BACKFILL_NOTE, reasonText } from '../../labels.js'
 import useElementWidth from '../../useElementWidth.js'
 import SyncStatus from '../../components/SyncStatus.jsx'
 import StateBlock from '../../components/StateBlock.jsx'
@@ -193,6 +193,9 @@ export default function PnlCard({ dailyPnl, trades }) {
                   <button type="button" onClick={() => trades.reload()}>重試</button>
                 )}
               </div>
+            )}
+            {summary?.includes_backfill === true && (
+              <p className="muted">{BACKFILL_NOTE}</p>
             )}
             {summaryReasons && (
               <p className="muted">備註：{summaryReasons}</p>

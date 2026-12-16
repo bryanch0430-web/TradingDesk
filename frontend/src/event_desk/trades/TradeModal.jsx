@@ -195,8 +195,8 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
   }, [d?.position?.avg_cost, trade?.avg_cost, trade?.avg_entry])
 
   const timelineRows = useMemo(
-    () => buildTimeline(trade?.legs, decisions),
-    [trade?.legs, decisions],
+    () => buildTimeline(trade?.legs, decisions, trade?.backfill),
+    [trade?.legs, decisions, trade?.backfill],
   )
 
   // pollMs depends on the loaded trade status, which useFetch needs as input:
@@ -342,7 +342,8 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
                       {timelineRows.map((row) => (
                         <li
                           key={row.key}
-                          className={`trade-timeline-item ${row.arrow === '▲' ? 'is-buy' : 'is-sell'}`}
+                          className={`trade-timeline-item ${row.arrow === '▲' ? 'is-buy' : 'is-sell'}${row.counted === false ? ' is-uncounted' : ''}`}
+                          style={row.counted === false ? { opacity: 0.6 } : undefined}
                         >
                           <div className="trade-timeline-row">
                             <div className="trade-timeline-main">
@@ -353,8 +354,10 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
                                 {row.arrow}
                               </span>
                               <Chip>{row.roleLabel}</Chip>
-                              <span className="trade-timeline-fill num">{row.text}</span>
-                              <span className="muted nowrap">{formatTaipei(row.timeUtc)}</span>
+                              {row.text && <span className="trade-timeline-fill num">{row.text}</span>}
+                              {row.badge && <Chip tone="caution">{row.badge}</Chip>}
+                              {row.timeUtc && <span className="muted nowrap">{formatTaipei(row.timeUtc)}</span>}
+                              {row.note && <span className="muted">{row.note}</span>}
                             </div>
                             {row.linkable && row.researchId ? (
                               <button
@@ -362,9 +365,9 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
                                 className="link-btn"
                                 onClick={() => onOpenDecision?.(row.researchId)}
                               >
-                                決策詳情
+                                {row.linkText || '決策詳情'}
                               </button>
-                            ) : (
+                            ) : row.counted === false ? null : (
                               <span className="muted">無決策紀錄</span>
                             )}
                           </div>
