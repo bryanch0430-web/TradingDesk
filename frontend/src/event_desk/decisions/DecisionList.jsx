@@ -1,5 +1,5 @@
 import { num, show, formatTaipei } from '../../format.js'
-import { OUTCOME_LABELS, TRIGGER_LABELS } from '../../labels.js'
+import { OUTCOME_LABELS, TRIGGER_LABELS, BACKFILL_LABEL, isBackfillDecision } from '../../labels.js'
 import StateBlock from '../../components/StateBlock.jsx'
 import SyncStatus from '../../components/SyncStatus.jsx'
 import Chip from '../../components/Chip.jsx'
@@ -134,6 +134,7 @@ export default function DecisionList({
                     </td>
                     <td className="center">
                       <Chip>{TRIGGER_LABELS[r.trigger_type] || show(r.trigger_type)}</Chip>
+                      {isBackfillDecision(r) && <Chip tone="caution">{BACKFILL_LABEL}</Chip>}
                     </td>
                     <td className="center">
                       <Chip tone={ob.tone}>{ob.label}</Chip>

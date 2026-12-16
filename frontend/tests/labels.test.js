@@ -172,3 +172,47 @@ test('labels export exact backfill copy', async () => {
   assert.equal(m.BACKFILL_NOTE, '含 AI 模擬補登；與 IBKR 帳戶淨值不同')
   assert.equal(m.DECISION_SIM, '決策詳情（模擬）')
 })
+
+// ---- final review R30: downtime backfill shown distinctly outside 交易紀錄 ----
+
+test('exitReasonText maps exit rule codes to Chinese and keeps the code', async () => {
+  const { exitReasonText } = await import('../src/labels.js')
+  assert.equal(exitReasonText('EOD_EXIT'), '收盤前出場（EOD_EXIT）')
+  assert.equal(exitReasonText('STOP_LOSS'), '停損（STOP_LOSS）')
+  assert.equal(exitReasonText('TRAILING_STOP'), '移動停損（TRAILING_STOP）')
+  assert.equal(exitReasonText('TAKE_PROFIT'), '停利（TAKE_PROFIT）')
+  assert.equal(exitReasonText('TIME_STOP'), '持有期滿（TIME_STOP）')
+  assert.equal(exitReasonText('STOP'), 'STOP')
+  assert.equal(exitReasonText(''), '')
+  assert.equal(exitReasonText(null), '')
+  assert.equal(exitReasonText('toString'), 'toString')
+})
+
+test('isBackfillDecision uses trigger_source or is_backfill', async () => {
+  const { isBackfillDecision } = await import('../src/labels.js')
+  assert.equal(isBackfillDecision({ trigger_source: 'downtime_backfill' }), true)
+  assert.equal(isBackfillDecision({ trigger_source: 'exit_monitor', is_backfill: true }), true)
+  assert.equal(isBackfillDecision({ trigger_source: 'exit_monitor', is_replay: true }), false)
+  assert.equal(isBackfillDecision(null), false)
+})
+
+test('markerMeta draws backfill AI decisions, simulated and uncounted SELLs distinctly', async () => {
+  const { markerMeta, markerVariant, BACKFILL_LABEL } = await import('../src/labels.js')
+  assert.equal(markerVariant({ kind: 'AI_DECISION' }), 'AI_DECISION')
+  assert.deepEqual(markerMeta({ kind: 'AI_DECISION' }), MARKER_META.AI_DECISION)
+  const bf = markerMeta({ kind: 'AI_DECISION', is_backfill: true })
+  assert.equal(markerVariant({ kind: 'AI_DECISION', is_backfill: true }), 'AI_DECISION_BACKFILL')
+  assert.ok(bf.label.startsWith(BACKFILL_LABEL))
+  assert.notEqual(bf.glyph, MARKER_META.AI_DECISION.glyph)
+  assert.notEqual(bf.color, MARKER_META.AI_DECISION.color)
+  const sim = markerMeta({ kind: 'FILL_SELL', simulated: true })
+  assert.ok(sim.label.startsWith(BACKFILL_LABEL))
+  assert.notEqual(sim.glyph, MARKER_META.FILL_SELL.glyph)
+  const unc = markerMeta({ kind: 'FILL_SELL', counted: false })
+  assert.ok(unc.label.includes('不計入損益'))
+  assert.notEqual(unc.color, MARKER_META.FILL_SELL.color)
+  assert.deepEqual(markerMeta({ kind: 'FILL_SELL' }), MARKER_META.FILL_SELL)
+  assert.deepEqual(markerMeta({ kind: 'NOPE' }), { label: 'NOPE', color: 'var(--text-dim)', glyph: '●' })
+  // the chart's kind filters stay the live kinds only
+  assert.equal(Object.hasOwn(MARKER_META, 'AI_DECISION_BACKFILL'), false)
+})

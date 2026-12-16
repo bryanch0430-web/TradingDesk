@@ -2,8 +2,8 @@ import { useState } from 'react'
 import useFetch from '../../useFetch.js'
 import { asPercent, num, pct, show, formatTaipei } from '../../format.js'
 import {
-  ORDER_STATUS_LABELS, TOOL_META, TRIGGER_LABELS,
-  detailPollMs, formatToolArgs, resolveRiskMeta,
+  ORDER_STATUS_LABELS, TOOL_META, TRIGGER_LABELS, BACKFILL_LABEL,
+  detailPollMs, formatToolArgs, resolveRiskMeta, isBackfillDecision,
 } from '../../labels.js'
 import StateBlock from '../../components/StateBlock.jsx'
 import SyncStatus from '../../components/SyncStatus.jsx'
@@ -177,7 +177,9 @@ export default function DecisionDetail({ researchId, onLocateChart, autoRefresh 
                   </span>
                   <Chip>{TRIGGER_LABELS[d.trigger_type] || show(d.trigger_type)}</Chip>
                   <span className="muted">模型：<code>{show(d.model)}</code> ({show(d.prompt_version)})</span>
-                  {d.is_replay && <Chip tone="caution">歷史回放</Chip>}
+                  {isBackfillDecision(d)
+                    ? <Chip tone="caution">{BACKFILL_LABEL}</Chip>
+                    : d.is_replay && <Chip tone="caution">歷史回放</Chip>}
                 </div>
                 <div className="hero-time muted">決策時間：{formatTaipei(focusTime)}</div>
               </div>

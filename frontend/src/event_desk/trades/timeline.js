@@ -7,6 +7,7 @@ import {
   BACKFILL_CLOSE_SCHEDULED,
   DECISION_SIM,
   backfillStillHeld,
+  exitReasonText,
 } from '../../labels.js'
 
 function formatDecisionLine(decision) {
@@ -55,7 +56,7 @@ function reasonLine(backfill) {
   const start = backfill.gap_start_utc ? formatTaipei(backfill.gap_start_utc) : ''
   const end = backfill.gap_end_utc ? formatTaipei(backfill.gap_end_utc) : ''
   const parts = []
-  if (code) parts.push(`原因：${code}`)
+  if (code) parts.push(`原因：${exitReasonText(code)}`)
   if (start && end && start !== '—' && end !== '—') parts.push(`系統 ${start} 至 ${end} 關閉`)
   return parts.length > 0 ? parts.join('，') : null
 }

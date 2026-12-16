@@ -1,5 +1,5 @@
 import { num, show, formatTaipei } from '../../format.js'
-import { MARKER_META } from '../../labels.js'
+import { markerMeta } from '../../labels.js'
 import InfoTip from '../../components/InfoTip.jsx'
 import TableScroll from '../../components/TableScroll.jsx'
 
@@ -37,7 +37,7 @@ export default function MarkerTable({
             <tbody>
               {[...markerItems].reverse().map((item) => {
                 const { marker: m, key, barIndex } = item
-                const meta = MARKER_META[m.kind] || { label: show(m.kind), color: 'var(--text-dim)', glyph: '●' }
+                const meta = markerMeta(m)
                 const isSelected = highlightedKeys.has(key)
                 const selectRow = () => onSelectRow(key, barIndex)
                 return (

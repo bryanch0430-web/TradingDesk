@@ -1,6 +1,6 @@
 import { useMemo, useRef } from 'react'
 import { num, tone, show, formatTaipei, formatBarTime } from '../../format.js'
-import { MARKER_META } from '../../labels.js'
+import { markerMeta, markerVariant } from '../../labels.js'
 import useElementWidth from '../../useElementWidth.js'
 import Chip from '../../components/Chip.jsx'
 import { positionLines } from './positionLines.js'
@@ -222,15 +222,17 @@ function KlineChartCanvas({
               const x = xCenter(idx)
               const highNum = Number(b.high)
               const baseY = Number.isFinite(highNum) ? Math.max(14, yPrice(highNum) - 12) : 14
-              // One glyph per marker kind per bar, with a count, instead of one glyph per marker.
+              // One glyph per marker kind per bar, with a count, instead of one glyph per marker. Backfill AI
+              // decisions and simulated / uncounted SELLs are their own display kinds (never drawn as live ones).
               const byKind = new Map()
               for (const item of list) {
-                const g = byKind.get(item.marker.kind) || []
+                const v = markerVariant(item.marker)
+                const g = byKind.get(v) || []
                 g.push(item)
-                byKind.set(item.marker.kind, g)
+                byKind.set(v, g)
               }
               return [...byKind.entries()].map(([kind, group], stackIdx) => {
-                const meta = MARKER_META[kind] || { color: 'var(--text-dim)', glyph: '●' }
+                const meta = markerMeta(group[0].marker)
                 const y = Math.max(12, baseY - stackIdx * 15)
                 const highlightedItem = group.find(({ key }) => highlightedKeys.has(key))
                 const pick = highlightedItem || group[group.length - 1]

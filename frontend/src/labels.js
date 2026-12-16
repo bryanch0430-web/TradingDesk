@@ -1,5 +1,5 @@
 // Shared display labels, decision polling rules, and pure text helpers (no React imports: node --test loads it).
-import { num, pct } from './format.js'
+import { num, pct, show } from './format.js'
 
 export const FINAL_ORDER_STATUSES = new Set([
   'FILLED',
@@ -251,6 +251,51 @@ export const backfillStillHeld = (n) => `實際仍持有 ${n} 股，待平倉`
 export const BACKFILL_CLOSE_SCHEDULED = '已排程於下次開盤平倉'
 export const BACKFILL_NOTE = '含 AI 模擬補登；與 IBKR 帳戶淨值不同'
 export const DECISION_SIM = '決策詳情（模擬）'
+export const BACKFILL_TRIGGER_SOURCE = 'downtime_backfill'
+
+/** True for a research run of the downtime backfill (a simulation at a past moment, never a live decision). */
+export function isBackfillDecision(d) {
+  return Boolean(d && (d.trigger_source === BACKFILL_TRIGGER_SOURCE || d.is_backfill === true))
+}
+
+const EXIT_REASON_LABELS = {
+  STOP_LOSS: '停損',
+  TRAILING_STOP: '移動停損',
+  TAKE_PROFIT: '停利',
+  TIME_STOP: '持有期滿',
+  EOD_EXIT: '收盤前出場',
+}
+
+/** Exit rule code -> 「收盤前出場（EOD_EXIT）」; an unknown code is shown as is. */
+export function exitReasonText(code) {
+  if (typeof code !== 'string') return code == null ? '' : String(code)
+  return Object.hasOwn(EXIT_REASON_LABELS, code) ? `${EXIT_REASON_LABELS[code]}（${code}）` : code
+}
+
+// Display variants of chart markers that must not look like live ones. Kept out of MARKER_META, so the chart's kind
+// filters stay the live kinds (hiding AI_DECISION / FILL_SELL hides these variants too).
+const MARKER_VARIANT_META = {
+  AI_DECISION_BACKFILL: { label: `${BACKFILL_LABEL}（AI 決策）`, color: 'var(--text-faint)', glyph: '□' },
+  FILL_SELL_SIMULATED: { label: `${BACKFILL_LABEL}（模擬賣出）`, color: 'var(--down)', glyph: '▽' },
+  FILL_SELL_UNCOUNTED: { label: '實際賣出（系統恢復後）· 不計入損益', color: 'var(--text-faint)', glyph: '▼' },
+}
+
+/** The display kind of a chart marker: its kind, or a backfill / simulated / uncounted variant of it. */
+export function markerVariant(m) {
+  const kind = m?.kind
+  if (kind === 'AI_DECISION' && m.is_backfill === true) return 'AI_DECISION_BACKFILL'
+  if (kind === 'FILL_SELL' && m.simulated === true) return 'FILL_SELL_SIMULATED'
+  if (kind === 'FILL_SELL' && m.counted === false) return 'FILL_SELL_UNCOUNTED'
+  return kind
+}
+
+/** { label, color, glyph } for a chart marker, variants included. */
+export function markerMeta(m) {
+  const v = markerVariant(m)
+  if (Object.hasOwn(MARKER_VARIANT_META, v)) return MARKER_VARIANT_META[v]
+  if (Object.hasOwn(MARKER_META, v)) return MARKER_META[v]
+  return { label: show(v), color: 'var(--text-dim)', glyph: '●' }
+}
 
 const REASON_LABELS = {
   NO_MARK: '缺少即時價格',

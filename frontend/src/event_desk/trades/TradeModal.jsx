@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import useFetch from '../../useFetch.js'
 import { num, signed, pct, tone, show, formatTaipei, formatDuration, formatMonthDay } from '../../format.js'
-import { TRADE_STATUS, MARKER_META, reasonText } from '../../labels.js'
+import { TRADE_STATUS, MARKER_META, reasonText, markerMeta } from '../../labels.js'
 import { placeMarkers } from '../../chartLogic.js'
 import StateBlock from '../../components/StateBlock.jsx'
 import Chip from '../../components/Chip.jsx'
@@ -220,6 +220,11 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
     : null
   const buyMeta = MARKER_META.FILL_BUY || { glyph: '▲', color: 'var(--up)', label: '買進成交' }
   const sellMeta = MARKER_META.FILL_SELL || { glyph: '▼', color: 'var(--down)', label: '賣出成交' }
+  // simulated (backfill) and uncounted real SELLs have their own glyphs: a legend entry when the trade has one
+  const variantMetas = [
+    markers.find((m) => m?.kind === 'FILL_SELL' && m.simulated === true),
+    markers.find((m) => m?.kind === 'FILL_SELL' && m.counted === false),
+  ].filter(Boolean).map((m) => markerMeta(m))
 
   const handleSelectMarker = (m) => {
     if (!m?.research_id) return
@@ -316,6 +321,11 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
                         <span>
                           <span style={{ color: sellMeta.color }}>{sellMeta.glyph}</span> {sellMeta.label}
                         </span>
+                        {variantMetas.map((meta) => (
+                          <span key={meta.label}>
+                            <span style={{ color: meta.color }}>{meta.glyph}</span> {meta.label}
+                          </span>
+                        ))}
                         {outside > 0 && <span>{outside} 個標記在範圍外</span>}
                       </div>
                       <KlineChart

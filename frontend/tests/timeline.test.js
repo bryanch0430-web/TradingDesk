@@ -196,7 +196,7 @@ test('buildTimeline reason line on simulated exit', () => {
     ...bfBase, reason_code: 'EOD_EXIT',
     gap_start_utc: '2026-12-15T18:10:53+00:00', gap_end_utc: '2026-12-16T04:54:07+00:00',
   })
-  assert.match(rows[1].reasonLine, /^原因：EOD_EXIT，系統 .+ 至 .+ 關閉$/)
+  assert.match(rows[1].reasonLine, /^原因：收盤前出場（EOD_EXIT），系統 .+ 至 .+ 關閉$/)
   assert.equal(rows[0].reasonLine, undefined)
 })
 
