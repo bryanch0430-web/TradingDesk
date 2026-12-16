@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import datetime as dt
+import json
+from decimal import Decimal
+
+from event_desk import api, settings, trades
+from event_desk import store as store_mod
+from event_desk.market_data import MarketDataService
+
+D = Decimal
+UTC = dt.timezone.utc
+NOW = dt.datetime(2026, 12, 16, 16, 0, tzinfo=UTC)
+
+
+def f(sym, action, qty, price, utc, ref, fid, rid=None):
+    return {
+        "fill_id": fid, "order_ref": ref, "research_id": rid, "symbol": sym, "action": action,
+        "filled_qty": qty, "fill_price": price, "fill_utc": utc, "commission": None,
+    }
+
+
+def row(rid, sym, qty, price, utc, **kw):
+    base = {
+        "id": rid, "outage_id": "o1", "symbol": sym, "quantity": str(qty), "fill_price": price, "fill_utc": utc,
+        "reason_code": "STOP", "research_id": f"rs{rid}", "fill_basis": "5m_bar_low",
+        "gap_start_utc": "2026-12-15T20:00:00+00:00", "gap_end_utc": "2026-12-16T13:00:00+00:00",
+        "status": "APPLIED",
+    }
+    return base | kw
+
+
+BUY = f("ABC", "BUY", 79, "40.21", "2026-12-15T15:00:00+00:00", "b1", "b1", "r0")
+REAL = f("ABC", "SELL", 79, "40.30", "2026-12-16T14:30:00+00:00", "s1", "s1", "r9")
+SIM = row(7, "ABC", 79, "39.99", "2026-12-15T20:50:00+00:00")
+
+
+def _run(fills, rows, holdings=None):
+    counted, adj, ann = trades.apply_backfill(fills, rows, holdings)
+    return counted, adj, ann, trades.build_trades(counted, {}, backfill=ann)
+
+
+def test_sim_exit_replaces_real_sell():
+    _, _, ann, out = _run([BUY, REAL], [SIM])
+    assert len(out) == 1 and out[0]["status"] == "CLOSED" and out[0]["pnl_usd"] == "-17.38"
+    bf = out[0]["backfill"]
+    assert bf["label"] == "系統關閉 · AI 模擬補登" and bf["outage_id"] == "o1" and bf["reason_code"] == "STOP"
+    assert bf["uncounted"] == [{"fill_id": "s1", "qty": 79, "price": "40.30", "fill_utc": "2026-12-16T14:30:00+00:00"}]
+    assert bf["still_held_qty"] == "0" and bf["gap_start_utc"] and bf["fill_basis"] == "5m_bar_low"
+    assert any(leg.get("simulated") for leg in out[0]["legs"])
+    assert ann["bf:7"]["unmatched_qty"] == D(0)
+    assert trades.summarize(out, [], "2026-12-16")["includes_backfill"] is True
+
+
+def test_real_add_after_sim_exit_opens_new_trade():
+    fills = [
+        f("ABC", "BUY", 100, "10", "2026-12-15T15:00:00+00:00", "b1", "b1"),
+        f("ABC", "BUY", 20, "11", "2026-12-16T13:30:00+00:00", "b2", "b2"),
+        f("ABC", "SELL", 120, "12", "2026-12-16T14:30:00+00:00", "s1", "s1"),
+    ]
+    sim = row(1, "ABC", 100, "9.5", "2026-12-15T20:50:00+00:00")
+    counted, adj, _, out = _run(fills, [sim], {"ABC": D(0)})
+    assert len(out) == 2 and all(t["status"] == "CLOSED" for t in out)
+    assert out[0]["sold_qty"] == 20 and out[0]["bought_qty"] == 20
+    assert all("QTY_MISMATCH" not in t["reasons"] for t in out)
+    assert [c["filled_qty"] for c in counted if c["fill_id"] == "s1"] == [20]
+
+
+def test_unmatched_reduces_holdings():
+    _, adj, _, _ = _run([BUY], [SIM], {"ABC": D(105), "XYZ": D(3)})
+    assert adj == {"ABC": D(26), "XYZ": D(3)}
+    sim = row(8, "ABC", 105, "39", "2026-12-15T20:50:00+00:00")
+    buy = f("ABC", "BUY", 105, "40", "2026-12-15T15:00:00+00:00", "b1", "b1")
+    _, adj, _, out = _run([buy], [sim], {"ABC": D(105)})
+    assert adj == {"ABC": D(0)}
+    assert out[0]["backfill"]["still_held_qty"] == "105" and out[0]["status"] == "CLOSED"
+    assert "QTY_MISMATCH" not in out[0]["reasons"]
+    assert trades.backfill_unmatched([buy], [sim]) == {8: D(105)}
+
+
+def test_quantity_conserved_with_partial_split_and_two_rows():
+    fills = [
+        BUY | {"filled_qty": 200},
+        f("ABC", "SELL", 120, "40.30", "2026-12-16T14:30:00+00:00", "s1", "s1"),
+        f("ABC", "SELL", 100, "40.40", "2026-12-16T14:31:00+00:00", "s2", "s2"),
+    ]
+    rows = [
+        row(1, "ABC", 79, "39.99", "2026-12-15T20:50:00+00:00"),
+        row(2, "ABC", 100, "39.50", "2026-12-15T20:55:00+00:00"),
+    ]
+    counted, _, ann = trades.apply_backfill(fills, rows, None)
+    real = [c for c in counted if not c.get("simulated") and c["action"] == "SELL"]
+    unc = sum(p["qty"] for a in ann.values() for p in a["uncounted"])
+    assert sum(c["filled_qty"] for c in real) + unc == 220
+    assert [(c["fill_id"], c["filled_qty"]) for c in real] == [("s2", 41)]  # s1 fully, s2 partly uncounted
+
+
+def test_no_rows_is_identity_and_no_backfill_key():
+    fills = [BUY, REAL]
+    counted, adj, ann = trades.apply_backfill(fills, [], {"ABC": D(1)})
+    assert counted is fills and adj == {"ABC": D(1)} and ann == {}
+    out = trades.build_trades(fills, {})
+    assert "backfill" not in out[0] and not any("simulated" in leg for leg in out[0]["legs"])
+
+
+def test_real_sell_before_sim_time_is_kept():
+    early = f("ABC", "SELL", 79, "40.50", "2026-12-15T19:00:00+00:00", "s0", "s0")
+    counted, _, ann = trades.apply_backfill([BUY, early], [SIM], None)
+    assert early in counted and ann["bf:7"]["unmatched_qty"] == D(79)
+
+
+# ---- API ----
+
+
+def _api(tmp_path, monkeypatch, fills, rows):
+    store = store_mod.DeskStore(tmp_path / "t.db")
+    monkeypatch.setattr(store, "list_fills", lambda symbol=None: list(fills))
+    store.upsert_outage({
+        "outage_id": "o1", "gap_start_utc": "2026-12-15T20:00:00+00:00", "gap_end_utc": "2026-12-16T13:00:00+00:00",
+        "status": "DONE",
+    })
+    for r in rows:
+        store.insert_downtime_exit({
+            "outage_id": "o1", "symbol": r["symbol"], "reason_code": "STOP", "ny_date": "2026-12-15",
+            "quantity": r["quantity"], "status": r.get("status", "APPLIED"), "fill_utc": r["fill_utc"],
+            "fill_price": r["fill_price"], "fill_basis": "5m_bar_low", "research_id": "rs",
+        })
+    md = MarketDataService(store=store, daily_bars_override={})
+    cfg = settings.load()
+
+    def get(path):
+        return api.handle_request(
+            method="GET", path=path, query={}, body=None, store=store, cfg=cfg, market_data=md, clock=lambda: NOW
+        )
+
+    return store, get
+
+
+def test_api_marks_simulated_markers(tmp_path, monkeypatch):
+    _, get = _api(tmp_path, monkeypatch, [BUY, REAL], [SIM])
+    code, p = get("/api/desk/trades")
+    assert code == 200 and p["summary"]["includes_backfill"] is True
+    item = p["items"][0]
+    assert item["pnl_usd"] == "-17.38" and item["backfill"]["gap_start_utc"] == "2026-12-15T20:00:00+00:00"
+    code, d = get(f"/api/desk/trades/{item['trade_id']}")
+    assert code == 200
+    sims = [m for m in d["markers"] if m.get("simulated")]
+    unc = [m for m in d["markers"] if m.get("counted") is False]
+    assert len(sims) == 1 and sims[0]["kind"] == "FILL_SELL"
+    assert len(unc) == 1 and unc[0]["kind"] == "FILL_SELL" and unc[0]["filled_qty"] == 79
+
+
+def test_api_trades_route_still_read_only(tmp_path, monkeypatch):
+    store, get = _api(tmp_path, monkeypatch, [BUY, REAL], [SIM])
+
+    def boom(*a, **k):
+        raise AssertionError("wrote")
+
+    for name in ("insert_downtime_exit", "update_downtime_exit", "upsert_outage"):
+        monkeypatch.setattr(store, name, boom)
+    assert get("/api/desk/trades")[0] == 200
+    assert "ABC" in json.dumps(get("/api/desk/trades")[1])
+
+
+def test_api_non_applied_rows_ignored(tmp_path, monkeypatch):
+    _, get = _api(tmp_path, monkeypatch, [BUY, REAL], [SIM | {"status": "PENDING"}])
+    p = get("/api/desk/trades")[1]
+    assert p["summary"]["includes_backfill"] is False and "backfill" not in p["items"][0]
+
+
+def test_get_downtime_outage_gaps(tmp_path):
+    store = store_mod.DeskStore(tmp_path / "t.db")
+    store.upsert_outage({"outage_id": "o1", "gap_start_utc": "2026-12-15T20:00:00+00:00",
+                         "gap_end_utc": "2026-12-16T13:00:00+00:00", "status": "DONE"})
+    assert store.get_downtime_outage_gaps(["o1", "nope"]) == {
+        "o1": {"gap_start_utc": "2026-12-15T20:00:00+00:00", "gap_end_utc": "2026-12-16T13:00:00+00:00"}
+    }
+    assert store.get_downtime_outage_gaps([]) == {}

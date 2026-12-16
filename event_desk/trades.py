@@ -209,6 +209,8 @@ class _Trade:
         leg["_notional"] += qty * Decimal(str(fill["fill_price"]))
         leg["last_fill_utc"] = _iso_utc(fill["fill_utc"])
         leg["role"] = role
+        if fill.get("simulated"):
+            leg["simulated"] = True
 
     def buy(self, fill: dict) -> None:
         qty = int(fill["filled_qty"])
@@ -359,15 +361,143 @@ def build_trades(
     *,
     holdings: dict[str, Decimal] | None = None,
     holdings_utc: str | None = None,
+    backfill: dict[str, dict] | None = None,
 ) -> list[dict]:
     """Rebuild round-trip trades, newest first by opened_utc.
 
+    backfill: `apply_backfill` annotations; a trade closed or reduced by a simulated `bf:` fill gets a `backfill` block.
     marks: symbol -> `_position_mark` dict ({price, source, price_date, price_utc}) or a bare Decimal price.
     holdings: symbol -> quantity from a broker holdings snapshot (None: no snapshot, no QTY_MISMATCH check)."""
     good, _ = split_fills(fills)
-    rows = [t.serialize(marks.get(t.symbol), holdings, holdings_utc) for t in _walk(good)]
+    rows = []
+    for t in _walk(good):
+        row = t.serialize(marks.get(t.symbol), holdings, holdings_utc)
+        block = _backfill_block(t, backfill) if backfill else None
+        if block is not None:
+            row["backfill"] = block
+        rows.append(row)
     rows.sort(key=lambda r: (settings.parse_utc(r["opened_utc"]), r["trade_id"]), reverse=True)
     return rows
+
+
+# ---- downtime backfill ----
+
+BACKFILL_LABEL = "系統關閉 · AI 模擬補登"
+
+
+def _dec_str(v: Decimal) -> str:
+    return format(v.normalize(), "f") if v else "0"
+
+
+def _qty_val(v: Decimal) -> int | Decimal:
+    return int(v) if v == v.to_integral_value() else v
+
+
+def _match_backfill(fills: list[dict], rows: list[dict]):
+    """Match each APPLIED row's quantity FIFO against later real SELLs of its symbol.
+
+    Returns (used, results): used[fill_id] = quantity taken from that real SELL; results[row_id] =
+    (uncounted pieces, unmatched quantity)."""
+    pool: dict[str, list[list]] = {}
+    for fill in _sorted_fills([f for f in fills if f["action"] == "SELL" and not f.get("simulated")]):
+        pool.setdefault(fill["symbol"], []).append([fill, Decimal(str(fill["filled_qty"]))])
+    used: dict[str, Decimal] = {}
+    results: dict[int, tuple[list[dict], Decimal]] = {}
+    usable = [r for r in rows if r.get("fill_utc") and r.get("fill_price") and r.get("quantity")]
+    for row in sorted(usable, key=lambda r: (settings.parse_utc(r["fill_utc"]), r["id"])):
+        sim_t = settings.parse_utc(row["fill_utc"])
+        need = Decimal(str(row["quantity"]))
+        pieces: list[dict] = []
+        for item in pool.get(row["symbol"], []):
+            if need <= 0:
+                break
+            fill, left = item
+            if left <= 0 or settings.parse_utc(fill["fill_utc"]) <= sim_t:
+                continue
+            take = min(left, need)
+            item[1] = left - take
+            need -= take
+            used[fill["fill_id"]] = used.get(fill["fill_id"], _ZERO) + take
+            pieces.append(
+                {
+                    "fill_id": fill["fill_id"],
+                    "qty": _qty_val(take),
+                    "price": str(fill["fill_price"]),
+                    "fill_utc": _iso_utc(fill["fill_utc"]),
+                }
+            )
+        results[row["id"]] = (pieces, need)
+    return used, results
+
+
+def apply_backfill(
+    fills: list[dict], rows: list[dict], holdings: dict[str, Decimal] | None
+) -> tuple[list[dict], dict[str, Decimal] | None, dict[str, dict]]:
+    """Count each APPLIED simulated outage exit as a SELL and stop counting the late real SELL it replaced.
+
+    Returns (counted fills, holdings less each row's still-unmatched quantity, annotations by `bf:<id>`)."""
+    if not rows:
+        return fills, holdings, {}
+    used, results = _match_backfill(fills, rows)
+    counted: list[dict] = []
+    for fill in fills:
+        took = used.get(fill["fill_id"])
+        if not took:
+            counted.append(fill)
+            continue
+        left = Decimal(str(fill["filled_qty"])) - took
+        if left > 0:
+            counted.append({**fill, "filled_qty": _qty_val(left)})
+    annotations: dict[str, dict] = {}
+    adjusted = None if holdings is None else dict(holdings)
+    for row in rows:
+        if row["id"] not in results:
+            continue
+        pieces, unmatched = results[row["id"]]
+        key = f"bf:{row['id']}"
+        counted.append(
+            {
+                "fill_id": key,
+                "order_ref": f"backfill:{row['id']}",
+                "research_id": row.get("research_id"),
+                "symbol": row["symbol"],
+                "action": "SELL",
+                "filled_qty": _qty_val(Decimal(str(row["quantity"]))),
+                "fill_price": row["fill_price"],
+                "fill_utc": row["fill_utc"],
+                "commission": None,
+                "simulated": True,
+            }
+        )
+        annotations[key] = {"row": row, "uncounted": pieces, "unmatched_qty": unmatched}
+        if adjusted is not None and unmatched > 0:
+            have = Decimal(str(adjusted.get(row["symbol"], 0)))
+            adjusted[row["symbol"]] = max(_ZERO, have - unmatched)
+    return counted, adjusted, annotations
+
+
+def backfill_unmatched(fills: list[dict], rows: list[dict]) -> dict[int, Decimal]:
+    """Row id -> quantity of the simulated exit that no later real SELL has covered yet."""
+    _, results = _match_backfill(fills, rows)
+    return {rid: unmatched for rid, (_, unmatched) in results.items()}
+
+
+def _backfill_block(trade: _Trade, backfill: dict[str, dict]) -> dict | None:
+    ann = [backfill[f["fill_id"]] for f in trade.fills if f.get("simulated") and f["fill_id"] in backfill]
+    if not ann:
+        return None
+    row = ann[-1]["row"]
+    return {
+        "label": BACKFILL_LABEL,
+        "outage_id": row.get("outage_id"),
+        "gap_start_utc": row.get("gap_start_utc"),
+        "gap_end_utc": row.get("gap_end_utc"),
+        "reason_code": row.get("reason_code"),
+        "research_id": row.get("research_id"),
+        "fill_basis": row.get("fill_basis"),
+        "uncounted": [p for a in ann for p in a["uncounted"]],
+        "still_held_qty": _dec_str(sum((a["unmatched_qty"] for a in ann), _ZERO)),
+    }
 
 
 # ---- days ----
@@ -497,6 +627,7 @@ def summarize(
     cumulative: Decimal | None = _ZERO
     reasons: list[str] = []
     open_count = closed_count = win = loss = 0
+    includes_backfill = any("backfill" in t for t in trades)
     for t in trades:
         for r in t["reasons"]:
             if r not in reasons:
@@ -547,6 +678,7 @@ def summarize(
         "win_count": win,
         "loss_count": loss,
         "reasons": reasons,
+        "includes_backfill": includes_backfill,
         "gross_of_commission": True,
         "excludes": ["interest", "dividends", "fees", "fx"],
     }

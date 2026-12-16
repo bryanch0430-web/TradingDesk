@@ -400,14 +400,22 @@ def _trades_context(store: store_mod.DeskStore, market_data: MarketDataService, 
     """Trades, daily series and summary rebuilt from stored fills. Read-only: no writes, no broker."""
     listed = [f for f in store.list_fills() if not release_guard.is_excluded(str(f.get("symbol") or ""))]
     fills, bad_times = trades_mod.split_fills(listed)
+    bf_rows = [
+        r for r in store.list_downtime_exits(("APPLIED",)) if not release_guard.is_excluded(str(r.get("symbol") or ""))
+    ]
+    gaps = store.get_downtime_outage_gaps({str(r["outage_id"]) for r in bf_rows})
+    bf_rows = [{**r, **gaps.get(str(r["outage_id"]), {})} for r in bf_rows]
+    holdings, holdings_utc = _snapshot_holdings(store)
+    fills, holdings, annotations = trades_mod.apply_backfill(fills, bf_rows, holdings)
     today = trades_mod.today_session(now_utc)
-    first = trades_mod.build_trades(fills, {})
+    first = trades_mod.build_trades(fills, {}, backfill=annotations)
     marks = {
         sym: _position_mark(sym, store, market_data, now_utc)
         for sym in {t["symbol"] for t in first if t["status"] == "OPEN"}
     }
-    holdings, holdings_utc = _snapshot_holdings(store)
-    rows = trades_mod.build_trades(fills, marks, holdings=holdings, holdings_utc=holdings_utc)
+    rows = trades_mod.build_trades(
+        fills, marks, holdings=holdings, holdings_utc=holdings_utc, backfill=annotations
+    )
     closes: dict[str, dict[str, Decimal]] = {}
     for sym in {str(f["symbol"]) for f in fills}:
         closes[sym] = {b.d.isoformat(): b.c for b in market_data.get_daily_bars(sym)}
@@ -733,6 +741,23 @@ def handle_request(
             }
             for leg in trade["legs"]
         ]
+        for m, leg in zip(markers, trade["legs"], strict=True):
+            if leg.get("simulated"):
+                m["simulated"] = True
+        for piece in (trade.get("backfill") or {}).get("uncounted", []):
+            markers.append(
+                {
+                    "kind": "FILL_SELL",
+                    "counted": False,
+                    "symbol": trade["symbol"],
+                    "time_utc": piece["fill_utc"],
+                    "action": "SELL",
+                    "fill_price": piece["price"],
+                    "filled_qty": piece["qty"],
+                    "order_ref": piece["fill_id"],
+                    "label": f"SELL {piece['qty']} @ {piece['price']} (not counted)",
+                }
+            )
         chart = _trade_bars(trade, store, md, now_utc)
         reasons = [] if chart["bars"] else ["NO_CACHED_BARS"]
         return 200, release_guard.scrub(
