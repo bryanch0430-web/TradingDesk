@@ -32,7 +32,7 @@ from event_desk import (
 )
 from event_desk import store as store_mod
 from event_desk import trades as trades_mod
-from event_desk.market_data import MarketDataService
+from event_desk.market_data import MarketDataService, bars_cooldown_minutes
 
 Q2 = Decimal("0.01")
 
@@ -810,7 +810,7 @@ def make_server(
     db.migrate_legacy_files(cfg)
     executor = ibkr.PaperExecutor(
         port=int(cfg.get("execution", {}).get("port", ibkr.PAPER_PORT)),
-        expected_account=settings.configured_paper_account(cfg),
+        expected_account=settings.configured_paper_account(cfg), bars_timeout_seconds=ibkr.bars_timeout_seconds(cfg),
     )
     allow_yf = bool(cfg.get("mtf", {}).get("allow_yfinance_fallback", True))
     fb_q, fb_1m, fb_tf = alpaca.make_fallbacks(cfg, yf_fallback=mtf.fetch_yf_bars if allow_yf else None)
@@ -822,6 +822,7 @@ def make_server(
         fallback_timeframe_fetcher=fb_tf,
         fallback_quote_fetcher=fb_q,
         fallback_intraday_fetcher=fb_1m,
+        fallback_cooldown_minutes=bars_cooldown_minutes(cfg),
     )
     market_data.nav_fetcher = executor.fetch_etf_nav  # read-only NAV ticks for the get_etf_nav research tool
 

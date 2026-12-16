@@ -12,6 +12,9 @@ Strictly point-in-time aware and permission-aware:
 from __future__ import annotations
 
 import datetime as dt
+import logging
+import threading
+import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Callable
@@ -184,6 +187,20 @@ class IntradayBarsResult:
         }
 
 
+_log = logging.getLogger(__name__)
+BARS_FAILURE_THRESHOLD = 2
+DEFAULT_FALLBACK_COOLDOWN_MINUTES = 15.0
+
+
+def bars_cooldown_minutes(cfg: dict | None) -> float:
+    """[ibkr_bars] fallback_cooldown_minutes (default 15; 0 disables the cooldown)."""
+    try:
+        v = float(((cfg or {}).get("ibkr_bars") or {}).get("fallback_cooldown_minutes", DEFAULT_FALLBACK_COOLDOWN_MINUTES))
+    except (TypeError, ValueError):
+        return DEFAULT_FALLBACK_COOLDOWN_MINUTES
+    return max(0.0, v)
+
+
 class MarketDataService:
     def __init__(
         self,
@@ -195,6 +212,8 @@ class MarketDataService:
         fallback_timeframe_fetcher: Callable[[str, str], IntradayBarsResult] | None = None,
         fallback_quote_fetcher: Callable[[str], Quote] | None = None,
         fallback_intraday_fetcher: Callable[[str], IntradayBarsResult] | None = None,
+        fallback_cooldown_minutes: float = DEFAULT_FALLBACK_COOLDOWN_MINUTES,
+        monotonic: Callable[[], float] = time.monotonic,
     ):
         self.store = store
         self.quote_fetcher = quote_fetcher
@@ -204,6 +223,51 @@ class MarketDataService:
         self.fallback_timeframe_fetcher = fallback_timeframe_fetcher
         self.fallback_quote_fetcher = fallback_quote_fetcher
         self.fallback_intraday_fetcher = fallback_intraday_fetcher
+        # Shared by the intraday and timeframe primary (IBKR) bar fetchers: after BARS_FAILURE_THRESHOLD failures
+        # in a row the primary is skipped for the cooldown and the fallback is called directly.
+        self.fallback_cooldown_minutes = max(0.0, float(fallback_cooldown_minutes))
+        self._monotonic = monotonic
+        self._bars_lock = threading.Lock()
+        self._bars_failures = 0
+        self._bars_cooldown_until: float | None = None
+        self._bars_after_cooldown = False
+
+    def _skip_primary_bars(self, has_fallback: bool) -> bool:
+        if not has_fallback or self.fallback_cooldown_minutes <= 0:
+            return False
+        with self._bars_lock:
+            until = self._bars_cooldown_until
+            if until is None:
+                return False
+            if self._monotonic() < until:
+                return True
+            # Cooldown over: probe the primary again; a single further failure starts a new cooldown.
+            self._bars_cooldown_until = None
+            self._bars_failures = BARS_FAILURE_THRESHOLD - 1
+            self._bars_after_cooldown = True
+            return False
+
+    def _record_primary_bars(self, ok: bool, reason: str = "") -> None:
+        if self.fallback_cooldown_minutes <= 0:
+            return
+        msg = None
+        with self._bars_lock:
+            if ok:
+                self._bars_failures = 0
+                if self._bars_after_cooldown:
+                    self._bars_after_cooldown = False
+                    msg = (logging.INFO, "IBKR historical bars succeeded again after cooldown; primary source restored")
+            else:
+                self._bars_failures += 1
+                if self._bars_failures >= BARS_FAILURE_THRESHOLD and self._bars_cooldown_until is None:
+                    self._bars_cooldown_until = self._monotonic() + self.fallback_cooldown_minutes * 60.0
+                    msg = (
+                        logging.WARNING,
+                        f"IBKR historical bars failed {self._bars_failures} times in a row ({reason}); "
+                        f"using the fallback source for {self.fallback_cooldown_minutes:g} min",
+                    )
+        if msg:
+            _log.log(msg[0], msg[1])
 
     def get_daily_bars(
         self,
@@ -313,10 +377,12 @@ class MarketDataService:
 
     def _fetch_intraday_1m(self, sym: str, now_utc: dt.datetime) -> IntradayBarsResult | None:
         res: IntradayBarsResult | None = None
-        if self.intraday_fetcher is not None:
+        if self.intraday_fetcher is not None and not self._skip_primary_bars(self.fallback_intraday_fetcher is not None):
             try:
                 res = self.intraday_fetcher(sym)
+                self._record_primary_bars(bool(res.available), str(res.reason or "unavailable"))
             except Exception as exc:
+                self._record_primary_bars(False, f"{type(exc).__name__}")
                 res = IntradayBarsResult(
                     symbol=sym,
                     timeframe="1m",
@@ -495,10 +561,12 @@ class MarketDataService:
                 )
 
         res: IntradayBarsResult | None = None
-        if self.timeframe_fetcher is not None:
+        if self.timeframe_fetcher is not None and not self._skip_primary_bars(self.fallback_timeframe_fetcher is not None):
             try:
                 res = self.timeframe_fetcher(sym, tf)
+                self._record_primary_bars(bool(res.available), str(res.reason or "unavailable"))
             except Exception as exc:
+                self._record_primary_bars(False, f"{type(exc).__name__}")
                 res = IntradayBarsResult(sym, tf, False, True, "ibkr_paper", "America/New_York", cutoff_s, str(exc), [])
         if (res is None or not res.available) and self.fallback_timeframe_fetcher is not None:
             try:

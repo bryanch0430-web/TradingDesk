@@ -129,6 +129,10 @@ eod_exit_minutes_before_close = 15  # last planned day: EOD_EXIT this many minut
 enabled = true                # paper/testing only: replay exit triggers missed while the desk was off
 min_gap_minutes = 10
 
+[ibkr_bars]
+request_timeout_seconds = 10    # per IBKR historical-bar request (3-60); on timeout the fallback source is used
+fallback_cooldown_minutes = 15  # after 2 IBKR bar failures in a row, go straight to the fallback this long (0 = off)
+
 [mtf]
 enabled = true
 scan_enabled = true

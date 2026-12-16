@@ -82,6 +82,22 @@ def dec(x) -> Decimal:
     return Decimal(str(x))
 
 
+DEFAULT_BARS_TIMEOUT_SECONDS = 10.0
+
+
+def clamp_bars_timeout(value) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_BARS_TIMEOUT_SECONDS
+    return min(60.0, max(3.0, v))
+
+
+def bars_timeout_seconds(cfg: dict | None) -> float:
+    """[ibkr_bars] request_timeout_seconds (default 10; clamped to 3-60)."""
+    return clamp_bars_timeout(((cfg or {}).get("ibkr_bars") or {}).get("request_timeout_seconds", DEFAULT_BARS_TIMEOUT_SECONDS))
+
+
 def check_port(port: int) -> None:
     if port not in ALLOWED_PORTS:
         raise BrokerError(f"port {port} refused: desk connects only to the IB Gateway paper port {PAPER_PORT}")
@@ -469,7 +485,9 @@ class PaperExecutor:
         clock=settings.utcnow,
         kill_switch_path: Path | None = None,
         wait_seconds: float = 1.5,
+        bars_timeout_seconds: float = DEFAULT_BARS_TIMEOUT_SECONDS,
     ):
+        self.bars_timeout_seconds = clamp_bars_timeout(bars_timeout_seconds)
         self.port = int(port)
         self.expected_account = (expected_account or "").strip()
         self.ib_factory = ib_factory
@@ -773,9 +791,12 @@ class PaperExecutor:
                 whatToShow="TRADES",
                 useRTH=True,
                 formatDate=2,
+                timeout=self.bars_timeout_seconds,
             )
             if any(e["code"] in SUBSCRIPTION_ERROR_CODES for e in errors) or not raw_bars:
-                err_txt = "; ".join(e["msg"] for e in errors) or "無即時 1 分 K 權限或無盤中資料"
+                err_txt = "; ".join(e["msg"] for e in errors) or (
+                    f"IBKR historical request timed out after {self.bars_timeout_seconds:g} s (no bars returned)"
+                )
                 return IntradayBarsResult(
                     sym,
                     "1m",

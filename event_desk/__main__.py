@@ -33,7 +33,7 @@ from decimal import Decimal
 from event_desk import agent, alpaca, api, backfill, book, data, ibkr, kline, llm, mtf, news, replay, report, settings
 from event_desk import store as store_mod
 from event_desk import worker as worker_mod
-from event_desk.market_data import MarketDataService
+from event_desk.market_data import MarketDataService, bars_cooldown_minutes
 
 
 def _decimals_to_str(x):
@@ -298,7 +298,7 @@ def step_cmd(argv: list[str], out=print) -> int:
 def _build_worker_deps(cfg: dict, store: store_mod.DeskStore, offline_news: bool = False):
     port = int(cfg.get("execution", {}).get("port", ibkr.PAPER_PORT))
     expected_acct = settings.configured_paper_account(cfg)
-    executor = ibkr.PaperExecutor(port=port, expected_account=expected_acct)
+    executor = ibkr.PaperExecutor(port=port, expected_account=expected_acct, bars_timeout_seconds=ibkr.bars_timeout_seconds(cfg))
     allow_yf = bool(cfg.get("mtf", {}).get("allow_yfinance_fallback", True))
     fb_q, fb_1m, fb_tf = alpaca.make_fallbacks(cfg, yf_fallback=mtf.fetch_yf_bars if allow_yf else None)
     market_data = MarketDataService(
@@ -309,6 +309,7 @@ def _build_worker_deps(cfg: dict, store: store_mod.DeskStore, offline_news: bool
         fallback_timeframe_fetcher=fb_tf,
         fallback_quote_fetcher=fb_q,
         fallback_intraday_fetcher=fb_1m,
+        fallback_cooldown_minutes=bars_cooldown_minutes(cfg),
     )
     market_data.nav_fetcher = executor.fetch_etf_nav  # read-only NAV ticks for the get_etf_nav research tool
     client = None
