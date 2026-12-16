@@ -406,7 +406,8 @@ def _trades_context(store: store_mod.DeskStore, market_data: MarketDataService, 
     gaps = store.get_downtime_outage_gaps({str(r["outage_id"]) for r in bf_rows})
     bf_rows = [{**r, **gaps.get(str(r["outage_id"]), {})} for r in bf_rows]
     holdings, holdings_utc = _snapshot_holdings(store)
-    fills, holdings, annotations = trades_mod.apply_backfill(fills, bf_rows, holdings)
+    created = store.get_order_created_utc({f["order_ref"] for f in fills if f.get("action") == "SELL"}) if bf_rows else {}
+    fills, holdings, annotations = trades_mod.apply_backfill(fills, bf_rows, holdings, order_created=created)
     today = trades_mod.today_session(now_utc)
     first = trades_mod.build_trades(fills, {}, backfill=annotations)
     marks = {

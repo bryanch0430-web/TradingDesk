@@ -393,9 +393,26 @@ def _qty_val(v: Decimal) -> int | Decimal:
     return int(v) if v == v.to_integral_value() else v
 
 
-def _match_backfill(fills: list[dict], rows: list[dict]):
+def _working_at_gap_start(fill: dict, row: dict, order_created: dict[str, str] | None) -> bool:
+    """True when the SELL fill's order was created at or before the row's gap start: it was working when the outage
+    began, so the simulation never counted its quantity (backfill_state leaves working SELLs out) and it cannot be
+    the late real sell that replaced the simulated one. False when either time is unknown (matched as before)."""
+    if not order_created or not row.get("gap_start_utc"):
+        return False
+    created = order_created.get(str(fill.get("order_ref") or ""))
+    if not created:
+        return False
+    try:
+        return settings.parse_utc(created) <= settings.parse_utc(row["gap_start_utc"])
+    except (TypeError, ValueError):
+        return False
+
+
+def _match_backfill(fills: list[dict], rows: list[dict], order_created: dict[str, str] | None = None):
     """Match each APPLIED row's quantity FIFO against later real SELLs of its symbol.
 
+    order_created: order_ref -> the order's created_utc; with a row's gap_start_utc it leaves out, for that row only,
+    SELLs that were already working at its gap start. Unmatched fills stay counted as real SELLs (quantities conserved).
     Returns (used, results): used[fill_id] = quantity taken from that real SELL; results[row_id] =
     (uncounted pieces, unmatched quantity)."""
     pool: dict[str, list[list]] = {}
@@ -414,6 +431,8 @@ def _match_backfill(fills: list[dict], rows: list[dict]):
             fill, left = item
             if left <= 0 or settings.parse_utc(fill["fill_utc"]) <= sim_t:
                 continue
+            if _working_at_gap_start(fill, row, order_created):
+                continue
             take = min(left, need)
             item[1] = left - take
             need -= take
@@ -431,14 +450,19 @@ def _match_backfill(fills: list[dict], rows: list[dict]):
 
 
 def apply_backfill(
-    fills: list[dict], rows: list[dict], holdings: dict[str, Decimal] | None
+    fills: list[dict],
+    rows: list[dict],
+    holdings: dict[str, Decimal] | None,
+    *,
+    order_created: dict[str, str] | None = None,
 ) -> tuple[list[dict], dict[str, Decimal] | None, dict[str, dict]]:
     """Count each APPLIED simulated outage exit as a SELL and stop counting the late real SELL it replaced.
 
+    order_created: see `_match_backfill`.
     Returns (counted fills, holdings less each row's still-unmatched quantity, annotations by `bf:<id>`)."""
     if not rows:
         return fills, holdings, {}
-    used, results = _match_backfill(fills, rows)
+    used, results = _match_backfill(fills, rows, order_created)
     counted: list[dict] = []
     for fill in fills:
         took = used.get(fill["fill_id"])
@@ -476,9 +500,12 @@ def apply_backfill(
     return counted, adjusted, annotations
 
 
-def backfill_unmatched(fills: list[dict], rows: list[dict]) -> dict[int, Decimal]:
-    """Row id -> quantity of the simulated exit that no later real SELL has covered yet."""
-    _, results = _match_backfill(fills, rows)
+def backfill_unmatched(
+    fills: list[dict], rows: list[dict], *, order_created: dict[str, str] | None = None
+) -> dict[int, Decimal]:
+    """Row id -> quantity of the simulated exit that no later real SELL has covered yet (order_created: see
+    `_match_backfill`)."""
+    _, results = _match_backfill(fills, rows, order_created)
     return {rid: unmatched for rid, (_, unmatched) in results.items()}
 
 

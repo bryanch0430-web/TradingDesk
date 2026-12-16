@@ -4,12 +4,13 @@ already counted as sold. Offline: DeskStore on tmp_path, a fake executor that re
 from __future__ import annotations
 
 import datetime as dt
+import sqlite3
 import threading
 from decimal import Decimal
 
 import pytest
 
-from event_desk import settings, worker
+from event_desk import ibkr, settings, worker
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
 
@@ -298,7 +299,7 @@ def test_close_after_cutoff_targets_following_session(tmp_path, monkeypatch):
 def test_close_after_the_close_targets_next_session(tmp_path, monkeypatch, now, target):
     assert not worker.calendar.is_trading_day(dt.date(2026, 12, 25))
     store, w, ex = _setup(tmp_path, monkeypatch, now=now, fills=[_buy("TMF", 105)])
-    _row(store, "TMF", 105)
+    _row(store, "TMF", 105, fill_utc=(now - dt.timedelta(days=1)).isoformat())  # young: no 5-session hold-back
     store.save_holdings_snapshot(_snap(now, [("TMF", 105)]))
 
     out = w.send_backfill_closes_once()
@@ -518,62 +519,6 @@ def test_check_exits_once_calls_close_and_swallows_its_errors(tmp_path, monkeypa
     assert w.check_exits_once() == [{"exit": 1}]
 
 
-def test_submit_error_keeps_ref_and_never_resends(tmp_path, monkeypatch):
-    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
-    _row(store, "TMF", 105)
-    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
-
-    def broken(order_req, _store):
-        ex.calls.append(dict(order_req))
-        raise RuntimeError("socket closed")
-
-    monkeypatch.setattr(ex, "submit_order", broken)
-    assert w.send_backfill_closes_once() == []
-    w.send_backfill_closes_once()
-
-    assert len(ex.calls) == 1
-    row = store.list_downtime_exits()[0]
-    assert row["close_order_ref"] == "desk:res_bf_1:TMF:SELL" and row["close_status"] == "BLOCKED"
-    assert store.get_order("desk:res_bf_1:TMF:SELL")["status"] == "BLOCKED"
-    # the unsent close no longer reserves the shares: a live SELL of the symbol is still approved
-    live = store.reserve_and_create_order(
-        risk_row={
-            "risk_id": "risk_live",
-            "research_id": "r12",
-            "event_id": "ev12",
-            "intent_key": "ev12:TMF:SELL",
-            "symbol": "TMF",
-            "action": "SELL",
-            "execution_policy": "INTRADAY_LMT",
-            "checked_utc": AFTER_CLOSE,
-            "reasons": [],
-        },
-        intent_key="ev12:TMF:SELL",
-        order_ref="desk:r12:TMF:SELL",
-        account_masked="DU****567",
-        port=4002,
-        symbol="TMF",
-        action="SELL",
-        order_type="LMT",
-        tif="DAY",
-        sizing_price=Decimal("10"),
-        decision_ref_price=None,
-        limit_price=Decimal("10"),
-        nlv=Decimal("100000"),
-        available_funds=Decimal("50000"),
-        held_qty=Decimal("105"),
-        broker_open_orders=[],
-        requested_size_pct=Decimal("0"),
-        proposed_qty=None,
-        max_symbol_pct=25,
-        max_total_buy_pct=100,
-        now_utc=AFTER_CLOSE,
-        cancel_after_utc=None,
-        target_session_date=None,
-    )
-    assert live["approved"] and live["order"]["quantity"] == 105
-
-
 def test_close_status_follows_the_order(tmp_path, monkeypatch):
     store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
     _row(store, "TMF", 105)
@@ -610,3 +555,352 @@ def test_close_submits_under_exec_lock(tmp_path, monkeypatch):
     w.send_backfill_closes_once()
 
     assert seen == [False]
+
+
+REF = "desk:res_bf_1:TMF:SELL"
+
+
+def _desk_sell(store, sym, held, *, now=AFTER_CLOSE, ref=None, intent=None, qty=None, order_type="MKT", tif="OPG"):
+    """A desk SELL through the same reservation as the live path (proposed_qty None: everything not reserved)."""
+    ref = ref or f"desk:rL:{sym}:SELL"
+    intent = intent or f"evL:{sym}:SELL"
+    return store.reserve_and_create_order(
+        risk_row={
+            "risk_id": store_mod.new_id("risk"),
+            "research_id": "rL",
+            "event_id": "evL",
+            "intent_key": intent,
+            "symbol": sym,
+            "action": "SELL",
+            "execution_policy": "NEXT_SESSION_MOO",
+            "checked_utc": now,
+            "reasons": [],
+        },
+        intent_key=intent,
+        order_ref=ref,
+        account_masked="DU****567",
+        port=4002,
+        symbol=sym,
+        action="SELL",
+        order_type=order_type,
+        tif=tif,
+        sizing_price=Decimal("10"),
+        decision_ref_price=None,
+        limit_price=Decimal("10") if order_type == "LMT" else None,
+        nlv=Decimal("100000"),
+        available_funds=Decimal("50000"),
+        held_qty=Decimal(held),
+        broker_open_orders=[],
+        requested_size_pct=Decimal("0"),
+        proposed_qty=qty,
+        max_symbol_pct=25,
+        max_total_buy_pct=100,
+        now_utc=now,
+        cancel_after_utc=None,
+        target_session_date="2026-12-17",
+    )
+
+
+class _NoBrokerIB:
+    """Reconcile fake: IBKR has neither an open order nor a fill for any ref (no network)."""
+
+    def connect(self, host, port, clientId, readonly, timeout):
+        pass
+
+    def managedAccounts(self):
+        return ["DU1234567"]
+
+    def reqAllOpenOrders(self):
+        pass
+
+    def openTrades(self):
+        return []
+
+    def fills(self):
+        return []
+
+    def sleep(self, s):
+        pass
+
+    def disconnect(self):
+        pass
+
+
+def _reconcile_nothing_at_broker(store, tmp_path, now):
+    ex = ibkr.PaperExecutor(
+        expected_account="DU1234567", ib_factory=_NoBrokerIB, clock=lambda: now, kill_switch_path=tmp_path / "STOP_ORDERS"
+    )
+    return ex.reconcile_orders(store)
+
+
+def _restart_at(w, store, later, held=105):
+    """The worker comes back at `later` with a fresh CONNECTED snapshot."""
+    w.clock = lambda: later
+    store.save_holdings_snapshot(_snap(later, [("TMF", held)]))
+
+
+def _db_locked(*_a, **_k):
+    raise sqlite3.OperationalError("database is locked")
+
+
+def test_interrupt_before_place_is_reconciled_and_frees_the_shares(tmp_path, monkeypatch):
+    # Ctrl-C while submit_order connects (before placeOrder): KeyboardInterrupt is not an Exception
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+
+    def interrupted(order_req, _store):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ex, "submit_order", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        w.send_backfill_closes_once()
+    monkeypatch.setattr(ex, "submit_order", FakeExecutor.submit_order.__get__(ex))
+
+    later = AFTER_CLOSE + dt.timedelta(minutes=2)
+    _restart_at(w, store, later)
+    assert w.send_backfill_closes_once() == []
+    assert ex.calls == []  # never sent, never re-sent
+    assert store.get_order(REF)["status"] == "PENDING_RECONCILE"
+    assert store.list_downtime_exits()[0]["close_status"] == "PENDING_RECONCILE"
+    assert not _desk_sell(store, "TMF", 105, now=later)["approved"]  # still reserved until IBKR is checked
+
+    _reconcile_nothing_at_broker(store, tmp_path, later)
+    assert store.get_order(REF)["status"] == "RECONCILE_NOT_FOUND"
+    live = _desk_sell(store, "TMF", 105, now=later)
+    assert live["approved"] and live["order"]["quantity"] == 105
+    w.send_backfill_closes_once()
+    assert ex.calls == []
+    assert store.list_downtime_exits()[0]["close_status"] == "RECONCILE_NOT_FOUND"
+
+
+def test_pending_send_left_by_a_hard_kill_moves_to_reconcile_after_the_grace(tmp_path, monkeypatch):
+    # the process dies inside submit_order before placeOrder and nothing more is written: the order stays PENDING_SEND
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    real_update = store.update_order_state
+
+    def killed(order_req, _store):
+        monkeypatch.setattr(store, "update_order_state", _db_locked)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ex, "submit_order", killed)
+    with pytest.raises(KeyboardInterrupt):  # a failed status write never swallows the interrupt
+        w.send_backfill_closes_once()
+    monkeypatch.setattr(store, "update_order_state", real_update)
+    monkeypatch.setattr(ex, "submit_order", FakeExecutor.submit_order.__get__(ex))
+    assert store.get_order(REF)["status"] == "PENDING_SEND"
+
+    _restart_at(w, store, AFTER_CLOSE + dt.timedelta(seconds=30))  # inside the grace: left alone
+    assert w.send_backfill_closes_once() == []
+    assert store.get_order(REF)["status"] == "PENDING_SEND"
+
+    later = AFTER_CLOSE + dt.timedelta(minutes=2)
+    _restart_at(w, store, later)
+    assert w.send_backfill_closes_once() == []
+    assert store.get_order(REF)["status"] == "PENDING_RECONCILE"
+    assert store.list_downtime_exits()[0]["close_status"] == "PENDING_RECONCILE"
+    _reconcile_nothing_at_broker(store, tmp_path, later)
+    assert _desk_sell(store, "TMF", 105, now=later)["approved"]
+    assert ex.calls == []
+
+
+def test_row_write_failure_before_submit_sends_nothing_and_frees_the_shares(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    real_row_update = store.update_downtime_exit
+    state = {"n": 0}
+
+    def flaky(row_id, **fields):
+        if "close_order_ref" in fields and state["n"] == 0:
+            state["n"] += 1
+            _db_locked()
+        return real_row_update(row_id, **fields)
+
+    monkeypatch.setattr(store, "update_downtime_exit", flaky)
+    assert w.send_backfill_closes_once() == []
+    assert ex.calls == []
+    assert store.get_order(REF)["status"] == "BLOCKED"  # provably never reached the broker
+    assert w.send_backfill_closes_once() == []  # the next pass adopts it onto the row, never sends
+    row = store.list_downtime_exits()[0]
+    assert row["close_order_ref"] == REF and row["close_status"] == "BLOCKED"
+    assert ex.calls == []
+    assert _desk_sell(store, "TMF", 105)["approved"]
+
+
+def test_adopted_pending_send_moves_to_reconcile_after_the_grace(tmp_path, monkeypatch):
+    # the row write and the BLOCKED write both fail: the order is PENDING_SEND and the row has no ref
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    real_row_update, real_order_update = store.update_downtime_exit, store.update_order_state
+    monkeypatch.setattr(store, "update_downtime_exit", _db_locked)
+    monkeypatch.setattr(store, "update_order_state", _db_locked)
+    assert w.send_backfill_closes_once() == []
+    monkeypatch.setattr(store, "update_downtime_exit", real_row_update)
+    monkeypatch.setattr(store, "update_order_state", real_order_update)
+    assert ex.calls == []
+    assert store.get_order(REF)["status"] == "PENDING_SEND"
+    assert store.list_downtime_exits()[0]["close_order_ref"] is None
+
+    later = AFTER_CLOSE + dt.timedelta(minutes=2)
+    _restart_at(w, store, later)
+    assert w.send_backfill_closes_once() == []
+    row = store.list_downtime_exits()[0]
+    assert row["close_order_ref"] == REF and row["close_status"] == "PENDING_RECONCILE"
+    assert store.get_order(REF)["status"] == "PENDING_RECONCILE"
+    _reconcile_nothing_at_broker(store, tmp_path, later)
+    assert _desk_sell(store, "TMF", 105, now=later)["approved"]
+    assert ex.calls == []
+
+
+def test_recovery_leaves_a_live_order_with_the_same_ref_alone(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+    _desk_sell(store, "TMF", 105, ref=REF, intent="ev_live:TMF:SELL", qty=5)  # a live order already owns the ref
+    later = AFTER_CLOSE + dt.timedelta(minutes=2)
+    _restart_at(w, store, later)
+    assert w.send_backfill_closes_once() == []
+    assert store.get_order(REF)["status"] == "PENDING_SEND"  # not ours: never moved
+    assert ex.calls == []
+
+
+def test_submit_raising_after_place_keeps_the_shares_reserved(tmp_path, monkeypatch):
+    # ibkr.py re-raises when its own PENDING_RECONCILE write fails after placeOrder: the OPG order is live at IBKR
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+
+    def placed_then_raised(order_req, _store):
+        ex.calls.append(dict(order_req))
+        _db_locked()
+
+    monkeypatch.setattr(ex, "submit_order", placed_then_raised)
+    assert w.send_backfill_closes_once() == []
+    w.send_backfill_closes_once()
+
+    assert len(ex.calls) == 1  # never re-sent
+    row = store.list_downtime_exits()[0]
+    assert row["close_order_ref"] == REF and row["close_status"] == "PENDING_RECONCILE"
+    assert store.get_order(REF)["status"] == "PENDING_RECONCILE"  # reconcile settles it, not BLOCKED
+    live = _desk_sell(store, "TMF", 105, order_type="LMT", tif="DAY")
+    assert not live["approved"]  # the shares stay reserved: no second SELL of the same shares
+
+
+def test_executor_blocked_without_raising_stays_blocked(tmp_path, monkeypatch):
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 105)])
+    _row(store, "TMF", 105)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+
+    def blocked(order_req, st):
+        ex.calls.append(dict(order_req))
+        st.update_order_state(order_req["order_ref"], status="BLOCKED", completed_utc=AFTER_CLOSE, messages=["no gateway"])
+        return st.get_order(order_req["order_ref"])
+
+    monkeypatch.setattr(ex, "submit_order", blocked)
+    w.send_backfill_closes_once()
+    _restart_at(w, store, AFTER_CLOSE + dt.timedelta(minutes=5))
+    w.send_backfill_closes_once()
+
+    assert len(ex.calls) == 1
+    assert store.get_order(REF)["status"] == "BLOCKED"
+    assert store.list_downtime_exits()[0]["close_status"] == "BLOCKED"
+    live = _desk_sell(store, "TMF", 105, now=AFTER_CLOSE + dt.timedelta(minutes=5))
+    assert live["approved"] and live["order"]["quantity"] == 105
+
+
+def test_close_held_back_after_a_later_desk_buy(tmp_path, monkeypatch):
+    # simulated exit of 100 at 12-15 20:50; the user sold the real 100 by hand in TWS (no desk fill row);
+    # 12-16 the live AI bought 100 again (desk BUY fill): IBKR holds 100 of the NEW trade -> nothing sent
+    new_buy = dict(_buy("TMF", 100, fid="b2"), order_ref="desk:r5:TMF:BUY", research_id="r5", fill_utc="2026-12-16T15:00:00+00:00")
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 100), new_buy])
+    _row(store, "TMF", 100)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 100)]))
+
+    assert w.send_backfill_closes_once() == []
+    _nothing_written(store, ex)
+
+
+@pytest.mark.parametrize(
+    ("fill_utc", "sent"),
+    [("2026-12-09T20:50:00+00:00", True), ("2026-12-08T20:50:00+00:00", False)],
+    ids=["5-sessions-old", "6-sessions-old"],
+)
+def test_close_held_back_when_the_row_is_older_than_five_sessions(tmp_path, monkeypatch, fill_utc, sent):
+    old_buy = dict(_buy("TMF", 105), fill_utc="2026-12-01T15:00:00+00:00")
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[old_buy])
+    _row(store, "TMF", 105, fill_utc=fill_utc)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 105)]))
+
+    w.send_backfill_closes_once()
+
+    if sent:
+        assert [c["quantity"] for c in ex.calls] == [105]
+    else:
+        _nothing_written(store, ex)
+
+
+def test_working_sell_at_gap_start_not_matched_as_late_sell(tmp_path, monkeypatch):
+    # held 100 at gap start with a desk SELL of 40 working; the simulation sold the other 60; the 40 filled later
+    gap_start = dt.datetime(2026, 12, 15, 18, 10, 53, tzinfo=UTC)
+    working_ref = "desk:r12:TMF:SELL"
+    late_fill = {
+        "fill_id": "s1",
+        "order_ref": working_ref,
+        "research_id": "r12",
+        "symbol": "TMF",
+        "action": "SELL",
+        "filled_qty": 40,
+        "fill_price": "41",
+        "fill_utc": "2026-12-16T14:31:00+00:00",
+        "commission": None,
+    }
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy("TMF", 100), late_fill])
+    store.upsert_outage(
+        {"outage_id": "out_1", "gap_start_utc": gap_start, "gap_end_utc": "2026-12-16T04:54:07+00:00", "status": "DONE"}
+    )
+    made = _desk_sell(
+        store, "TMF", 100, now=gap_start - dt.timedelta(hours=1), ref=working_ref, intent="ev12:TMF:SELL", qty=40,
+        order_type="LMT", tif="DAY",
+    )
+    assert made["approved"]
+    store.update_order_state(working_ref, status="FILLED", filled_qty=40, remaining_qty=0)
+    _row(store, "TMF", 60)
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [("TMF", 60)]))
+
+    w.send_backfill_closes_once()
+
+    assert [c["quantity"] for c in ex.calls] == [60]  # not 20: the working SELL was never part of the simulated 60
+
+
+def test_close_pass_capped_at_max_orders_per_run(tmp_path, monkeypatch):
+    syms = [f"ZZ{c}" for c in "ABCDEFGHIJ"]
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy(s, 10, fid=f"b_{s}") for s in syms])
+    for s in syms:
+        _row(store, s, 10, research_id=f"res_{s}")
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [(s, 10) for s in syms]))
+
+    w.send_backfill_closes_once()
+    assert ibkr.MAX_ORDERS_PER_RUN == 8
+    assert len(ex.calls) == 8 and len(store.list_orders()) == 8
+    w.send_backfill_closes_once()  # the next pass sends the rest
+    assert len(ex.calls) == 10
+
+
+def test_close_cap_counts_created_orders_not_successful_sends(tmp_path, monkeypatch):
+    syms = [f"ZZ{c}" for c in "ABCDEFGHIJ"]
+    store, w, ex = _setup(tmp_path, monkeypatch, fills=[_buy(s, 10, fid=f"b_{s}") for s in syms])
+    for s in syms:
+        _row(store, s, 10, research_id=f"res_{s}")
+    store.save_holdings_snapshot(_snap(AFTER_CLOSE, [(s, 10) for s in syms]))
+
+    def broken(order_req, _store):
+        ex.calls.append(dict(order_req))
+        raise RuntimeError("socket closed")
+
+    monkeypatch.setattr(ex, "submit_order", broken)
+    w.send_backfill_closes_once()
+    assert len(ex.calls) == 8 and len(store.list_orders()) == 8

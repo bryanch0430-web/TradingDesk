@@ -186,3 +186,47 @@ def test_get_downtime_outage_gaps(tmp_path):
         "o1": {"gap_start_utc": "2026-12-15T20:00:00+00:00", "gap_end_utc": "2026-12-16T13:00:00+00:00"}
     }
     assert store.get_downtime_outage_gaps([]) == {}
+
+
+# ---- safety review: a SELL working at gap start is not the late real sell ----
+
+
+def test_working_sell_at_gap_start_not_matched_as_late_sell():
+    buy = BUY | {"filled_qty": 100}
+    working = f("ABC", "SELL", 40, "40.30", "2026-12-16T14:30:00+00:00", "w1", "w1")
+    sim = row(7, "ABC", 60, "39.99", "2026-12-15T20:50:00+00:00")  # gap start 20:00
+    created = {"w1": "2026-12-15T19:00:00+00:00"}  # the order was working before the gap
+    assert trades.backfill_unmatched([buy, working], [sim], order_created=created) == {7: D(60)}
+    counted, adj, ann = trades.apply_backfill([buy, working], [sim], {"ABC": D(60)}, order_created=created)
+    sells = [c for c in counted if c["action"] == "SELL"]
+    assert sum(D(str(c["filled_qty"])) for c in sells) == 100  # 40 real + 60 simulated: quantities conserved
+    assert ann["bf:7"]["uncounted"] == [] and adj == {"ABC": D(0)}
+    # information missing, or the order was made after gap start: matched as before
+    assert trades.backfill_unmatched([buy, working], [sim]) == {7: D(20)}
+    assert trades.backfill_unmatched([buy, working], [sim | {"gap_start_utc": None}], order_created=created) == {7: D(20)}
+    later = {"w1": "2026-12-15T20:30:00+00:00"}
+    assert trades.backfill_unmatched([buy, working], [sim], order_created=later) == {7: D(20)}
+
+
+def test_working_sell_exclusion_is_per_row():
+    buy = BUY | {"filled_qty": 200}
+    working = f("ABC", "SELL", 40, "40.30", "2026-12-16T14:30:00+00:00", "w1", "w1")
+    early = row(8, "ABC", 50, "39.50", "2026-12-15T15:30:00+00:00", outage_id="o0", gap_start_utc="2026-12-15T15:00:00+00:00")
+    late = row(7, "ABC", 60, "39.99", "2026-12-15T20:50:00+00:00")  # gap start 20:00
+    created = {"w1": "2026-12-15T19:00:00+00:00"}  # after the early gap began, before the late one
+    assert trades.backfill_unmatched([buy, working], [early, late], order_created=created) == {8: D(10), 7: D(60)}
+
+
+def test_api_leaves_a_working_sell_at_gap_start_unmatched(tmp_path, monkeypatch):
+    buy = BUY | {"filled_qty": 100}
+    working = f("ABC", "SELL", 40, "40.30", "2026-12-16T14:30:00+00:00", "w1", "w1", "r9")
+    store, get = _api(tmp_path, monkeypatch, [buy, working], [row(7, "ABC", 60, "39.99", "2026-12-15T20:50:00+00:00")])
+    with store._lock:
+        store._conn.execute(
+            "INSERT INTO orders (order_ref, intent_key, risk_id, research_id, event_id, account_masked, port, symbol, "
+            "action, order_type, tif, quantity, status, filled_qty, remaining_qty, created_utc) "
+            "VALUES ('w1','ik_w1','rk','r9','e','DU***',4002,'ABC','SELL','LMT','DAY',40,'FILLED',40,0,"
+            "'2026-12-15T19:00:00+00:00')"
+        )
+    item = get("/api/desk/trades")[1]["items"][0]
+    assert item["backfill"]["uncounted"] == []

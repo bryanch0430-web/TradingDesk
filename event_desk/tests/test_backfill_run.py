@@ -901,3 +901,130 @@ def test_cross_sell_overwrites_an_earlier_blocked_row(env):
     assert (rows["ERY"]["reason_code"], rows["ERY"]["status"]) == ("TRAILING_STOP", "APPLIED")
     assert rows["ERY"]["research_id"] == rows["FAZ"]["research_id"]
     assert "BLOCKED" in rows["ERY"]["trigger_detail"]
+
+
+# ---------------------------------------------------------------- safety review: fetch order and CLI window
+
+
+def test_backfill_fetches_from_the_fallback_before_ibkr(env):
+    """The IBKR fetch holds the executor lock (live stops wait on it): not called when the fallback has every bar."""
+    st, cfg = env
+    ibkr_calls = []
+
+    def ibkr_fetch(sym, tf):
+        ibkr_calls.append((sym, tf))
+        raise AssertionError("the IBKR fetch (executor lock) must not run when the fallback has the bars")
+
+    def fb_fetch(sym, tf):
+        return IntradayBarsResult(sym, tf, True, True, "alpaca_iex", "America/New_York", GAP_END.isoformat(), "", _bar_rows())
+
+    md = _md(
+        st,
+        cfg,
+        timeframe_fetcher=ibkr_fetch,
+        fallback_timeframe_fetcher=fb_fetch,
+        quote_fetcher=_boom,
+        intraday_fetcher=_boom,
+        fallback_quote_fetcher=_boom,
+        fallback_intraday_fetcher=_boom,
+    )
+    _run(st, cfg, _state(st, cfg), _Model({"FAZ": ["FAZ"]}), md=md)
+    assert ibkr_calls == []
+    assert [r["status"] for r in _rows(st)] == ["APPLIED"]
+
+
+def test_ibkr_fetched_when_the_fallback_is_incomplete(env):
+    st, cfg = env
+    ibkr_calls = []
+
+    def ibkr_fetch(sym, tf):
+        ibkr_calls.append((sym, tf))
+        return IntradayBarsResult(sym, tf, True, False, "ibkr_paper", "America/New_York", GAP_END.isoformat(), "", _bar_rows())
+
+    def fb_fetch(sym, tf):
+        rows = _without("19:00", "19:05", "19:10", "19:15")
+        return IntradayBarsResult(sym, tf, True, True, "alpaca_iex", "America/New_York", GAP_END.isoformat(), "", rows)
+
+    md = _md(st, cfg, timeframe_fetcher=ibkr_fetch, fallback_timeframe_fetcher=fb_fetch, quote_fetcher=_boom,
+             intraday_fetcher=_boom, fallback_quote_fetcher=_boom, fallback_intraday_fetcher=_boom)
+    _run(st, cfg, _state(st, cfg), _Model({"FAZ": ["FAZ"]}), md=md)
+    assert ibkr_calls == [("FAZ", "5m")]
+    assert [r["status"] for r in _rows(st)] == ["APPLIED"]
+
+
+def test_fallback_bars_never_replace_cached_bars(env):
+    st, cfg = env
+    _seed_bars(st, "FAZ", _without("19:00", "19:05", "19:10", "19:15"))  # cached from IBKR, with a hole
+
+    def fb_fetch(sym, tf):
+        rows = [{**r, "close": "1.0000"} for r in _bar_rows()]
+        return IntradayBarsResult(sym, tf, True, True, "yfinance_intraday", "America/New_York", GAP_END.isoformat(), "", rows)
+
+    md = _md(st, cfg, fallback_timeframe_fetcher=fb_fetch, quote_fetcher=_boom, intraday_fetcher=_boom,
+             fallback_quote_fetcher=_boom, fallback_intraday_fetcher=_boom)
+    _run(st, cfg, _state(st, cfg), _Model({"FAZ": ["FAZ"]}), md=md)
+    bars = st.get_mtf_bars("FAZ", "5m", limit=500)
+    filled = {b["bar_utc"][11:16] for b in bars if b["source"] == "yfinance_intraday"}
+    assert filled == {"19:00", "19:05", "19:10", "19:15"}
+    assert all(b["close"] != "1.0000" for b in bars if b["source"] == "ibkr_paper")
+
+
+_FROM, _TO = "--from=2026-12-15T18:10:53Z", "--to=2026-12-16T04:54:07Z"
+
+
+def _cli_env(tmp_path, monkeypatch):
+    db = tmp_path / "desk.db"
+    cfg = _cfg()
+    with store_mod.DeskStore(db) as st:
+        _state(st, cfg)  # a CONNECTED snapshot exactly at --from: an edge, not inside
+    monkeypatch.setattr(settings, "DB_PATH", db)
+    monkeypatch.setattr(settings, "load", lambda *a, **k: cfg)
+    monkeypatch.setattr(settings, "ensure_dirs", lambda: None)
+    monkeypatch.setattr(alpaca, "make_fallbacks", _boom)
+    monkeypatch.setattr(mtf, "fetch_yf_bars", _boom)
+    monkeypatch.setattr(data, "load", lambda sym: [])
+    return db
+
+
+@pytest.mark.parametrize("what", ["snapshot", "heartbeat"])
+def test_cli_refuses_window_with_connected_heartbeat_or_snapshot(tmp_path, monkeypatch, what):
+    db = _cli_env(tmp_path, monkeypatch)
+    inside = GAP_START + dt.timedelta(seconds=1)
+    with store_mod.DeskStore(db) as st:
+        if what == "snapshot":
+            st.save_holdings_snapshot(_snap(inside.isoformat(), [_pos("FAZ", 79, FAZ_COST)]))
+        else:
+            st.set_heartbeat(inside)
+    lines: list[str] = []
+    assert backfill.backfill_cmd([_FROM, _TO], out=lines.append) == 2
+    text = "\n".join(lines)
+    assert "2026-12-15T18:10:54" in text and "--force" in text
+    with store_mod.DeskStore(db) as st:
+        assert st.list_downtime_exits() == [] and st.list_downtime_outages() == []
+
+    lines.clear()
+    assert backfill.backfill_cmd([_FROM, _TO, "--force"], out=lines.append) == 0
+    with store_mod.DeskStore(db) as st:
+        assert [r["status"] for r in st.list_downtime_exits()] == ["NOT_SIMULATED_NO_DATA"]
+
+
+def test_cli_window_edges_and_disconnected_snapshots_are_not_overlap(tmp_path, monkeypatch):
+    db = _cli_env(tmp_path, monkeypatch)
+    with store_mod.DeskStore(db) as st:
+        st.save_holdings_snapshot(_snap(GAP_END.isoformat(), [_pos("FAZ", 79, FAZ_COST)]))  # exactly at --to
+        st.save_holdings_snapshot(_snap((GAP_START + dt.timedelta(hours=1)).isoformat(), [], status="DISCONNECTED"))
+        st.set_heartbeat(GAP_END + dt.timedelta(hours=1))
+    lines: list[str] = []
+    assert backfill.backfill_cmd([_FROM, _TO], out=lines.append) == 0
+
+
+def test_cli_dry_run_prints_the_overlap(tmp_path, monkeypatch):
+    db = _cli_env(tmp_path, monkeypatch)
+    inside = GAP_START + dt.timedelta(minutes=5)
+    with store_mod.DeskStore(db) as st:
+        st.save_holdings_snapshot(_snap(inside.isoformat(), [_pos("FAZ", 79, FAZ_COST)]))
+    lines: list[str] = []
+    assert backfill.backfill_cmd([_FROM, _TO, "--dry-run"], out=lines.append) == 0
+    assert "2026-12-15T18:15:53" in "\n".join(lines)
+    with store_mod.DeskStore(db) as st:
+        assert st.list_downtime_exits() == []

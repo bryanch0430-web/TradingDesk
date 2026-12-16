@@ -531,14 +531,37 @@ class _Backfill:
     # ---- bars and triggers
 
     def _ensure_bars(self, sym: str, expected: list[dt.datetime]) -> list[Bar]:
+        """Cached 5m bars; in the worker, missing gap bars are fetched through its own market-data fetchers.
+
+        The non-IBKR fallback (Alpaca / yfinance) goes first: it takes no broker lock. The IBKR fetch holds
+        PaperExecutor._lock, which live stop and exit orders also need, for up to ~75 s (15 s connect + reqHistoricalData's
+        60 s default; fetch_timeframe_bars takes no timeout), so it runs only when the fallback left bars missing.
+        Fallback bars never replace a bar already cached (it may be IBKR's)."""
         bars = self.book.bars(sym)
-        if _missing_bars(bars, expected) and not self.dry and _can_fetch(self.md):
-            try:  # worker only: through the worker's own market-data object (its client and lock); live fetch order
-                self.md.get_timeframe_bars(sym, "5m", self.clock(), limit=_BAR_LIMIT, refresh=True)
+        if not _missing_bars(bars, expected) or self.dry or not _can_fetch(self.md):
+            return bars
+        sym = release_guard.assert_allowed(sym, context="backfill._ensure_bars")
+        for name, keep_cached in (("fallback_timeframe_fetcher", True), ("timeframe_fetcher", False)):
+            fetcher = getattr(self.md, name, None)
+            if fetcher is None:
+                continue
+            try:
+                res = fetcher(sym, "5m")
             except Exception as exc:  # noqa: BLE001 - a failed fetch leaves the symbol NOT_SIMULATED_NO_DATA
-                logger.warning("downtime backfill %s: 5m fetch for %s failed: %s", self.oid, sym, exc)
+                logger.warning("downtime backfill %s: 5m fetch (%s) for %s failed: %s", self.oid, name, sym, exc)
+                continue
+            if res is None or not res.available or not res.bars:
+                continue
+            rows = list(res.bars)
+            if keep_cached:
+                have = {b.start for b in bars}
+                rows = [r for r in rows if (b := _to_bar(r)) is not None and b.start not in have]
+            if rows:
+                self.store.upsert_mtf_bars(sym, "5m", rows, res.source, res.delayed, self.clock())
             self.book.forget(sym)
             bars = self.book.bars(sym)
+            if not _missing_bars(bars, expected):
+                break
         return bars
 
     def _plan(self) -> tuple[list[dict], dict[str, PositionState], dict[str, Decimal], list[Trigger]]:
@@ -876,12 +899,12 @@ class _Backfill:
 
 # ---------------------------------------------------------------- CLI
 
-_USAGE = "usage: python -m event_desk backfill --from=<utc> --to=<utc> [--dry-run]"
+_USAGE = "usage: python -m event_desk backfill --from=<utc> --to=<utc> [--dry-run] [--force]"
 
 
-def _parse_args(argv: list[str]) -> tuple[dt.datetime, dt.datetime, bool] | None:
+def _parse_args(argv: list[str]) -> tuple[dt.datetime, dt.datetime, bool, bool] | None:
     from_s = to_s = None
-    dry = False
+    dry = force = False
     for a in argv:
         if a.startswith("--from="):
             from_s = a.split("=", 1)[1]
@@ -889,6 +912,8 @@ def _parse_args(argv: list[str]) -> tuple[dt.datetime, dt.datetime, bool] | None
             to_s = a.split("=", 1)[1]
         elif a == "--dry-run":
             dry = True
+        elif a == "--force":
+            force = True
         else:
             return None
     if not from_s or not to_s:
@@ -899,22 +924,53 @@ def _parse_args(argv: list[str]) -> tuple[dt.datetime, dt.datetime, bool] | None
         return None
     if start.tzinfo is None or end.tzinfo is None or start >= end:
         return None
-    return start.astimezone(dt.timezone.utc), end.astimezone(dt.timezone.utc), dry
+    return start.astimezone(dt.timezone.utc), end.astimezone(dt.timezone.utc), dry, force
+
+
+def _uptime_inside(store: store_mod.DeskStore, start: dt.datetime, end: dt.datetime) -> str:
+    """What says the desk was up strictly inside (start, end): CONNECTED ibkr_paper snapshots and the heartbeat
+    (its last connected poll). Empty when nothing does; an unreadable heartbeat counts as up-time (fail closed)."""
+    parts: list[str] = []
+    snaps = store.connected_snapshot_times_inside(start, end)
+    if snaps:
+        parts.append(
+            f"{len(snaps)} CONNECTED ibkr_paper snapshot(s) inside it, first {snaps[0].isoformat()}, last {snaps[-1].isoformat()}"
+        )
+    try:
+        hb = store.get_heartbeat()
+    except Exception as exc:  # noqa: BLE001 - unreadable: refuse rather than guess
+        parts.append(f"desk heartbeat unreadable ({type(exc).__name__})")
+    else:
+        if hb is not None and start < hb < end:
+            parts.append(f"desk heartbeat (last connected poll) at {hb.isoformat()}")
+    return "; ".join(parts)
 
 
 def backfill_cmd(argv: list[str], out=print) -> int:
-    """`backfill --from=<utc> --to=<utc> [--dry-run]`: simulate the exits missed in that window (cache-only).
+    """`backfill --from=<utc> --to=<utc> [--dry-run] [--force]`: simulate the exits missed in that window (cache-only).
 
     Reads cached bars only and never opens an IBKR connection or builds an executor (the live worker owns the
-    gateway): missing bars give NOT_SIMULATED_NO_DATA. The model caller is built only when a research actually runs."""
+    gateway): missing bars give NOT_SIMULATED_NO_DATA. The model caller is built only when a research actually runs.
+    A window the desk was up in (a CONNECTED snapshot or the heartbeat strictly inside it) is refused with exit 2 unless
+    --force: simulating over up-time can sell, at the next open, a position the live desk chose to keep. --dry-run
+    prints the overlap and goes on (it writes nothing)."""
     parsed = _parse_args(argv)
     if parsed is None:
         out(_USAGE)
         return 2
-    gap_start, gap_end, dry = parsed
+    gap_start, gap_end, dry, force = parsed
     cfg = settings.load()
     settings.ensure_dirs()
     with store_mod.DeskStore(settings.DB_PATH) as store:
+        overlap = _uptime_inside(store, gap_start, gap_end)
+        if overlap and not (dry or force):
+            out(
+                f"refused: the desk was up inside {gap_start.isoformat()} -> {gap_end.isoformat()}: {overlap}. "
+                "A backfill over up-time can sell a position the live desk kept. Check the window; pass --force to run anyway."
+            )
+            return 2
+        if overlap:
+            out(f"warning: the window overlaps up-time: {overlap} ({'--force' if force else 'dry run, nothing written'})")
         state = capture_outage_state(store, cfg, gap_start=gap_start, gap_end=gap_end, basis="manual")
         market_data = MarketDataService(store=store)  # no fetcher: cached 5m bars and daily bar files only
 

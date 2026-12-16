@@ -50,6 +50,9 @@ logger = logging.getLogger(__name__)
 
 BACKFILL_CLOSE_SNAPSHOT_MAX_AGE_S = 120  # §5.13: a close order is never sized from an older or disconnected snapshot
 BACKFILL_CLOSE_REASON = "BACKFILL_CLOSE"
+BACKFILL_CLOSE_STUCK_GRACE_S = 60  # a close order still PENDING_SEND this long after creation never got a submit status
+BACKFILL_CLOSE_MAX_AGE_SESSIONS = 5  # a simulated exit older than this many XNYS sessions is held back (check by hand)
+BACKFILL_CLOSE_MAX_ORDERS_PER_PASS = ibkr.MAX_ORDERS_PER_RUN  # as the live path's per-run cap
 HEARTBEAT_SNAPSHOT_MAX_AGE_S = 120  # §5.2: a poll counts as connected only with a CONNECTED ibkr_paper snapshot this fresh
 _AFTER_FROM = "after_from="  # PENDING outage note prefix: the reconnect snapshot's time
 
@@ -112,6 +115,19 @@ def _bf_dec(val) -> Decimal:
         return Decimal(str(val)) if val is not None else Decimal("0")
     except ArithmeticError:
         return Decimal("0")
+
+
+def _bf_sessions_after(t: dt.datetime, now_utc: dt.datetime, stop_after: int) -> int:
+    """XNYS sessions after `t`'s New York date up to and including now's New York date (counting stops past stop_after)."""
+    d = t.astimezone(settings.NY).date()
+    today = now_utc.astimezone(settings.NY).date()
+    n = 0
+    while n <= stop_after:
+        d = calendar.next_trading_day(d)
+        if d > today:
+            break
+        n += 1
+    return n
 
 
 def _bf_held_qty(sym: str, snap: dict) -> Decimal:
@@ -899,18 +915,31 @@ class DeskWorker:
             if bad_times:
                 self._bf_close_note(f"{bad_times} fill(s) have unreadable times; no close order sent", logging.WARNING)
                 return []
-            unmatched = trades.backfill_unmatched(fills, rows)
+            gaps = self.store.get_downtime_outage_gaps({str(r["outage_id"]) for r in rows})
+            created_at = self.store.get_order_created_utc({f["order_ref"] for f in fills if f.get("action") == "SELL"})
+            unmatched = trades.backfill_unmatched(
+                fills, [{**r, **gaps.get(str(r["outage_id"]), {})} for r in rows], order_created=created_at
+            )
             unmatched_by_sym: dict[str, Decimal] = {}
             for r in rows:
                 left = unmatched.get(int(r["id"]))
                 if left is not None and left > 0:
                     key = str(r.get("symbol") or "").upper()
                     unmatched_by_sym[key] = unmatched_by_sym.get(key, Decimal("0")) + left
+            created: list[str] = []  # close orders created in this pass (sent or not): the cap counts these
             for row in rows:
                 if row.get("close_order_ref"):
                     continue
+                if len(created) >= BACKFILL_CLOSE_MAX_ORDERS_PER_PASS:
+                    self._bf_close_note(
+                        f"{BACKFILL_CLOSE_MAX_ORDERS_PER_PASS} close orders created in one pass; the rest wait for the next pass",
+                        logging.WARNING,
+                    )
+                    break
                 try:
-                    res = self._send_one_backfill_close(row, unmatched, unmatched_by_sym, snap, now_utc, target, cutoff_dt)
+                    res = self._send_one_backfill_close(
+                        row, unmatched, unmatched_by_sym, snap, now_utc, target, cutoff_dt, fills=fills, created=created
+                    )
                 except Exception:
                     logger.exception("backfill close failed for downtime exit %s", row.get("id"))
                     continue
@@ -922,14 +951,80 @@ class DeskWorker:
         return sent
 
     def _sync_backfill_close_statuses(self, rows: list[dict]) -> None:
-        """Copy each sent close order's current status onto its downtime_exits row (the trade view reads it)."""
+        """Copy each close order's current status onto its downtime_exits row (the trade view reads it).
+
+        Runs before every gate of the pass. A close order of this row (its own ref, or the ref a lost row write never
+        recorded) still PENDING_SEND after BACKFILL_CLOSE_STUCK_GRACE_S is moved to PENDING_RECONCILE first, and a
+        lost row write is adopted (the row gets the ref; nothing is ever created or sent again). Updates `rows` in place."""
+        now_utc = self.clock()
         for r in rows:
-            ref = r.get("close_order_ref")
-            if not ref:
-                continue
-            cur = self.store.get_order(str(ref))
-            if cur is not None and cur.get("status") != r.get("close_status"):
-                self.store.update_downtime_exit(int(r["id"]), close_status=cur.get("status"))
+            try:
+                self._sync_one_backfill_close(r, now_utc)
+            except Exception:
+                logger.exception("backfill close: status sync failed for downtime exit %s", r.get("id"))
+
+    def _sync_one_backfill_close(self, r: dict, now_utc: dt.datetime) -> None:
+        row_id = int(r["id"])
+        ref = r.get("close_order_ref")
+        if not ref:
+            sym = str(r.get("symbol") or "").upper()
+            research_id = str(r.get("research_id") or "").strip()
+            if not sym or not research_id:
+                return
+            ref = f"desk:{research_id}:{sym}:SELL"
+            cur = self.store.get_order(ref)
+            if cur is None or cur.get("intent_key") != f"backfill_close:{row_id}":
+                return  # nothing created for this row (an order of another intent is never touched)
+            cur = self._bf_recover_stuck_close(cur, now_utc)
+            self.store.update_downtime_exit(row_id, close_order_ref=ref, close_status=cur.get("status"))
+            r["close_order_ref"], r["close_status"] = ref, cur.get("status")
+            return
+        cur = self.store.get_order(str(ref))
+        if cur is None:
+            return
+        if cur.get("intent_key") == f"backfill_close:{row_id}":
+            cur = self._bf_recover_stuck_close(cur, now_utc)
+        if cur.get("status") != r.get("close_status"):
+            self.store.update_downtime_exit(row_id, close_status=cur.get("status"))
+            r["close_status"] = cur.get("status")
+
+    def _bf_recover_stuck_close(self, order: dict, now_utc: dt.datetime) -> dict:
+        """A close order still PENDING_SEND after the grace never got a status from submit_order (interrupt, kill,
+        failed write): move it to PENDING_RECONCILE, so reconcile finds it at IBKR or marks it RECONCILE_NOT_FOUND
+        (which frees the reserved shares). It is never re-sent. An unreadable created_utc counts as past the grace."""
+        if order.get("status") != "PENDING_SEND":
+            return order
+        try:
+            age_s = (now_utc - settings.parse_utc(order["created_utc"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            age_s = None
+        if age_s is not None and age_s < BACKFILL_CLOSE_STUCK_GRACE_S:
+            return order
+        ref = str(order["order_ref"])
+        self.store.update_order_state(
+            ref,
+            status="PENDING_RECONCILE",
+            messages=[*(order.get("messages") or []), "backfill close: no submit status after the grace; reconcile decides"],
+        )
+        logger.warning("backfill close %s: PENDING_SEND past %s s -> PENDING_RECONCILE", ref, BACKFILL_CLOSE_STUCK_GRACE_S)
+        return self.store.get_order(ref) or {**order, "status": "PENDING_RECONCILE"}
+
+    def _bf_close_hold_reason(self, row: dict, sym: str, fills: list[dict], now_utc: dt.datetime) -> str | None:
+        """Why this row's close is held back (not tied to the position IBKR holds now), or None.
+
+        A desk BUY of the symbol filled after the simulated exit: the shares held may belong to that new trade.
+        The simulated exit is older than BACKFILL_CLOSE_MAX_AGE_SESSIONS sessions (counted from its fill_utc)."""
+        try:
+            sim_t = settings.parse_utc(row["fill_utc"])
+        except (KeyError, TypeError, ValueError):
+            return "simulated exit time is unreadable"
+        for f in fills:
+            if f.get("action") == "BUY" and str(f.get("symbol") or "").upper() == sym:
+                if settings.parse_utc(f["fill_utc"]) > sim_t:
+                    return f"a desk BUY of {sym} filled after the simulated exit (the shares may be a new trade)"
+        if _bf_sessions_after(sim_t, now_utc, BACKFILL_CLOSE_MAX_AGE_SESSIONS) > BACKFILL_CLOSE_MAX_AGE_SESSIONS:
+            return f"the simulated exit is older than {BACKFILL_CLOSE_MAX_AGE_SESSIONS} sessions"
+        return None
 
     def _send_one_backfill_close(
         self,
@@ -940,8 +1035,13 @@ class DeskWorker:
         now_utc: dt.datetime,
         target: dt.date,
         cutoff_dt: dt.datetime,
+        *,
+        fills: list[dict],
+        created: list[str],
     ) -> dict | None:
-        """Create, record and submit one close order; caller holds self._exec_lock. None when nothing was sent."""
+        """Create, record and submit one close order; caller holds self._exec_lock. None when nothing was sent.
+
+        fills: the parsed fills of this pass (hold-back check); created: order refs created in this pass (appended)."""
         row_id = int(row["id"])
         sym = str(row.get("symbol") or "").upper()
         research_id = str(row.get("research_id") or "").strip()
@@ -956,6 +1056,7 @@ class DeskWorker:
         existing = self.store.get_order(order_ref)
         if existing is not None:  # a lost row update: adopt the order, never create or send a second one
             if existing.get("intent_key") == intent_key:
+                existing = self._bf_recover_stuck_close(existing, now_utc)
                 self.store.update_downtime_exit(row_id, close_order_ref=order_ref, close_status=existing.get("status"))
             else:
                 self._bf_close_note(f"downtime exit {row_id}: order ref {order_ref} belongs to another order; skipped", logging.WARNING)
@@ -963,6 +1064,10 @@ class DeskWorker:
 
         left = unmatched.get(row_id)
         if left is None or left <= 0:
+            return None
+        why = self._bf_close_hold_reason(row, sym, fills, now_utc)
+        if why:
+            self._bf_close_note(f"downtime exit {row_id}: {why}; held back, check by hand", logging.WARNING)
             return None
         held = _bf_held_qty(sym, snap)
         if unmatched_by_sym.get(sym, left) > held:  # the history wants more sold than IBKR holds: an unrecorded sell?
@@ -1029,22 +1134,46 @@ class DeskWorker:
             status = (res.get("risk") or {}).get("decision_status")
             self._bf_close_note(f"downtime exit {row_id}: close order not created ({status})", logging.WARNING)
             return None
-        self.store.update_downtime_exit(row_id, close_order_ref=order_ref, close_status=order["status"])
-        logger.info("backfill close %s qty=%s session=%s", sym, qty, target.isoformat())
+        created.append(order_ref)
         try:
-            out = self.executor.submit_order(order, self.store)
+            self.store.update_downtime_exit(row_id, close_order_ref=order_ref, close_status=order["status"])
         except Exception:
-            logger.exception("backfill close %s submit failed; never re-sent", sym)
-            cur = self.store.get_order(order_ref) or {}
-            if cur.get("status") == "PENDING_SEND":  # never reached the broker (a placed order becomes PENDING_RECONCILE)
+            # Not sent, and the row does not name it: never submit an order the row cannot track. BLOCKED is true here
+            # (submit_order was not called); if this write fails too, the next pass adopts the order and moves it to
+            # PENDING_RECONCILE after the grace.
+            logger.exception("backfill close %s: row write failed; order not sent", sym)
+            try:
                 self.store.update_order_state(
                     order_ref,
                     status="BLOCKED",
                     completed_utc=now_utc.isoformat(timespec="seconds"),
-                    messages=["backfill close: submit failed before the broker; not re-sent"],
+                    messages=["backfill close: row write failed before submit; not sent"],
                 )
+            except Exception:
+                logger.exception("backfill close %s: BLOCKED write failed; the next pass recovers it", sym)
+            return None
+        logger.info("backfill close %s qty=%s session=%s", sym, qty, target.isoformat())
+        try:
+            out = self.executor.submit_order(order, self.store)
+        except BaseException as exc:
+            # submit_order raised (or was interrupted): it may have placed the order first (ibkr.py re-raises when
+            # its own PENDING_RECONCILE write fails). Never take it as unsent: PENDING_RECONCILE keeps the shares
+            # reserved until reconcile finds it at IBKR or marks it RECONCILE_NOT_FOUND. Never re-sent.
+            logger.exception("backfill close %s submit failed; reconcile decides, never re-sent", sym)
+            try:
                 cur = self.store.get_order(order_ref) or {}
-            self.store.update_downtime_exit(row_id, close_status=cur.get("status") or order["status"])
+                if cur.get("status") == "PENDING_SEND":
+                    self.store.update_order_state(
+                        order_ref,
+                        status="PENDING_RECONCILE",
+                        messages=[f"backfill close: submit raised {type(exc).__name__}; reconcile decides, not re-sent"],
+                    )
+                    cur = self.store.get_order(order_ref) or {}
+                self.store.update_downtime_exit(row_id, close_status=cur.get("status") or order["status"])
+            except Exception:
+                logger.exception("backfill close %s: status write after the submit error failed; the next pass recovers it", sym)
+            if not isinstance(exc, Exception):
+                raise
             return None
         status = (out or {}).get("status") or (self.store.get_order(order_ref) or {}).get("status")
         self.store.update_downtime_exit(row_id, close_status=status)

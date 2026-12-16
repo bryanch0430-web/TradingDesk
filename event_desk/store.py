@@ -1607,6 +1607,42 @@ class DeskStore:
             ).fetchall()
         return {r["outage_id"]: {"gap_start_utc": r["gap_start_utc"], "gap_end_utc": r["gap_end_utc"]} for r in rows}
 
+    def get_order_created_utc(self, order_refs) -> dict[str, str]:
+        """order_ref -> created_utc for the refs that exist; read-only."""
+        refs = sorted({str(r) for r in order_refs if r})
+        out: dict[str, str] = {}
+        with self._lock:
+            for i in range(0, len(refs), 500):
+                part = refs[i : i + 500]
+                marks = ", ".join("?" for _ in part)
+                for r in self._conn.execute(
+                    f"SELECT order_ref, created_utc FROM orders WHERE order_ref IN ({marks})", tuple(part)
+                ).fetchall():
+                    out[r["order_ref"]] = r["created_utc"]
+        return out
+
+    def connected_snapshot_times_inside(self, start_utc: dt.datetime, end_utc: dt.datetime) -> list[dt.datetime]:
+        """Times of CONNECTED ibkr_paper snapshots taken strictly between the two times, oldest first; read-only.
+
+        The SQL range is widened by a day (taken_utc is stored as written) and the strict test is on parsed times."""
+        lo = _iso(start_utc - dt.timedelta(days=1))
+        hi = _iso(end_utc + dt.timedelta(days=1))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT taken_utc FROM holdings_snapshots WHERE source = 'ibkr_paper' AND connection_status = 'CONNECTED' "
+                "AND taken_utc >= ? AND taken_utc <= ? ORDER BY taken_utc ASC, id ASC",
+                (lo, hi),
+            ).fetchall()
+        out: list[dt.datetime] = []
+        for r in rows:
+            try:
+                t = settings.parse_utc(r["taken_utc"])
+            except (TypeError, ValueError):
+                continue
+            if start_utc < t < end_utc:
+                out.append(t)
+        return out
+
     def get_position_watermark(self, symbol: str, entry_key: str) -> Decimal | None:
         """Stored high watermark of an open position; read-only twin of update_position_watermark."""
         with self._lock:
