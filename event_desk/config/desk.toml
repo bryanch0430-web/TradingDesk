@@ -126,7 +126,7 @@ inverse_max_holding_days = 3   # short/inverse 3x ETFs decay rapidly; cap holdin
 eod_exit_minutes_before_close = 15  # last planned day: EOD_EXIT this many minutes before the XNYS close (0 = off; 5-120)
 
 [downtime_backfill]
-enabled = false               # paper/testing only: replay exit triggers missed while the desk was off
+enabled = true                # paper/testing only: replay exit triggers missed while the desk was off
 min_gap_minutes = 10
 
 [mtf]
