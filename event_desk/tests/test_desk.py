@@ -402,26 +402,12 @@ def test_ibkr_per_fund_cap_counts_what_is_held_and_drawdown_stop(tmp_path):
 
 
 def test_ibkr_submit_kill_switch_moo_orders_and_no_duplicates(tmp_path, monkeypatch):
+    """Legacy ibkr.submit() batch MKT/OPG path is permanently disabled in Phase 1 P0 hardening."""
     monkeypatch.setattr(ibkr, "KILL_SWITCH", tmp_path / "STOP_ORDERS")
     monkeypatch.setattr(ibkr, "LEDGER", tmp_path / "orders.jsonl")
     orders = [{"symbol": "ERX", "action": "BUY", "quantity": 500, "ref_price": "50", "notional": "25000.00"}]
-    (tmp_path / "STOP_ORDERS").write_text("x")
-    with pytest.raises(ibkr.BrokerError, match="kill switch"):
+    with pytest.raises(ibkr.BrokerError, match="disabled"):
         ibkr.submit(orders, "d1", ib_factory=lambda: pytest.fail("must not connect"))
-    (tmp_path / "STOP_ORDERS").unlink()
-
-    ib = FakeIB()
-    res = ibkr.submit(orders, "d1", ib_factory=lambda: ib, wait=0)
-    assert ib.connected_with == ("127.0.0.1", 4002, ibkr.CLIENT_ID_TRADE, False) and ib.disconnected
-    sym, order = ib.placed[0]
-    assert sym == "ERX" and (order.action, order.totalQuantity, order.orderType, order.tif) == ("BUY", 500, "MKT", "OPG")
-    assert order.orderRef == "desk:d1:ERX:BUY" and order.account == "DU1234567"
-    assert res[0]["status"] == "PreSubmitted" and res[0]["account"] == "DU****567"
-    assert "DU1234567" not in (tmp_path / "orders.jsonl").read_text(encoding="utf-8")
-
-    ib2 = FakeIB()
-    res = ibkr.submit(orders, "d1", ib_factory=lambda: ib2, wait=0)
-    assert ib2.placed == [] and res[0]["status"] == "SKIPPED_DUPLICATE"
 
 
 def test_holdings_template_valuation_and_trigger(tmp_path):

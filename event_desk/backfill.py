@@ -66,6 +66,7 @@ _SELL_ROW_FIELDS = (
     "quantity",
     "avg_cost",
     "trigger_utc",
+    "decision_utc",
     "research_id",
     "decision",
     "status",
@@ -75,6 +76,7 @@ _SELL_ROW_FIELDS = (
     "bars_source",
     "prompt_version",
     "model",
+    "source_mode",
 )
 _CENT = Decimal("0.01")
 
@@ -583,6 +585,7 @@ class _Backfill:
                     "ny_date": self.gap_day,
                     "status": status,
                     "trigger_detail": f"not simulated: {status}",
+                    "source_mode": "backfill",
                 }
             )
         expected = _expected_starts(self.gap_start, self.gap_end)
@@ -610,6 +613,7 @@ class _Backfill:
                             f"not simulated: this entry's simulated exit is already APPLIED in outage {other}"
                             + (f" (trigger {when.isoformat()})" if when is not None else "")
                         ),
+                        "source_mode": "backfill",
                     }
                 )
                 continue
@@ -629,6 +633,7 @@ class _Backfill:
                         "avg_cost": pos.avg_cost,
                         "trigger_detail": f"5m bars in the gap: {have} of {total} (bars {have}/{total})",
                         "bars_source": _bars_source(bars, self.gap_start, self.gap_end) or None,
+                        "source_mode": "backfill",
                     }
                 )
                 continue
@@ -774,6 +779,7 @@ class _Backfill:
             "bars_source": _bars_source(self.book.bars(pos.symbol), self.gap_start, self.gap_end) or None,
             "prompt_version": None,
             "model": None,
+            "source_mode": "backfill",
         }
         self._write(row, _retryable)
 
@@ -936,16 +942,20 @@ class _Backfill:
             "quantity": pos.qty,
             "avg_cost": pos.avg_cost,
             "trigger_utc": key_trig.trigger_utc,
+            "decision_utc": r.decision_utc,
             "trigger_detail": "; ".join(x for x in (key_trig.detail, self.bars_note.get(pos.symbol)) if x),
             "research_id": r.research_id,
             "bars_source": _bars_source(self.book.bars(pos.symbol), self.gap_start, self.gap_end) or None,
             "prompt_version": r.prompt_version,
             "model": r.model,
+            "source_mode": "backfill",
         }
 
     def _apply_sell(self, sym, r: _Run, decision: dict, key_trig: Trigger, pos, held_qty, ended, sold_at, done_keys) -> None:
         qty = _sell_qty(decision, held_qty)
         fill, why = simulated_fill(key_trig.trigger_utc, r.decision_utc, _by_session(self.book.bars(sym)), self.gap_end)
+        if fill is not None and fill.fill_utc < r.decision_utc:
+            raise ValueError(f"simulated fill {fill.fill_utc.isoformat()} precedes decision_utc {r.decision_utc.isoformat()}")
         stop = self.state.stop_at.get(sym)
         if fill is not None and stop is not None and fill.fill_utc >= stop:
             fill, why = None, SUPERSEDED  # a real fill came first: the real result stands

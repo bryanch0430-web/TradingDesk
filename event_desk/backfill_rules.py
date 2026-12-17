@@ -204,6 +204,8 @@ def simulated_fill(
                 fill = SimFill(close_utc, bars[-1].c, "last_bar_close")
             else:
                 return None, _NO_DATA
+            if fill.fill_utc < decision_utc:
+                raise ValueError(f"simulated fill {fill.fill_utc.isoformat()} precedes decision_utc {decision_utc.isoformat()}")
             return (None, _SUPERSEDED) if fill.fill_utc >= gap_end else (fill, "")
         target = ny_day if decision_utc < open_utc else calendar.next_trading_day(ny_day)
     else:
@@ -214,7 +216,10 @@ def simulated_fill(
     bars = _session_rth_bars(bars_by_session, target)
     if not bars or bars[0].start != target_open:
         return None, _NO_DATA
-    return SimFill(target_open, bars[0].o, "next_session_open"), ""
+    fill = SimFill(target_open, bars[0].o, "next_session_open")
+    if fill.fill_utc < decision_utc:
+        raise ValueError(f"simulated fill {fill.fill_utc.isoformat()} precedes decision_utc {decision_utc.isoformat()}")
+    return fill, ""
 
 
 def sell_gate(

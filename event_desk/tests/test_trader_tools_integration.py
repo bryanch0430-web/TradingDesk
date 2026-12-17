@@ -170,9 +170,10 @@ def _worker_with_reviewer(tmp_path, review_reply):
                 "positions": [], "open_orders": [],
             }  # fmt: skip
 
-        def submit_order(self, order_req, _store):
-            submitted.append(order_req)
-            return {**order_req, "status": "Submitted", "sent_utc": now.isoformat(timespec="seconds")}
+        def submit_order(self, intent, _store):
+            rec = intent.to_record()
+            submitted.append(rec)
+            return {**rec, "status": "Submitted", "sent_utc": now.isoformat(timespec="seconds")}
 
     buy = {"symbol": "SOXL", "action": "BUY", "size_pct": 10, "holding_days": 1, "stop_pct": 5, "conviction": 0.7, "evidence": ["ev_rr_1"]}
 

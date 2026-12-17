@@ -96,8 +96,8 @@ def test_worker_holdings_cache_reduces_ibkr_calls_and_refreshes_on_buy(tmp_path)
                 "open_orders": [],
             }
 
-        def submit_order(self, order_req, _store):
-            return {**order_req, "status": "Submitted", "sent_utc": now[0].isoformat(timespec="seconds")}
+        def submit_order(self, intent, _store):
+            return {**intent.to_record(), "status": "Submitted", "sent_utc": now[0].isoformat(timespec="seconds")}
 
     action_mode = {"buy": False}
 

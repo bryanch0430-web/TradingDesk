@@ -14,15 +14,16 @@ import dataclasses
 import datetime as dt
 import logging
 import os
+import socket
 import sys
 import threading
 import time
-from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
 from event_desk import (
     agent,
     analytics,
+    authz,
     backfill,
     backfill_rules,
     backfill_state,
@@ -31,20 +32,19 @@ from event_desk import (
     exits,
     ibkr,
     kline,
+    lease,
     llm,
     macro,
     mtf,
     news,
-    release_guard,
     risk,
     risk_review,
     settings,
     taxonomy,
-    trades,
     watches,
 )
 from event_desk import store as store_mod
-from event_desk.market_data import MarketDataService, Quote
+from event_desk.market_data import MarketDataService
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,7 @@ BACKFILL_CLOSE_MAX_QUOTES_PER_PASS = 2  # R40: quote fetches per close pass (the
 BACKFILL_CLOSE_NO_LMT_BEFORE_CLOSE = dt.timedelta(minutes=5)  # R35: no backfill limit in the last 5 min of a session
 HEARTBEAT_SNAPSHOT_MAX_AGE_S = 120  # §5.2: a poll counts as connected only with a CONNECTED ibkr_paper snapshot this fresh
 _AFTER_FROM = "after_from="  # PENDING outage note prefix: the reconnect snapshot's time
+SHUTDOWN_DRAIN_SECONDS = 60.0  # A1: how long shutdown waits for an in-flight submit before leaving the lease to expire
 BACKFILL_MAX_RETRIES = 3  # ruling R30 I2: automatic re-runs of a FAILED / PARTIAL outage
 BACKFILL_RETRY_SPACING = dt.timedelta(hours=1)  # at least this long after the outage's last attempt
 
@@ -119,59 +120,12 @@ def _event_log_line(
     )
 
 
-def _bf_dec(val) -> Decimal:
-    try:
-        return Decimal(str(val)) if val is not None else Decimal("0")
-    except ArithmeticError:
-        return Decimal("0")
-
-
-def _bf_sessions_after(t: dt.datetime, now_utc: dt.datetime, stop_after: int) -> int:
-    """XNYS sessions after `t`'s New York date up to and including now's New York date (counting stops past stop_after)."""
-    d = t.astimezone(settings.NY).date()
-    today = now_utc.astimezone(settings.NY).date()
-    n = 0
-    while n <= stop_after:
-        d = calendar.next_trading_day(d)
-        if d > today:
-            break
-        n += 1
-    return n
-
-
 def _bf_close_ids(row_id: int, research_id: str, sym: str, attempt: int) -> tuple[str, str]:
-    """(order ref, intent key) of close attempt `attempt` (1-based) of a downtime exit row.
-
-    Attempt 1 is `desk:{research_id}:{SYM}:SELL` / `backfill_close:{row_id}`; attempts 2 and 3 add `:{n}` to both
-    (the orders table keys on the ref and the intent, and IBKR adopts an open order or fill with the same orderRef)."""
+    """(order ref, intent key) of close attempt `attempt` (1-based) of a downtime exit row."""
     ref, intent = f"desk:{research_id}:{sym}:SELL", f"backfill_close:{row_id}"
     if attempt > 1:
         ref, intent = f"{ref}:{attempt}", f"{intent}:{attempt}"
     return ref, intent
-
-
-def _bf_held_qty(sym: str, snap: dict) -> Decimal:
-    """Shares of sym IBKR holds in the snapshot (0 when absent)."""
-    for p in snap.get("positions") or []:
-        if str(p.get("symbol") or "").upper() == sym and p.get("sec_type", "STK") == "STK":
-            return _bf_dec(p.get("quantity"))
-    return Decimal("0")
-
-
-def _bf_working_sell_qty(sym: str, store: store_mod.DeskStore, snap: dict) -> Decimal:
-    """SELL quantity already working for sym: active desk SELLs (remaining) plus broker open SELLs the desk does not
-    track as active (mirrors the reservation sum in store.reserve_and_create_order)."""
-    active = store.list_orders(statuses=store_mod.ACTIVE_ORDER_STATUSES, symbol=sym, limit=500)
-    refs = {str(o.get("order_ref") or "") for o in active}
-    total = sum((_bf_dec(o.get("remaining_qty")) for o in active if o.get("action") == "SELL"), Decimal("0"))
-    for bo in snap.get("open_orders") or []:
-        if str(bo.get("symbol") or "").upper() != sym or str(bo.get("action") or "").upper() != "SELL":
-            continue
-        ref = str(bo.get("order_ref") or "")
-        if ref and ref in refs:
-            continue
-        total += _bf_dec(bo.get("quantity"))
-    return total
 
 
 class DeskWorker:
@@ -188,6 +142,9 @@ class DeskWorker:
         kill_switch_path: Path | None = None,
         baseline_path: Path | None = None,
         research_concurrency: int | None = None,
+        lease_ttl_seconds: float | None = None,
+        lease_renew_seconds: float | None = None,
+        lease_name: str = lease.DEFAULT_NAME,
     ):
         self.cfg = cfg
         self.store = store
@@ -200,6 +157,28 @@ class DeskWorker:
         self.kill_switch_path = kill_switch_path or ibkr.KILL_SWITCH
         self.baseline_path = baseline_path or ibkr.BASELINE
         self.research_concurrency = research_concurrency
+        wcfg = cfg.get("worker", {})
+        self.lease_ttl_seconds = float(
+            lease_ttl_seconds if lease_ttl_seconds is not None else wcfg.get("lease_ttl_seconds", 90.0)
+        )
+        self.lease_renew_seconds = float(
+            lease_renew_seconds if lease_renew_seconds is not None else wcfg.get("lease_renew_seconds", 15.0)
+        )
+        self.lease_name = lease_name
+        self.worker_instance_id = lease.new_instance_id()
+        self.active_lease: lease.Lease | None = None
+        # A2: the lease is renewed by a heartbeat thread with its own sqlite connection; a LeaseLost there closes the fence
+        self._hb_thread: threading.Thread | None = None
+        self._hb_stop = threading.Event()
+        self._lease_lost_error: BaseException | None = None
+        self._stopping = False  # A1: set on shutdown; no new event is claimed after it
+        self._fallback_submit_lock = threading.RLock()  # executors without submit_lock() (test fakes)
+        if isinstance(executor, ibkr.PaperExecutor):
+            if executor._cfg is None and executor._cfg_getter is None:
+                executor._cfg = cfg
+                executor.max_drawdown_pct = int((cfg.get("execution") or {}).get("max_drawdown_pct", executor.max_drawdown_pct))
+            if executor.baseline_path == ibkr.BASELINE and self.baseline_path != ibkr.BASELINE:
+                executor.baseline_path = self.baseline_path
         self._exec_lock = threading.RLock()
         self._snap_lock = threading.RLock()
         self._last_holdings_snap: dict | None = None
@@ -207,10 +186,7 @@ class DeskWorker:
         self._sec_http_state: dict[str, dict[str, str]] = {}
         self._massive_cursor: int = 0
         self._finnhub_cursor: int = 0
-        # §5.13 close orders stay disarmed until run_forever(no_submit=False) arms them (fail closed)
         self._no_submit: bool = True
-        self._bf_close_notes: set[str] = set()
-        self._bf_quotes_left = BACKFILL_CLOSE_MAX_QUOTES_PER_PASS  # reset at the start of each close pass (R40)
         # §5.2-§5.3 downtime backfill (ruling R27): a gap found at reconnect is stored as a PENDING downtime_outages
         # row; the next completed reconcile hands every PENDING row (this run's or a previous run's) to one thread
         self._bf_jobs: dict[str, concurrent.futures.Future] = {}
@@ -220,6 +196,125 @@ class DeskWorker:
         self._bf_waits = 0  # reconciles in a row that could not start the PENDING outages
         self._bf_notes: set[str] = set()  # backfill-trigger warnings already logged in this run
         self._bf_recovered = False  # RUNNING outages of a previous process set back to PENDING (first completed reconcile)
+
+    def acquire_lease(self) -> lease.Lease:
+        if self.active_lease is not None:
+            return self.active_lease
+        acquired = self.store.acquire_worker_lease(
+            worker_instance_id=self.worker_instance_id,
+            ttl_seconds=self.lease_ttl_seconds,
+            now_utc=self.clock(),
+            pid=os.getpid(),
+            host=socket.gethostname(),
+            name=self.lease_name,
+        )
+        self.active_lease = acquired
+        if self.executor is not None and hasattr(self.executor, "lease_checker"):
+            self.executor.lease_checker = self.assert_lease_held
+        return acquired
+
+    def assert_lease_held(self, now_utc: dt.datetime | None = None) -> None:
+        held = self.active_lease  # read once: another thread may clear it at any moment
+        if held is None:
+            raise lease.LeaseLost("worker lease is not held")
+        self.store.assert_worker_lease(held, now_utc=now_utc or self.clock())
+
+    def renew_lease(self) -> lease.Lease:
+        if self.active_lease is None:
+            raise lease.LeaseLost("worker lease is not held")
+        renewed = self.store.renew_worker_lease(
+            self.active_lease,
+            ttl_seconds=self.lease_ttl_seconds,
+            now_utc=self.clock(),
+        )
+        self.active_lease = renewed
+        return renewed
+
+    def _submit_lock(self):
+        """The lock the executor holds for a whole submit (first fence to the broker call)."""
+        fn = getattr(self.executor, "submit_lock", None)
+        return fn() if callable(fn) else self._fallback_submit_lock
+
+    def start_lease_heartbeat(self) -> None:
+        """A2: renew the lease every lease_renew_seconds from a dedicated daemon thread, through the shared DeskStore
+        connection under its lock (no second writer connection: SQLite 3.45.3 WAL-reset advice is to keep writers few).
+
+        The thread keeps its own copy of the Lease and never sets active_lease, so a renewal that lands after shutdown
+        cleared active_lease cannot reopen the fence. A LeaseLost closes the fence (active_lease = None) for good; no
+        automatic re-acquire."""
+        held = self.active_lease
+        if held is None:
+            raise lease.LeaseLost("worker lease is not held")
+        if self._hb_thread is not None and self._hb_thread.is_alive():
+            return
+        self._hb_stop.clear()
+        self._lease_lost_error = None
+        t = threading.Thread(target=self._lease_heartbeat_loop, args=(held,), name="desk-lease-heartbeat", daemon=True)
+        self._hb_thread = t
+        t.start()
+
+    def _lease_heartbeat_loop(self, held: lease.Lease) -> None:
+        # DeskStore serialises every use of its connection with an RLock (check_same_thread=False); its lock is only held
+        # for SQL (bounded by busy_timeout 5 s per statement), never across broker/LLM/network calls, so a renewal waits
+        # seconds at most, far below the TTL.
+        while not self._hb_stop.wait(self.lease_renew_seconds):
+            try:
+                held = self.store.renew_worker_lease(held, ttl_seconds=self.lease_ttl_seconds, now_utc=self.clock())
+            except lease.LeaseLost as exc:
+                self._on_lease_lost(exc)
+                return
+            except Exception:  # sqlite busy etc.: retry at the next beat; the lease simply expires if it never succeeds
+                logger.exception("worker lease renewal failed; retrying at the next heartbeat")
+
+    def _on_lease_lost(self, exc: BaseException) -> None:
+        self.active_lease = None  # the fence (assert_lease_held) refuses every submit from here on
+        self._lease_lost_error = exc
+        logger.error("worker lease LOST (%s: %s): submissions are refused and the worker stops", type(exc).__name__, exc)
+
+    def stop_lease_heartbeat(self, timeout: float = 15.0) -> None:
+        self._hb_stop.set()
+        t, self._hb_thread = self._hb_thread, None
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout)
+            if t.is_alive():
+                logger.error("worker lease heartbeat did not stop within %.0fs", timeout)
+
+    def raise_if_lease_lost(self) -> None:
+        """Raise LeaseLost when the heartbeat lost the lease (the main loop then exits non-zero)."""
+        err = self._lease_lost_error
+        if err is not None:
+            raise lease.LeaseLost(f"worker lease lost: {err}") from err
+
+    def release_lease(self, *, drain_timeout_s: float = SHUTDOWN_DRAIN_SECONDS) -> bool:
+        """Fail-closed shutdown (A1). The executor's lease_checker is never cleared.
+
+        1. active_lease = None: the fence refuses every submit that has not passed its final check;
+        2. wait (up to drain_timeout_s) for the executor's submit lock, i.e. for a submit already past the final fence to
+           finish; the heartbeat keeps the row alive meanwhile so no other worker starts during the drain;
+        3. stop the heartbeat, then release the row. If the drain times out the row is not released: it expires by TTL."""
+        cur = self.active_lease
+        self.active_lease = None
+        self._stopping = True
+        lock = self._submit_lock()
+        acquired = False
+        try:
+            acquired = lock.acquire(timeout=max(0.0, float(drain_timeout_s)))
+            if not acquired:
+                self.stop_lease_heartbeat()
+                logger.error("an in-flight submit did not finish within %.0fs; the worker lease is left to expire by its TTL", drain_timeout_s)
+                return False
+            self.stop_lease_heartbeat()
+            if cur is None:
+                return False
+            return self.store.release_worker_lease(cur, now_utc=self.clock())
+        finally:
+            # any BaseException (e.g. a second Ctrl+C during the drain) must not leave the heartbeat renewing a lease this
+            # process no longer uses; stop_lease_heartbeat is idempotent
+            try:
+                self.stop_lease_heartbeat()
+            finally:
+                if acquired:
+                    lock.release()
 
     def _default_llm_caller(self):
         return llm.make_caller(self.cfg)
@@ -483,7 +578,49 @@ class DeskWorker:
             self._last_holdings_snap = snap
             return snap
 
+    def _note_lease_lost(self, exc: BaseException) -> None:
+        """G3: a LeaseLost seen on ANY thread (e.g. the submit fence inside a research pool thread) sets the same
+        lost-lease state the heartbeat sets, so raise_if_lease_lost stops the loop and no further event is claimed."""
+        if self._lease_lost_error is None:
+            self._on_lease_lost(exc)
+
     def process_event(self, event: dict, *, no_submit: bool = False, probe_writable: bool = False) -> dict:
+        ctx: dict = {"research_id": None, "attempted": set()}
+        try:
+            return self._process_event_impl(event, no_submit=no_submit, probe_writable=probe_writable, ctx=ctx)
+        except lease.LeaseLost as exc:
+            self._note_lease_lost(exc)  # G3; rows are left for startup recovery / reconcile
+            raise
+        except Exception as exc:
+            self._end_unattempted_rows(ctx, exc)  # G4
+            raise
+
+    def _end_unattempted_rows(self, ctx: dict, exc: BaseException) -> None:
+        """G4: process_event is exiting by an exception (not LeaseLost). Rows of this research that were never passed
+        to submit_order were certainly not transmitted; end them BLOCKED (terminal, reservation released) if they are
+        still PENDING_SEND, under the executor's submit lock. Rows passed to submit_order are never touched here.
+        Never masks the original exception."""
+        research_id = ctx.get("research_id")
+        if not research_id:
+            return
+        attempted = ctx.get("attempted") or set()
+        msg = f"研究處理中斷，未送出 ({type(exc).__name__}: {str(exc)[:160]})；標記 BLOCKED 並釋放預留"
+        try:
+            with self._submit_lock():
+                for row in self.store.list_orders(statuses=("PENDING_SEND",), limit=100000):
+                    ref = row.get("order_ref")
+                    if row.get("research_id") != research_id or not ref or ref in attempted:
+                        continue
+                    current = self.store.get_order(ref)
+                    if current is not None and current.get("status") == "PENDING_SEND":
+                        self.store.update_order_state(
+                            ref, status="BLOCKED", completed_utc=self.clock().isoformat(timespec="seconds"), messages=[msg]
+                        )
+                        logger.warning("order %s never attempted (research %s aborted): BLOCKED", ref, research_id)
+        except Exception:
+            logger.exception("could not end unattempted rows of research %s", research_id)
+
+    def _process_event_impl(self, event: dict, *, no_submit: bool, probe_writable: bool, ctx: dict) -> dict:
         event_id = event["event_id"]
         t_start = time.monotonic()
         is_replay = bool(event.get("replay_mode"))
@@ -516,6 +653,7 @@ class DeskWorker:
             is_replay=is_replay,
             review_caller_factory=review_factory,
         )
+        ctx["research_id"] = research.get("research_id")
 
         # Serialize post-research snapshot, risk buying-power reservation, and broker submission
         has_actionable = any(
@@ -541,9 +679,35 @@ class DeskWorker:
             )
 
             submitted_orders: list[dict] = []
+            intents_by_ref = risk_out.get("intents_by_ref") or {}
             if not is_replay and not no_submit and self.executor is not None:
                 for order_req in risk_out["orders"]:
-                    res = self.executor.submit_order(order_req, self.store)
+                    intent = intents_by_ref.get(order_req["order_ref"])
+                    if intent is None:
+                        self.store.update_order_state(
+                            order_req["order_ref"],
+                            status="BLOCKED",
+                            completed_utc=now_utc.isoformat(timespec="seconds"),
+                            messages=["missing AuthorizedTradeIntent; order blocked"],
+                        )
+                        continue
+                    ctx["attempted"].add(order_req["order_ref"])  # G4: from here on this row is never touched on abort
+                    try:
+                        res = self.executor.submit_order(intent, self.store)
+                    except authz.AuthorizationError as exc:
+                        # A6: this order is refused; mark it (if still PENDING_SEND) and go on with the next one
+                        self._block_refused_order(order_req["order_ref"], exc)
+                        continue
+                    except lease.LeaseLost:
+                        # A6: nothing more may be sent; this and later rows stay for startup recovery / reconcile
+                        logger.error("worker lease lost while submitting %s: remaining orders left for recovery", order_req["order_ref"])
+                        raise
+                    except Exception:
+                        # broker/socket error: PaperExecutor already ended an unsent row BLOCKED (reservation released) or
+                        # a possibly sent one PENDING_RECONCILE; the row is not touched here (it may have reached the broker).
+                        # The next approved order in this research is still attempted.
+                        logger.exception("submit of %s failed; going on with the next order", order_req["order_ref"])
+                        continue
                     submitted_orders.append(res)
                     self.store.update_research_latency(
                         research["research_id"],
@@ -583,6 +747,19 @@ class DeskWorker:
             "orders": submitted_orders,
         }
 
+    def _block_refused_order(self, order_ref: str, exc: authz.AuthorizationError) -> None:
+        """BLOCKED (terminal, reservation released) only when the row is still PENDING_SEND; any other status is kept."""
+        with self._submit_lock():
+            row = self.store.get_order(order_ref)
+            if row is not None and row.get("status") == "PENDING_SEND":
+                self.store.update_order_state(
+                    order_ref,
+                    status="BLOCKED",
+                    completed_utc=self.clock().isoformat(timespec="seconds"),
+                    messages=[f"{exc.code}: {exc.message}"],
+                )
+        logger.warning("order %s refused before broker: %s", order_ref, exc)
+
     def process_pending_events(
         self,
         *,
@@ -590,11 +767,21 @@ class DeskWorker:
         limit: int = 20,
         max_workers: int | None = None,
     ) -> list[dict]:
+        self.raise_if_lease_lost()
+        if self._stopping:
+            return []
         workers = self.effective_concurrency(max_workers)
+        gen = self.active_lease.lease_generation if self.active_lease is not None else None
         if workers <= 1:
             processed: list[dict] = []
             for _ in range(limit):
-                ev = self.store.claim_next_pending_event(self.clock())
+                if self._stopping or self._lease_lost_error is not None:
+                    break
+                ev = self.store.claim_next_pending_event(
+                    self.clock(),
+                    worker_instance_id=self.worker_instance_id if self.active_lease is not None else None,
+                    lease_generation=gen,
+                )
                 if ev is None:
                     break
                 processed.append(self.process_event(ev, no_submit=no_submit))
@@ -605,8 +792,12 @@ class DeskWorker:
         in_flight: dict[concurrent.futures.Future, dict] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             while True:
-                while claimed < limit and len(in_flight) < workers:
-                    ev = self.store.claim_next_pending_event(self.clock())
+                while claimed < limit and len(in_flight) < workers and not self._stopping and self._lease_lost_error is None:
+                    ev = self.store.claim_next_pending_event(
+                        self.clock(),
+                        worker_instance_id=self.worker_instance_id if self.active_lease is not None else None,
+                        lease_generation=gen,
+                    )
                     if ev is None:
                         break
                     claimed += 1
@@ -623,6 +814,8 @@ class DeskWorker:
                     try:
                         processed.append(fut.result())
                     except Exception as exc:
+                        if isinstance(exc, lease.LeaseLost):
+                            self._note_lease_lost(exc)  # G3: stop claiming further events
                         err_msg = f"{type(exc).__name__}: {exc}"
                         logger.exception("Worker task failed for event %s", ev["event_id"])
                         self.store.mark_event_status(ev["event_id"], "FAILED", self.clock(), error=err_msg)
@@ -895,166 +1088,15 @@ class DeskWorker:
             logger.exception("downtime backfill %s: background run failed", state.outage_id)
             return None
 
-    def _bf_close_note(self, msg: str, level: int = logging.INFO, *, key: str | None = None) -> None:
-        """Log a §5.13 hold-back reason once per worker run (the exit poll repeats every ~20 s); with `key`, once per
-        key (a message whose wording varies)."""
-        k = key or msg
-        if k not in self._bf_close_notes:
-            self._bf_close_notes.add(k)
-            logger.log(level, "backfill close: %s", msg)
-
-    def _bf_close_allowed_by_config(self) -> bool:
-        """§5.13 testing mode: backfill on, paper port, execution.mode exactly paper_submit, not --no-submit, an
-        executor and a DU paper account. Anything else (missing keys included) is off."""
-        if not backfill_rules.backfill_enabled(self.cfg):
-            return False
-        if (self.cfg.get("execution") or {}).get("mode") != "paper_submit":
-            return False
-        if self._no_submit or self.executor is None:
-            return False
-        return settings.configured_paper_account(self.cfg).startswith("DU")
-
-    @staticmethod
-    def _bf_close_snapshot_block(snap: dict | None, now_utc: dt.datetime) -> str | None:
-        """Why the latest holdings snapshot cannot size a close order, or None when it is CONNECTED, writable and fresh."""
-        if not snap:
-            return "no holdings snapshot yet"
-        if snap.get("source") != "ibkr_paper":
-            return "holdings snapshot is not from IBKR paper"
-        if str(snap.get("connection_status") or "") != "CONNECTED":
-            return "holdings snapshot is not CONNECTED"
-        if snap.get("readonly_only"):
-            return "IB Gateway is read-only"
-        try:
-            if int(snap.get("port") or 0) != ibkr.PAPER_PORT:
-                return "holdings snapshot is not from the paper port"
-            age_s = (now_utc - settings.parse_utc(snap["taken_utc"])).total_seconds()
-        except (KeyError, TypeError, ValueError):
-            return "holdings snapshot time is unreadable"
-        if age_s < 0:
-            return "holdings snapshot is dated in the future"
-        if age_s > BACKFILL_CLOSE_SNAPSHOT_MAX_AGE_S:
-            return f"holdings snapshot is older than {BACKFILL_CLOSE_SNAPSHOT_MAX_AGE_S} s"
-        return None
-
-    def _bf_close_target(self, now_utc: dt.datetime) -> tuple[str, dt.date, dt.datetime] | None:
-        """(execution policy, session date, its end) for a close order sent now, or None while it must wait (R32).
-
-        - XNYS regular hours (desk calendar, half days included): INTRADAY_LMT, a marketable LMT DAY SELL for today's
-          session, sent at once (the user's 「補登之後即刻賣」); the end is today's close.
-        - The last BACKFILL_CLOSE_NO_LMT_BEFORE_CLOSE (5 min) before today's close: wait (R35): a limit sent then could
-          be left working when IBKR expires it, which reconcile does not resolve. The after-close pass sends OPG.
-        - From today's MOO cutoff until the open: wait. IBKR gets no session date with an OPG order, so one sent now
-          could still hit today's auction or be rejected; at the open the regular-hours branch applies.
-        - Otherwise (before today's cutoff, after the close, non-trading days): NEXT_SESSION_MOO, a MKT/OPG SELL for
-          the next session whose MOO cutoff is still ahead; the end is that cutoff."""
-        cutoff_min = int((self.cfg.get("execution") or {}).get("moo_cutoff_minutes_before_open", 5))
-        sess = calendar.session_info(now_utc, moo_cutoff_minutes=cutoff_min)
-        today = now_utc.astimezone(settings.NY).date()
-        if sess["session"] == "RTH":
-            close_today = settings.parse_utc(sess["rth_close_utc"])
-            if now_utc >= close_today - BACKFILL_CLOSE_NO_LMT_BEFORE_CLOSE:
-                return None
-            return "INTRADAY_LMT", today, close_today
-        if calendar.is_trading_day(today):
-            open_today, _ = calendar.session_bounds_utc(today)
-            if calendar.moo_cutoff_utc(today, cutoff_min) < now_utc < open_today:
-                return None
-        target = dt.date.fromisoformat(sess["next_moo_session_date"])
-        cutoff_dt = calendar.moo_cutoff_utc(target, cutoff_min)
-        if not now_utc <= cutoff_dt:  # cannot happen after the wait above; fail closed if it ever does
-            return None
-        return "NEXT_SESSION_MOO", target, cutoff_dt
-
     def send_backfill_closes_once(self) -> list[dict]:
-        """§5.13 (testing mode only): one SELL per APPLIED downtime exit whose simulated quantity real SELL fills have
-        not matched yet, capped at held minus working SELLs. Timing (R32, see _bf_close_target): during regular hours
-        a marketable LMT DAY SELL at once, priced as the desk's INTRADAY_LMT exits (fresh non-delayed quote, spread
-        cap, risk._limit_price; no usable quote: nothing sent, the next pass tries again); before today's MOO cutoff,
-        after the close and on non-trading days a MKT/OPG SELL for the next session; from the cutoff to the open, wait.
+        """Phase 1 P0 hardening: simulated downtime exits are counterfactual-only and NEVER create or submit orders.
 
-        A row's close that the desk's own cancel-after cancelled, or that was REJECTED before reaching IBKR, may be
-        followed by a new one (new intent key and order ref) on a later pass for the still-unmatched quantity (partial
-        fills included), BACKFILL_CLOSE_MAX_ATTEMPTS in all, never while one is active, and only when IBKR's held
-        quantity matches the desk's records since the previous close was sent (R38, R39; _bf_close_next_attempt).
-
-        Every gate fails closed (sends nothing): config, --no-submit, kill switch, snapshot CONNECTED / writable /
-        0..120 s old, unreadable fill times, today's MOO cutoff to the open, no usable quote in regular hours, and
-        unmatched quantity above the shares held.
-
-        The status sync and stuck-order recovery run before every gate, config included: they send nothing, and a
-        PENDING_SEND close must not keep live SELLs of its symbol blocked after the backfill is switched off."""
+        Still syncs statuses and recovers stuck orders for any pre-existing in-flight backfill close orders so they
+        reconcile to terminal state and release share reservations cleanly.
+        """
         rows = self.store.list_downtime_exits(("APPLIED",))
         self._sync_backfill_close_statuses(rows)
-        if not self._bf_close_allowed_by_config():
-            return []
-        todo: list[tuple[dict, int]] = []
-        for r in rows:
-            try:
-                attempt = self._bf_close_next_attempt(r)
-            except Exception:
-                logger.exception("backfill close: attempt check failed for downtime exit %s", r.get("id"))
-                continue
-            if attempt is not None:
-                todo.append((r, attempt))
-        if not todo:
-            return []
-        if self._bf_close_target(self.clock()) is None:
-            self._bf_close_note(
-                "between today's MOO cutoff and the open, or in the last 5 minutes before the close; the close order waits"
-            )
-            return []
-        sent: list[dict] = []
-        with self._exec_lock:
-            now_utc = self.clock()
-            planned = self._bf_close_target(now_utc)  # the lock may have waited; re-check with the fresh clock
-            if planned is None:
-                return []
-            self._bf_quotes_left = BACKFILL_CLOSE_MAX_QUOTES_PER_PASS
-            if self.kill_switch_path.exists():
-                self._bf_close_note(f"kill switch on ({self.kill_switch_path.name}); no close order sent", logging.WARNING)
-                return []
-            snap = self.store.latest_holdings_snapshot()
-            why = self._bf_close_snapshot_block(snap, now_utc)
-            if why:
-                self._bf_close_note(f"{why}; retrying on the next poll")
-                return []
-            fills, bad_times = trades.split_fills(self.store.list_fills())
-            if bad_times:
-                self._bf_close_note(f"{bad_times} fill(s) have unreadable times; no close order sent", logging.WARNING)
-                return []
-            gaps = self.store.get_downtime_outage_gaps({str(r["outage_id"]) for r in rows})
-            created_at = self.store.get_order_created_utc({f["order_ref"] for f in fills if f.get("action") == "SELL"})
-            unmatched = trades.backfill_unmatched(
-                fills, [{**r, **gaps.get(str(r["outage_id"]), {})} for r in rows], order_created=created_at
-            )
-            unmatched_by_sym: dict[str, Decimal] = {}
-            for r in rows:
-                left = unmatched.get(int(r["id"]))
-                if left is not None and left > 0:
-                    key = str(r.get("symbol") or "").upper()
-                    unmatched_by_sym[key] = unmatched_by_sym.get(key, Decimal("0")) + left
-            created: list[str] = []  # close orders created in this pass (sent or not): the cap counts these
-            for row, attempt in todo:
-                if len(created) >= BACKFILL_CLOSE_MAX_ORDERS_PER_PASS:
-                    self._bf_close_note(
-                        f"{BACKFILL_CLOSE_MAX_ORDERS_PER_PASS} close orders created in one pass; the rest wait for the next pass",
-                        logging.WARNING,
-                    )
-                    break
-                try:
-                    res = self._send_one_backfill_close(
-                        row, attempt, unmatched, unmatched_by_sym, snap, now_utc, planned, fills=fills, created=created
-                    )
-                except Exception:
-                    logger.exception("backfill close failed for downtime exit %s", row.get("id"))
-                    continue
-                if res is not None:
-                    sent.append(res)
-            if sent:
-                with self._snap_lock:
-                    self._last_holdings_snap = None
-        return sent
+        return []
 
     def _sync_backfill_close_statuses(self, rows: list[dict]) -> None:
         """Copy each close order's current status onto its downtime_exits row (the trade view reads it).
@@ -1099,70 +1141,8 @@ class DeskWorker:
             self.store.update_downtime_exit(row_id, close_status=cur.get("status"))
             r["close_status"] = cur.get("status")
 
-    def _bf_close_next_attempt(self, row: dict) -> int | None:
-        """The close attempt to create for this row now (1 when it has none), or None.
-
-        A row with a close order gets another only when its latest one (as synced onto the row) is this path's own,
-        no attempt of the row is active, fewer than BACKFILL_CLOSE_MAX_ATTEMPTS exist, and it ended either CANCELLED
-        by the desk's own confirmed cancel-after (BACKFILL_CLOSE_TTL_CANCEL_MSG) or REJECTED before reaching IBKR (no
-        broker order id, never sent) (R38). A partial fill does not stop it (R33): the new close is sized from the
-        still-unmatched quantity. Any other end (a cancel by anyone else, RECONCILE_NOT_FOUND, a REJECTED IBKR
-        acknowledged, EXPIRED, BLOCKED) stops the row's closes with one "check by hand" note. Unmatched quantity, the
-        held-quantity check (R39) and every other gate are checked when sending."""
-        ref = row.get("close_order_ref")
-        if not ref:
-            return 1
-        row_id = int(row["id"])
-        sym = str(row.get("symbol") or "").upper()
-        research_id = str(row.get("research_id") or "").strip()
-        if not sym or not research_id:
-            return None
-        attempt = next(
-            (n for n in range(1, BACKFILL_CLOSE_MAX_ATTEMPTS + 1) if _bf_close_ids(row_id, research_id, sym, n)[0] == ref),
-            None,
-        )
-        if attempt is None:
-            return None  # a ref this path did not make is never followed by another order
-        for n in range(1, attempt + 1):
-            o = self.store.get_order(_bf_close_ids(row_id, research_id, sym, n)[0])
-            if o is not None and o.get("status") in store_mod.ACTIVE_ORDER_STATUSES:
-                return None
-        cur = self.store.get_order(str(ref))
-        if cur is None or cur.get("intent_key") != _bf_close_ids(row_id, research_id, sym, attempt)[1]:
-            return None
-        status = cur.get("status")
-        own_ttl_cancel = status == "CANCELLED" and BACKFILL_CLOSE_TTL_CANCEL_MSG in (cur.get("messages") or [])
-        never_reached_ibkr = status == "REJECTED" and cur.get("broker_order_id") is None and not cur.get("sent_utc")
-        if not (own_ttl_cancel or never_reached_ibkr):
-            if status != "FILLED":
-                what = "was cancelled outside the desk (not its own cancel-after)" if status == "CANCELLED" else f"ended {status}"
-                self._bf_close_note(
-                    f"downtime exit {row_id}: close {ref} {what}; no more close orders for this row, check by hand",
-                    logging.WARNING,
-                    key=f"stop:{row_id}",
-                )
-            return None
-        if attempt >= BACKFILL_CLOSE_MAX_ATTEMPTS:
-            self._bf_close_note(
-                f"downtime exit {row_id}: {BACKFILL_CLOSE_MAX_ATTEMPTS} close attempts ended without selling everything; "
-                "no more are sent, check by hand",
-                logging.WARNING,
-                key=f"attempts:{row_id}",
-            )
-            return None
-        return attempt + 1
-
     def _bf_recover_stuck_close(self, order: dict, now_utc: dt.datetime) -> dict:
-        """Move a close order that can no longer get a status to PENDING_RECONCILE, so reconcile finds it at IBKR or
-        marks it RECONCILE_NOT_FOUND (which frees the reserved shares). It is never re-sent.
-
-        - PENDING_SEND after BACKFILL_CLOSE_STUCK_GRACE_S: submit_order never gave it a status (interrupt, kill,
-          failed write). An unreadable created_utc counts as past the grace.
-        - R37: an LMT still PRE_SUBMITTED / SUBMITTED / PARTIALLY_FILLED BACKFILL_CLOSE_LMT_STUCK_GRACE_S after its
-          cancel_after_utc. IBKR drops a cancelled, expired or rejected order from openTrades (ib_async DoneStates)
-          and reconcile only resolves PENDING_RECONCILE orders that are gone, so without this a cancel confirmed late,
-          a cancel in TWS or an end-of-day expiry would keep the shares reserved against live SELLs. If IBKR still
-          lists it, reconcile sets its live status again (and its cancel-after cancels it)."""
+        """Move a pre-existing close order that can no longer get a status to PENDING_RECONCILE. It is never re-sent."""
         status = order.get("status")
         ref = str(order["order_ref"])
         if status == "PENDING_SEND":
@@ -1189,309 +1169,6 @@ class DeskWorker:
         logger.warning("backfill close %s: %s -> PENDING_RECONCILE (%s)", ref, status, msg)
         return self.store.get_order(ref) or {**order, "status": "PENDING_RECONCILE"}
 
-    def _bf_close_hold_reason(self, row: dict, sym: str, fills: list[dict], now_utc: dt.datetime) -> str | None:
-        """Why this row's close is held back (not tied to the position IBKR holds now), or None.
-
-        A desk BUY of the symbol filled after the simulated exit: the shares held may belong to that new trade.
-        The simulated exit is older than BACKFILL_CLOSE_MAX_AGE_SESSIONS sessions (counted from its fill_utc)."""
-        try:
-            sim_t = settings.parse_utc(row["fill_utc"])
-        except (KeyError, TypeError, ValueError):
-            return "simulated exit time is unreadable"
-        for f in fills:
-            if f.get("action") == "BUY" and str(f.get("symbol") or "").upper() == sym:
-                if settings.parse_utc(f["fill_utc"]) > sim_t:
-                    return f"a desk BUY of {sym} filled after the simulated exit (the shares may be a new trade)"
-        if _bf_sessions_after(sim_t, now_utc, BACKFILL_CLOSE_MAX_AGE_SESSIONS) > BACKFILL_CLOSE_MAX_AGE_SESSIONS:
-            return f"the simulated exit is older than {BACKFILL_CLOSE_MAX_AGE_SESSIONS} sessions"
-        return None
-
-    def _bf_close_retry_block(
-        self, row_id: int, research_id: str, sym: str, attempt: int, snap: dict, fills: list[dict]
-    ) -> str | None:
-        """Why close attempt `attempt` (> 1) must not be sent now, or None. Anything unreadable fails closed.
-
-        - The holdings snapshot must be taken after the previous close's last recorded time.
-        - R39: IBKR's held quantity in it must equal the held quantity recorded when the previous close was sent
-          (`held_qty` in that close's risk_checks account_snapshot, with its snapshot's `taken_utc`) plus the desk's
-          recorded fills of the symbol after that snapshot up to this one (SELL minus, BUY plus; the previous close's
-          own fills included). Fewer shares means a fill the desk never recorded (e.g. one between reconcile's fills
-          read and a confirmed cancel): a new close sized from the desk's records could then sell another lot, so it
-          is held back (check by hand). The check repeats every pass, so a fill reconcile records later clears it."""
-        prev = self.store.get_order(_bf_close_ids(row_id, research_id, sym, attempt - 1)[0]) or {}
-        try:
-            ended = max(settings.parse_utc(prev[k]) for k in ("completed_utc", "broker_ack_utc", "sent_utc", "created_utc") if prev.get(k))
-            taken = settings.parse_utc(snap["taken_utc"])
-        except (KeyError, TypeError, ValueError):
-            return "the previous close's times are unreadable"
-        if taken <= ended:
-            return "waiting for a holdings snapshot taken after the previous close ended"
-        risk_row = self.store.get_risk_check(str(prev.get("risk_id") or "")) or {}
-        acct = risk_row.get("account_snapshot") or {}
-        try:
-            held_then = Decimal(str(acct["held_qty"]))
-            taken_then = settings.parse_utc(acct["taken_utc"])
-        except (KeyError, TypeError, ValueError, ArithmeticError):
-            return f"the shares held when close {prev.get('order_ref')} was sent are not recorded; check by hand"
-        expected = held_then
-        for f in fills:
-            if str(f.get("symbol") or "").upper() != sym:
-                continue
-            t = settings.parse_utc(f["fill_utc"])
-            if taken_then < t <= taken:
-                q = _bf_dec(f.get("filled_qty"))
-                expected += -q if f.get("action") == "SELL" else q if f.get("action") == "BUY" else Decimal("0")
-        held_now = _bf_held_qty(sym, snap)
-        if held_now != expected:
-            return (
-                f"IBKR holds {held_now} {sym}, but {held_then} were held when close {prev.get('order_ref')} was sent and "
-                f"the desk's fills since leave {expected}: a fill the desk did not record? check by hand"
-            )
-        return None
-
-    def _send_one_backfill_close(
-        self,
-        row: dict,
-        attempt: int,
-        unmatched: dict[int, Decimal],
-        unmatched_by_sym: dict[str, Decimal],
-        snap: dict,
-        now_utc: dt.datetime,
-        planned: tuple[str, dt.date, dt.datetime],
-        *,
-        fills: list[dict],
-        created: list[str],
-    ) -> dict | None:
-        """Create, record and submit one close order; caller holds self._exec_lock. None when nothing was sent.
-
-        attempt: 1-based close attempt of the row (_bf_close_ids); planned: _bf_close_target(now_utc).
-        fills: the parsed fills of this pass (hold-back check); created: order refs created in this pass (appended)."""
-        row_id = int(row["id"])
-        sym = str(row.get("symbol") or "").upper()
-        research_id = str(row.get("research_id") or "").strip()
-        if not sym or not research_id:
-            self._bf_close_note(f"downtime exit {row_id} has no symbol or research_id; skipped", logging.WARNING)
-            return None
-        if release_guard.is_excluded(sym):
-            self._bf_close_note(f"downtime exit {row_id}: symbol excluded by the release rule; skipped", logging.WARNING)
-            return None
-        order_ref, intent_key = _bf_close_ids(row_id, research_id, sym, attempt)
-        existing = self.store.get_order(order_ref)
-        if existing is not None:  # a lost row update: adopt the order, never create or send a second one
-            if existing.get("intent_key") == intent_key:
-                existing = self._bf_recover_stuck_close(existing, now_utc)
-                self.store.update_downtime_exit(row_id, close_order_ref=order_ref, close_status=existing.get("status"))
-            else:
-                self._bf_close_note(f"downtime exit {row_id}: order ref {order_ref} belongs to another order; skipped", logging.WARNING)
-            return None
-        now_utc = self.clock()  # R40: a fresh reading per row (earlier rows may have waited on IBKR)
-        fresh_plan = self._bf_close_target(now_utc)
-        if fresh_plan is None or fresh_plan[:2] != planned[:2]:
-            return None  # the session moved on while earlier rows were sent; the next pass plans again
-        planned = fresh_plan
-        why = self._bf_close_snapshot_block(snap, now_utc)
-        if why:
-            self._bf_close_note(f"{why}; retrying on the next poll")
-            return None
-        if attempt > 1:
-            why = self._bf_close_retry_block(row_id, research_id, sym, attempt, snap, fills)
-            if why:
-                self._bf_close_note(f"downtime exit {row_id}: {why}; nothing sent", logging.WARNING, key=f"retry:{row_id}:{attempt}")
-                return None
-
-        left = unmatched.get(row_id)
-        if left is None or left <= 0:
-            return None
-        why = self._bf_close_hold_reason(row, sym, fills, now_utc)
-        if why:
-            self._bf_close_note(f"downtime exit {row_id}: {why}; held back, check by hand", logging.WARNING)
-            return None
-        held = _bf_held_qty(sym, snap)
-        if unmatched_by_sym.get(sym, left) > held:  # the history wants more sold than IBKR holds: an unrecorded sell?
-            self._bf_close_note(
-                f"downtime exit {row_id}: {sym} unmatched quantity exceeds the shares held; skipped, check by hand",
-                logging.WARNING,
-            )
-            return None
-        room = held - _bf_working_sell_qty(sym, self.store, snap)
-        qty = int(min(left, room).to_integral_value(rounding=ROUND_DOWN)) if room > 0 else 0
-        if qty < 1:
-            return None
-        if self.kill_switch_path.exists():
-            self._bf_close_note(f"kill switch on ({self.kill_switch_path.name}); no close order sent", logging.WARNING)
-            return None
-
-        policy, session, session_end = planned
-        if policy == "INTRADAY_LMT":  # R32: as risk.py's INTRADAY_LMT SELL (ref = bid, sized and limited at the limit)
-            priced = self._bf_close_quote(row_id, sym, now_utc, session)
-            if priced is None:
-                return None
-            quote, limit_price = priced
-            ref_price: Decimal | None = quote.bid
-            order_type, tif, sizing_price, quote_snap, target_session = "LMT", "DAY", limit_price, quote.to_dict(), None
-            cancel_s = int((self.cfg.get("intraday") or {}).get("cancel_after_seconds", risk.INTRADAY_CANCEL_AFTER_S))
-            cancel_after_utc: dt.datetime | None = now_utc + dt.timedelta(seconds=cancel_s)
-            expires_utc = cancel_after_utc
-        else:  # NEXT_SESSION_MOO
-            ref_price = self._bf_close_ref_price(sym, now_utc)
-            limit_price = None
-            order_type, tif, quote_snap, target_session = "MKT", "OPG", None, session.isoformat()
-            sizing_price = ref_price if ref_price is not None else Decimal("0")
-            cancel_after_utc = None
-            expires_utc = session_end  # the target session's MOO cutoff
-        expected_acct = settings.configured_paper_account(self.cfg)
-        vals = snap.get("values") or {}
-        risk_row = {
-            "risk_id": store_mod.new_id("risk"),
-            "research_id": research_id,
-            "event_id": f"ev_bf_close_{row_id}",  # backfill runs have no events row
-            "intent_key": intent_key,
-            "symbol": sym,
-            "action": "SELL",
-            "execution_policy": policy,
-            "checked_utc": now_utc,
-            "reasons": [BACKFILL_CLOSE_REASON],
-            "ref_price": str(ref_price) if ref_price is not None else None,
-            "limit_price": str(limit_price) if limit_price is not None else None,
-            "quote_snapshot": quote_snap,
-            # held_qty (R39): IBKR's shares at send, so a later retry can find a fill the desk never recorded
-            "account_snapshot": {"account": snap.get("account"), "taken_utc": snap.get("taken_utc"), "held_qty": str(held)},
-            "expires_utc": expires_utc,
-        }
-        res = self.store.reserve_and_create_order(
-            risk_row=risk_row,
-            intent_key=intent_key,
-            order_ref=order_ref,
-            account_masked=str(snap.get("account") or ibkr.mask(expected_acct)),
-            port=ibkr.PAPER_PORT,
-            symbol=sym,
-            action="SELL",
-            order_type=order_type,
-            tif=tif,
-            sizing_price=sizing_price,
-            decision_ref_price=ref_price,
-            limit_price=limit_price,
-            nlv=_bf_dec(vals.get("NetLiquidation")),
-            available_funds=_bf_dec(vals.get("AvailableFunds")),
-            held_qty=held,
-            broker_open_orders=snap.get("open_orders") or [],
-            requested_size_pct=Decimal("0"),
-            proposed_qty=qty,  # always >= 1 here: a falsy proposed_qty would mean "sell everything held"
-            max_symbol_pct=int((self.cfg.get("llm") or {}).get("max_position_pct", 25)),
-            max_total_buy_pct=int(llm.MAX_TOTAL_BUY_PCT),
-            now_utc=now_utc,
-            cancel_after_utc=cancel_after_utc,
-            target_session_date=target_session,
-            is_replay=False,
-        )
-        order = res.get("order")
-        if not res.get("approved") or order is None:
-            status = (res.get("risk") or {}).get("decision_status")
-            self._bf_close_note(f"downtime exit {row_id}: close order not created ({status})", logging.WARNING)
-            return None
-        created.append(order_ref)
-        try:
-            self.store.update_downtime_exit(row_id, close_order_ref=order_ref, close_status=order["status"])
-        except Exception:
-            # Not sent, and the row does not name it: never submit an order the row cannot track. BLOCKED is true here
-            # (submit_order was not called); if this write fails too, the next pass adopts the order and moves it to
-            # PENDING_RECONCILE after the grace.
-            logger.exception("backfill close %s: row write failed; order not sent", sym)
-            try:
-                self.store.update_order_state(
-                    order_ref,
-                    status="BLOCKED",
-                    completed_utc=now_utc.isoformat(timespec="seconds"),
-                    messages=["backfill close: row write failed before submit; not sent"],
-                )
-            except Exception:
-                logger.exception("backfill close %s: BLOCKED write failed; the next pass recovers it", sym)
-            return None
-        logger.info(
-            "backfill close %s qty=%s %s/%s limit=%s session=%s attempt=%d",
-            sym, qty, order_type, tif, limit_price, session.isoformat(), attempt,
-        )
-        try:
-            out = self.executor.submit_order(order, self.store)
-        except BaseException as exc:
-            # submit_order raised (or was interrupted): it may have placed the order first (ibkr.py re-raises when
-            # its own PENDING_RECONCILE write fails). Never take it as unsent: PENDING_RECONCILE keeps the shares
-            # reserved until reconcile finds it at IBKR or marks it RECONCILE_NOT_FOUND. Never re-sent.
-            logger.exception("backfill close %s submit failed; reconcile decides, never re-sent", sym)
-            try:
-                cur = self.store.get_order(order_ref) or {}
-                if cur.get("status") == "PENDING_SEND":
-                    self.store.update_order_state(
-                        order_ref,
-                        status="PENDING_RECONCILE",
-                        messages=[f"backfill close: submit raised {type(exc).__name__}; reconcile decides, not re-sent"],
-                    )
-                    cur = self.store.get_order(order_ref) or {}
-                self.store.update_downtime_exit(row_id, close_status=cur.get("status") or order["status"])
-            except Exception:
-                logger.exception("backfill close %s: status write after the submit error failed; the next pass recovers it", sym)
-            if not isinstance(exc, Exception):
-                raise
-            return None
-        status = (out or {}).get("status") or (self.store.get_order(order_ref) or {}).get("status")
-        self.store.update_downtime_exit(row_id, close_status=status)
-        return {
-            "row_id": row_id,
-            "symbol": sym,
-            "order_ref": order_ref,
-            "quantity": qty,
-            "session": session.isoformat(),
-            "status": status,
-        }
-
-    def _bf_close_quote(self, row_id: int, sym: str, now_utc: dt.datetime, session: dt.date) -> tuple[Quote, Decimal] | None:
-        """(quote, SELL limit price) for a regular-hours close, checked as risk.py's INTRADAY_LMT policy with the same
-        [intraday] keys and defaults: available, not delayed, bid / ask / time present, no older than
-        max_quote_age_seconds, spread <= max_spread_bps; limit = risk._limit_price("SELL", bid, ask, limit_slippage_bps).
-        None (and one note per row per session) when the quote is not usable: nothing is sent, the next pass retries."""
-        icfg = self.cfg.get("intraday") or {}
-        max_spread = Decimal(str(icfg.get("max_spread_bps", risk.INTRADAY_MAX_SPREAD_BPS)))
-        max_age = int(icfg.get("max_quote_age_seconds", risk.INTRADAY_MAX_QUOTE_AGE_S))
-        slippage = int(icfg.get("limit_slippage_bps", risk.INTRADAY_LIMIT_SLIPPAGE_BPS))
-        if self._bf_quotes_left <= 0:
-            self._bf_close_note(
-                f"{BACKFILL_CLOSE_MAX_QUOTES_PER_PASS} quote fetches used in this pass; the rest wait for the next pass",
-                key=f"quote_budget:{session.isoformat()}",
-            )
-            return None
-        self._bf_quotes_left -= 1
-        why = None
-        try:
-            q = self.market_data.get_quote(sym, now_utc)
-        except Exception as exc:
-            q, why = None, f"quote fetch failed: {type(exc).__name__}"
-        if q is not None:
-            if not q.available or q.is_delayed or q.bid is None or q.ask is None or q.quote_utc is None:
-                why = q.unavailable_reason or "no live quote"
-            elif (now_utc - q.quote_utc).total_seconds() > max_age:
-                why = f"quote older than {max_age} s"
-            else:
-                sp_bps = q.spread_bps()
-                if sp_bps is None or sp_bps > max_spread:
-                    why = f"spread above {max_spread} bps"
-        if why is not None or q is None:
-            self._bf_close_note(
-                f"downtime exit {row_id}: no usable quote for {sym} ({why}); nothing sent, retrying on the next pass",
-                key=f"quote:{row_id}:{session.isoformat()}",
-            )
-            return None
-        return q, risk._limit_price("SELL", q.bid, q.ask, slippage)
-
-    def _bf_close_ref_price(self, sym: str, now_utc: dt.datetime) -> Decimal | None:
-        """Last daily close, kept on the risk row for the record only (an OPG market order carries no price)."""
-        try:
-            bars = self.market_data.get_daily_bars(sym, as_of_date=now_utc.astimezone(settings.NY).date())
-        except Exception:
-            return None
-        if bars and bars[-1].c > 0:
-            return Decimal(str(bars[-1].c))
-        return None
-
     def refresh_daily_prices_once(self, symbols: list[str] | None = None, fetcher=None) -> dict:
         """Download any stale or missing daily bars up to latest closed XNYS session."""
         now_utc = self.clock()
@@ -1517,9 +1194,18 @@ class DeskWorker:
                 pass
         return {"target": target.isoformat(), "skipped": False, "updated": updated, "report": rep}
 
+    def _recover_stuck_orders_for_reconcile(self) -> None:
+        """Periodic PENDING_SEND recovery (A4): a row is moved to PENDING_RECONCILE only once it can no longer be sent
+        legitimately (authorization expired more than the grace ago, or no authorization row and older than the grace),
+        under the executor's submit lock so it never interleaves with that row's submit. The LMT past cancel-after flip
+        applies to backfill close orders only (_sync_backfill_close_statuses)."""
+        with self._submit_lock():
+            self.store.recover_uncertain_orders(self.clock(), grace_seconds=BACKFILL_CLOSE_STUCK_GRACE_S, only_unsendable=True)
+
     def reconcile_once(self) -> dict:
         if self.executor is None:
             return {"status": "NO_EXECUTOR"}
+        self._recover_stuck_orders_for_reconcile()
         res = self.executor.reconcile_orders(self.store)
         snap = self.refresh_holdings_snapshot(probe_writable=False)
         try:
@@ -1542,53 +1228,69 @@ class DeskWorker:
         reconcile_every = int(wcfg.get("reconcile_interval_seconds", 15))
         exits_every = int(wcfg.get("exits_poll_seconds", 20))
         stale_secs = agent.stale_cutoff_seconds(self.cfg)
-        self._no_submit = bool(no_submit)  # §5.13 close orders follow the worker's --no-submit flag
-        last_rss: float | None = None
-        last_sec: float | None = None
-        last_finnhub: float | None = None
-        last_massive: float | None = None
-        last_macro: float | None = None
-        last_prices: float | None = None
-        last_kline: float | None = None
-        last_watch: float | None = None
-        last_mtf: float | None = None
-        last_rec: float | None = None
-        last_exits: float | None = None
-        last_recover: float | None = None
-        workers = self.effective_concurrency()
-        pool = (
-            concurrent.futures.ThreadPoolExecutor(max_workers=workers)
-            if (not once and workers > 1)
-            else None
-        )
+        self._no_submit = bool(no_submit)
+        self._stopping = False
+        self.acquire_lease()
+        pool: concurrent.futures.ThreadPoolExecutor | None = None
         in_flight: dict[concurrent.futures.Future, dict] = {}
-        logger.info(
-            "worker started: pid=%s prompt=%s llm=%s concurrency=%s watch_cap=%s watch_poll=%ss executor=%s%s%s",
-            os.getpid(),
-            agent.PROMPT_VERSION,
-            self.cfg.get("llm", {}).get("provider"),
-            workers,
-            watches.max_active_watches(self.cfg),
-            watch_every,
-            type(self.executor).__name__ if self.executor is not None else "none",
-            " once" if once else "",
-            " no-submit" if no_submit else "",
-        )
+        # A3: every startup step runs under the finally that releases the lease. Order: acquire -> heartbeat ->
+        # recover PENDING_SEND -> recover stale runs -> first reconcile; nothing is claimed or submitted before that
+        # reconcile returns, and if it raises no event is processed.
         try:
+            self.start_lease_heartbeat()
+            gen = self.active_lease.lease_generation if self.active_lease is not None else None
+            self.store.recover_uncertain_orders(self.clock(), grace_seconds=0)
+            self.store.recover_stale_running_runs(self.clock(), stale_seconds=stale_secs, active_lease_generation=gen)
+            self.reconcile_once()
+            last_rss: float | None = None
+            last_sec: float | None = None
+            last_finnhub: float | None = None
+            last_massive: float | None = None
+            last_macro: float | None = None
+            last_prices: float | None = None
+            last_kline: float | None = None
+            last_watch: float | None = None
+            last_mtf: float | None = None
+            last_rec: float | None = time.monotonic()
+            last_exits: float | None = None
+            last_recover: float | None = time.monotonic()
+            workers = self.effective_concurrency()
+            pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers) if (not once and workers > 1) else None
+            logger.info(
+                "worker started: pid=%s lease_gen=%s prompt=%s llm=%s concurrency=%s watch_cap=%s watch_poll=%ss executor=%s%s%s",
+                os.getpid(),
+                gen,
+                agent.PROMPT_VERSION,
+                self.cfg.get("llm", {}).get("provider"),
+                workers,
+                watches.max_active_watches(self.cfg),
+                watch_every,
+                type(self.executor).__name__ if self.executor is not None else "none",
+                " once" if once else "",
+                " no-submit" if no_submit else "",
+            )
             while True:
+                mono = time.monotonic()
+                self.raise_if_lease_lost()  # A2: heartbeat lost the lease -> fail closed, exit non-zero
+
                 if pool is not None and in_flight:
                     for fut in [f for f in list(in_flight) if f.done()]:
                         ev = in_flight.pop(fut)
                         try:
                             fut.result()
                         except Exception as exc:
+                            if isinstance(exc, lease.LeaseLost):
+                                self._note_lease_lost(exc)  # G3: the next raise_if_lease_lost stops the loop
                             err_msg = f"{type(exc).__name__}: {exc}"
                             logger.exception("Background worker task failed for event %s", ev["event_id"])
                             self.store.mark_event_status(ev["event_id"], "FAILED", self.clock(), error=err_msg)
 
-                mono = time.monotonic()
                 if last_recover is None or (mono - last_recover) >= 300 or once:
-                    self.store.recover_stale_running_runs(self.clock(), stale_seconds=stale_secs)
+                    self.store.recover_stale_running_runs(
+                        self.clock(),
+                        stale_seconds=stale_secs,
+                        active_lease_generation=gen,
+                    )
                     last_recover = mono
                 prices_updated: list[str] = []
                 if last_prices is None or (mono - last_prices) >= prices_every or once:
@@ -1627,7 +1329,12 @@ class DeskWorker:
                     self.store.expire_stale_pending_news(self.clock(), max_age_hours=max_pend_h)
                 if pool is not None:
                     while len(in_flight) < workers:
-                        ev = self.store.claim_next_pending_event(self.clock())
+                        self.raise_if_lease_lost()
+                        ev = self.store.claim_next_pending_event(
+                            self.clock(),
+                            worker_instance_id=self.worker_instance_id,
+                            lease_generation=gen,
+                        )
                         if ev is None:
                             break
                         fut = pool.submit(self.process_event, ev, no_submit=no_submit)
@@ -1641,7 +1348,14 @@ class DeskWorker:
                     break
                 sleep_fn(1.0)
         finally:
+            self._stopping = True  # A1: no new work; queued research is cancelled below
             logger.info("worker stopped")
             if pool is not None:
                 pool.shutdown(wait=False, cancel_futures=True)
             self._bf_shutdown_pool()
+            try:
+                self.release_lease()  # fence first, drain in-flight submits, stop heartbeat, then release the row
+            except Exception:
+                logger.exception("worker lease release failed")
+            finally:
+                self.stop_lease_heartbeat()  # on any BaseException too (idempotent)

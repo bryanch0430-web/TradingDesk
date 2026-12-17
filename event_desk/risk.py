@@ -6,7 +6,13 @@ Strictly separated from AI agent / LLM modules. Evaluates every AI proposal agai
 - market session rules:
   * Intraday RTH news -> fresh, tight-spread live quote -> marketable LMT/DAY (never MOO, never yesterday's close)
   * Pre/after-hours/closed news -> deferred to RTH re-validation (unless extended_hours_enabled)
-  * Post-close K-line alert -> next valid XNYS trading day MKT/OPG before cutoff & TTL
+  * Off-hours BUY (any trigger, post-close K-line alert included) -> deferred to RTH re-validation, LMT/DAY only
+  * KLINE_ALERT (direct or via REVALIDATE_RTH): the only valid session is the first XNYS trading session after the
+    alert's payload bar_date (exchange calendar: holidays and half-days included). A BUY whose next RTH open is later
+    than that session is EXPIRED instead of deferred; bar_date missing, unparseable or later than now -> EXPIRED
+  * Off-hours SELL -> next valid XNYS trading day MKT/OPG (NEXT_SESSION_MOO) before cutoff & TTL for triggers
+    POSITION_EXIT, KLINE_ALERT and any other trigger not listed below; NEWS / REVALIDATE_RTH / MTF_SETUP / KLINE_WATCH
+    SELLs are deferred to RTH (or EXTENDED_LMT when extended_hours_enabled)
 - atomic reservation of buying power (AvailableFunds, total cap 100%, per-symbol cap 25% of NLV) and sellable shares
 """
 
@@ -16,7 +22,7 @@ import datetime as dt
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from pathlib import Path
 
-from event_desk import calendar, ibkr, llm, release_guard, settings
+from event_desk import authz, calendar, exits, ibkr, llm, release_guard, settings
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
 
@@ -40,6 +46,115 @@ def _limit_price(action: str, bid: Decimal, ask: Decimal, slippage_bps: int) -> 
     return max(TICK, (bid * (Decimal(1) - factor)).quantize(TICK, rounding=ROUND_DOWN))
 
 
+REVALIDATION_ORIGIN_TIME_KEYS = ("original_published_utc", "original_received_utc", "published_utc", "received_utc")
+
+
+def _revalidation_origin_type(event: dict) -> str:
+    """True origin of a trigger; a REVALIDATE_RTH keeps the origin recorded at its first deferral ("" if unknown)."""
+    trigger_type = str(event.get("event_type") or "")
+    if trigger_type != "REVALIDATE_RTH":
+        return trigger_type
+    payload = event.get("payload") or {}
+    return str(payload.get("original_event_type") or ("NEWS" if payload.get("news_id") else ""))
+
+
+def _revalidation_payload(event: dict) -> dict:
+    """Payload for a DEFER_TO_RTH re-queue. Origin type, origin times and the first scheduled RTH time are set once
+    and never overwritten, so they survive any number of re-deferrals."""
+    payload = dict(event.get("payload") or {})
+    origin = _revalidation_origin_type(event)
+    if origin and not payload.get("original_event_type"):
+        payload["original_event_type"] = origin
+    if not payload.get("original_published_utc") and event.get("published_utc"):
+        payload["original_published_utc"] = event.get("published_utc")
+    if not payload.get("original_received_utc") and event.get("received_utc"):
+        payload["original_received_utc"] = event.get("received_utc")
+    if not payload.get("first_scheduled_rth_utc") and payload.get("scheduled_rth_utc"):
+        payload["first_scheduled_rth_utc"] = payload.get("scheduled_rth_utc")
+    return payload
+
+
+KLINE_ALERT_ORIGIN = "KLINE_ALERT"
+
+
+def kline_alert_valid_session(event: dict, now_utc: dt.datetime) -> tuple[dt.date | None, str | None]:
+    """(session, None) with the ONLY XNYS session a KLINE_ALERT (direct or REVALIDATE_RTH) may trade in: the first
+    trading session after payload.bar_date (exchange calendar, holidays and half-days included). Fail closed:
+    (None, reason) when bar_date is missing, unparseable or later than now's NY date."""
+    raw = (event.get("payload") or {}).get("bar_date")
+    if not raw or not isinstance(raw, str):
+        return None, "K 線警示缺少 bar_date，無法確認有效交易日，視為過期"
+    try:
+        bar_d = dt.datetime.strptime(raw.strip(), "%Y-%m-%d").date()
+    except ValueError:
+        return None, f"K 線警示 bar_date 無法解析 ({raw[:20]})，視為過期"
+    now_ny = now_utc.astimezone(settings.NY).date()
+    if bar_d > now_ny:
+        return None, f"K 線警示 bar_date {bar_d.isoformat()} 晚於現在 (紐約 {now_ny.isoformat()})，視為過期"
+    try:
+        session = calendar.next_trading_day(bar_d, inclusive=False)
+    except Exception as exc:  # calendar out of range etc. -> fail closed
+        return None, f"K 線警示 bar_date {bar_d.isoformat()} 無法換算交易日 ({type(exc).__name__})，視為過期"
+    return session, None
+
+
+def _is_kline_alert_revalidation(event: dict) -> bool:
+    return str(event.get("event_type") or "") == "REVALIDATE_RTH" and _revalidation_origin_type(event) == KLINE_ALERT_ORIGIN
+
+
+def revalidation_expiry_reason(event: dict, now_utc: dt.datetime, max_age_h: int) -> str | None:
+    """Fail-closed freshness gate for a REVALIDATE_RTH event (any origin, BUY or SELL). None means fresh.
+
+    1. Age (HEAD rule kept as is): now - (event.published_utc or event.received_utc) > max_age_h -> expired.
+       The same limit also applies from the oldest origin time stored in the payload, so a re-deferral can never
+       reset the clock. NEWS origins (explicit or payload.news_id) must carry an origin time.
+       Exception, origin KLINE_ALERT only: no age limit (a post-close daily K-line alert is always ~16.5 h old at
+       the next open); instead rule 2 is strict (see below).
+    2. Scheduled day: NY date of now > NY date of the earliest scheduled_rth_utc / first_scheduled_rth_utc -> expired.
+       Origin KLINE_ALERT: NY date of now must EQUAL that date, and now must not be before that scheduled time.
+    3. Origin KLINE_ALERT only: NY date of now must also equal the first trading session after payload.bar_date
+       (kline_alert_valid_session); bar_date missing, unparseable or in the future -> expired.
+    Any timestamp needed by a check that is missing or unparseable -> expired."""
+    payload = event.get("payload") or {}
+    origin = _revalidation_origin_type(event)
+    head_raw = event.get("published_utc") or event.get("received_utc")
+    if not head_raw:
+        return "重驗事件缺少 published_utc / received_utc，無法檢查時效，視為過期"
+    raws = [head_raw] + [payload.get(k) for k in REVALIDATION_ORIGIN_TIME_KEYS if payload.get(k)]
+    if origin == "NEWS" and not any(payload.get(k) for k in REVALIDATION_ORIGIN_TIME_KEYS):
+        return "重驗事件缺少原始新聞時間，無法檢查新聞時效，視為過期"
+    try:
+        anchor = min(settings.parse_utc(r) for r in raws)
+    except (TypeError, ValueError):
+        return "重驗事件時間戳無法解析，視為過期"
+    kline_alert = origin == KLINE_ALERT_ORIGIN
+    age_h = (now_utc - anchor).total_seconds() / 3600.0
+    if not kline_alert and age_h > max_age_h:
+        label = "新聞" if origin == "NEWS" else f"{origin or '未知來源'} 訊號"
+        return f"{label}距開盤已逾 {age_h:.1f} 小時 (上限 {max_age_h}h)"
+    sched_raws = [payload.get(k) for k in ("scheduled_rth_utc", "first_scheduled_rth_utc") if payload.get(k)]
+    if not sched_raws:
+        return "重驗事件缺少 scheduled_rth_utc，無法檢查目標交易日，視為過期"
+    try:
+        sched_first = min(settings.parse_utc(r) for r in sched_raws)
+    except (TypeError, ValueError):
+        return "重驗事件 scheduled_rth_utc 無法解析，視為過期"
+    sched_ny = sched_first.astimezone(settings.NY).date()
+    now_ny = now_utc.astimezone(settings.NY).date()
+    if now_ny > sched_ny:
+        return "排程重驗已跨過目標交易日，訊號已過期"
+    if kline_alert and (now_ny != sched_ny or now_utc < sched_first):
+        return "K 線警示重驗早於排程時間，不得送單，視為過期"
+    if kline_alert:
+        session, bar_reason = kline_alert_valid_session(event, now_utc)
+        if bar_reason is not None:
+            return bar_reason
+        if now_ny != session:
+            bar_d = str((event.get("payload") or {}).get("bar_date"))
+            return f"K 線警示 (K 線日 {bar_d}) 只可於其後第一個交易日 {session} 送單，現為 {now_ny}，視為過期"
+    return None
+
+
 def evaluate_and_reserve(
     *,
     research_run: dict,
@@ -51,6 +166,7 @@ def evaluate_and_reserve(
     cfg: dict,
     now_utc: dt.datetime,
     is_replay: bool = False,
+    source_mode: str = authz.SOURCE_LIVE,
     kill_switch_path: Path | None = None,
     baseline_path: Path | None = None,
 ) -> dict:
@@ -86,7 +202,17 @@ def evaluate_and_reserve(
     sess = calendar.session_info(now_utc, moo_cutoff_minutes=moo_cutoff_min)
     session_name = sess["session"]
 
-    results = {"risk_checks": [], "orders": [], "deferred": False}
+    results = {"risk_checks": [], "orders": [], "intents": [], "intents_by_ref": {}, "deferred": False}
+    cfg_hash = authz.compute_config_hash(cfg)
+    snapshot_id = str(holdings_snapshot.get("snapshot_id") or f"snap:{holdings_snapshot.get('taken_utc') or now_utc.isoformat()}")
+    if is_replay:
+        effective_source = "replay"
+    elif str(event.get("source") or "") == store_mod.BACKFILL_TRIGGER_SOURCE:
+        effective_source = "backfill"
+    elif mode != "paper_submit":
+        effective_source = "log_only"
+    else:
+        effective_source = str(source_mode or "")
 
     def record_reject(sym: str, act: str, policy: str, status: str, reasons: list[str], quote_snap=None, acct_snap=None) -> None:
         rk = {
@@ -158,7 +284,15 @@ def evaluate_and_reserve(
             )
             continue
 
-        if trigger_type in ("NEWS", "REVALIDATE_RTH", "MTF_SETUP", "KLINE_WATCH"):
+        if act == "BUY":
+            # Off-hours BUY NEVER uses uncapped MKT/OPG (MOO); defer to RTH re-validation with live quote + LMT.
+            if session_name == "RTH":
+                policy = "INTRADAY_LMT"
+            elif extended_hours and trigger_type in ("NEWS", "REVALIDATE_RTH", "MTF_SETUP", "KLINE_WATCH"):
+                policy = "EXTENDED_LMT"
+            else:
+                policy = "DEFER_TO_RTH"
+        elif trigger_type in ("NEWS", "REVALIDATE_RTH", "MTF_SETUP", "KLINE_WATCH"):
             if session_name == "RTH":
                 policy = "INTRADAY_LMT"
             elif extended_hours:
@@ -170,7 +304,32 @@ def evaluate_and_reserve(
         elif trigger_type == "KLINE_ALERT":
             policy = "INTRADAY_LMT" if session_name == "RTH" else "NEXT_SESSION_MOO"
         else:
-            policy = "NEXT_SESSION_MOO"
+            policy = "INTRADAY_LMT" if session_name == "RTH" else "NEXT_SESSION_MOO"
+
+        if policy != "INTRADAY_LMT" and _is_kline_alert_revalidation(event):
+            # A KLINE_ALERT revalidation is valid only in RTH on its first scheduled day: never deferred a second
+            # time and never sent as an extended-hours order.
+            record_reject(
+                sym,
+                act,
+                policy,
+                "EXPIRED",
+                [f"K 線警示重驗於 {session_name} 處理，不得再次延後或於延長時段送單，視為過期"],
+            )
+            continue
+
+        if policy == "DEFER_TO_RTH" and trigger_type == KLINE_ALERT_ORIGIN:
+            # A KLINE_ALERT may only be deferred to the first trading session after its bar_date. An alert first
+            # evaluated later (worker down, research retried, manual redo) is EXPIRED here, never deferred.
+            kl_session, kl_reason = kline_alert_valid_session(event, now_utc)
+            if kl_reason is None and str(sess["next_rth_date"]) != kl_session.isoformat():
+                kl_reason = (
+                    f"K 線警示 (K 線日 {(event.get('payload') or {}).get('bar_date')}) 只可於 {kl_session} 送單，"
+                    f"下一個開盤日為 {sess['next_rth_date']}，不延後，視為過期"
+                )
+            if kl_reason is not None:
+                record_reject(sym, act, policy, "EXPIRED", [kl_reason])
+                continue
 
         if policy == "DEFER_TO_RTH":
             next_open = settings.parse_utc(sess["next_rth_open_utc"])
@@ -180,7 +339,7 @@ def evaluate_and_reserve(
                 parent_research_id=research_id,
                 symbols=event.get("symbols") or [sym],
                 scheduled_utc=sched,
-                original_payload=event.get("payload") or {},
+                original_payload=_revalidation_payload(event),
                 now_utc=now_utc,
                 replay_mode=is_replay,
             )
@@ -212,6 +371,15 @@ def evaluate_and_reserve(
 
         if is_replay:
             record_reject(sym, act, policy, "REJECTED", ["歷史回放模式 (is_replay=True) 禁止送單"])
+            continue
+        if effective_source != authz.SOURCE_LIVE:
+            record_reject(
+                sym,
+                act,
+                policy,
+                "REJECTED",
+                [f"來源模式 source_mode={effective_source!r} 禁止取得下單授權"],
+            )
             continue
         if mode != "paper_submit":
             record_reject(sym, act, policy, "REJECTED", [f"execution.mode={mode}，非 paper_submit"])
@@ -268,20 +436,18 @@ def evaluate_and_reserve(
 
         # Policy-specific quote / timing / order type checks
         quote_snap = None
+        quote_id: str | None = None
         cancel_after_utc: dt.datetime | None = None
         target_session_date: str | None = None
         expires_utc: dt.datetime | None = None
 
         if policy in ("INTRADAY_LMT", "EXTENDED_LMT"):
-            # Re-check news freshness for revalidated pre/after-hours news
+            # Re-check freshness for deferred RTH revalidations
             if trigger_type == "REVALIDATE_RTH":
-                pub_raw = event.get("published_utc") or event.get("received_utc")
-                if pub_raw:
-                    age_h = (now_utc - settings.parse_utc(pub_raw)).total_seconds() / 3600.0
-                    if age_h > pre_post_max_age_h:
-                        msg = f"新聞距開盤已逾 {age_h:.1f} 小時 (上限 {pre_post_max_age_h}h)"
-                        record_reject(sym, act, policy, "EXPIRED", [msg], acct_snap=acct_snap)
-                        continue
+                expiry = revalidation_expiry_reason(event, now_utc, pre_post_max_age_h)
+                if expiry is not None:
+                    record_reject(sym, act, policy, "EXPIRED", [expiry], acct_snap=acct_snap)
+                    continue
 
             decided_at = settings.parse_utc(research_run.get("completed_utc") or research_run["started_utc"])
             prop_age = (now_utc - decided_at).total_seconds()
@@ -334,10 +500,14 @@ def evaluate_and_reserve(
             sizing_price = limit_price
             order_type = "LMT"
             tif = "DAY"
+            quote_id = f"qt:{sym}:{q.source}:{q.quote_utc.isoformat()}"
             cancel_after_utc = now_utc + dt.timedelta(seconds=cancel_after_s)
             expires_utc = decided_at + dt.timedelta(seconds=proposal_ttl)
 
-        else:  # NEXT_SESSION_MOO
+        else:  # NEXT_SESSION_MOO (SELL only)
+            if act == "BUY":
+                record_reject(sym, act, policy, "REJECTED", ["禁止無價格上限買進 MKT/OPG (MOO)"], acct_snap=acct_snap)
+                continue
             decided_at = settings.parse_utc(research_run.get("completed_utc") or research_run["started_utc"])
             if (now_utc - decided_at).total_seconds() > moo_ttl_h * 3600:
                 record_reject(sym, act, policy, "EXPIRED", [f"OPG 提案超過有效期 {moo_ttl_h}h"], acct_snap=acct_snap)
@@ -358,6 +528,19 @@ def evaluate_and_reserve(
             order_type = "MKT"
             tif = "OPG"
             expires_utc = cutoff_dt
+
+        ttl_seconds = (expires_utc - now_utc).total_seconds() if expires_utc is not None else 0.0
+        if ttl_seconds <= 0:
+            record_reject(sym, act, policy, "EXPIRED", ["授權有效期間已屆滿"], quote_snap=quote_snap, acct_snap=acct_snap)
+            continue
+
+        pos_epoch: str | None = None
+        if act == "SELL":
+            entry_info = exits._latest_entry_for_symbol(store, sym)
+            if entry_info and entry_info.get("order_ref"):
+                pos_epoch = str(entry_info["order_ref"])
+            else:
+                pos_epoch = f"epoch:{sym}:{holdings_snapshot.get('taken_utc') or now_utc.date().isoformat()}"
 
         held_qty = Decimal("0")
         for p in holdings_snapshot.get("positions") or []:
@@ -383,6 +566,42 @@ def evaluate_and_reserve(
             "account_snapshot": acct_snap,
             "expires_utc": expires_utc,
         }
+
+        def _issue_auth(
+            final_qty: int,
+            _reserved_notional: Decimal,
+            risk_res: dict,
+            *,
+            _order_ref=order_ref,
+            _intent_key=intent_key,
+            _sym=sym,
+            _act=act,
+            _order_type=order_type,
+            _tif=tif,
+            _limit_price=limit_price,
+            _pos_epoch=pos_epoch,
+            _quote_id=quote_id,
+            _ttl_seconds=ttl_seconds,
+        ) -> authz.AuthorizedTradeIntent:
+            return authz.issue(
+                order_ref=_order_ref,
+                intent_key=_intent_key,
+                symbol=_sym,
+                action=_act,
+                quantity=final_qty,
+                order_type=_order_type,
+                tif=_tif,
+                limit_price=_limit_price,
+                source_mode=effective_source,
+                config_hash=cfg_hash,
+                position_epoch=_pos_epoch,
+                snapshot_id=snapshot_id,
+                quote_id=_quote_id,
+                risk_check_id=str(risk_res["risk_id"]),
+                now_utc=now_utc,
+                ttl_seconds=_ttl_seconds,
+            )
+
         res = store.reserve_and_create_order(
             risk_row=risk_row,
             intent_key=intent_key,
@@ -408,9 +627,14 @@ def evaluate_and_reserve(
             cancel_after_utc=cancel_after_utc,
             target_session_date=target_session_date,
             is_replay=is_replay,
+            source_mode=effective_source,
+            issue_auth_fn=_issue_auth,
         )
         results["risk_checks"].append(res["risk"])
         if res["approved"] and res["order"] is not None:
             results["orders"].append(res["order"])
+            if res.get("intent") is not None:
+                results["intents"].append(res["intent"])
+                results["intents_by_ref"][res["order"]["order_ref"]] = res["intent"]
 
     return results

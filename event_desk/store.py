@@ -5,13 +5,18 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import logging
 import sqlite3
 import threading
 import uuid
+from collections.abc import Callable
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
-from event_desk import release_guard, settings
+from event_desk import authz, lease, release_guard, settings, sqlite_guard
+
+logger = logging.getLogger(__name__)
+SCHEMA_VERSION = 1
 
 ACTIVE_ORDER_STATUSES = ("PENDING_SEND", "PRE_SUBMITTED", "SUBMITTED", "PARTIALLY_FILLED", "PENDING_RECONCILE")
 TERMINAL_ORDER_STATUSES = ("FILLED", "CANCELLED", "REJECTED", "RECONCILE_NOT_FOUND", "BLOCKED", "EXPIRED")
@@ -393,14 +398,110 @@ class DeskStore:
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
-        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(events)").fetchall()}
-        if "error" not in cols:
-            self._conn.execute("ALTER TABLE events ADD COLUMN error TEXT")
-        # last mark the exit monitor priced each position at (live bid in RTH, else daily close): for the holdings table
-        self._add_missing_text_columns("position_watermarks", ("last_mark_price", "last_mark_source", "last_mark_utc"))
-        # downtime outages (ruling R30 I2): the reconnect snapshot time survives run_backfill's note rewrites, and the
-        # worker's automatic retries of a FAILED / PARTIAL outage are counted
-        self._add_missing_text_columns("downtime_outages", ("after_from_utc", "retry_count", "last_retry_utc"))
+        sqlite_guard.apply_durability(self._conn, synchronous="FULL")
+        self.sqlite_runtime = sqlite_guard.check_runtime(self._conn)
+        if self.sqlite_runtime.wal_fix != "FIXED":
+            logger.warning("%s", self.sqlite_runtime.message)
+        self._migrate_schema()
+
+    def _migrate_schema(self) -> None:
+        """Apply ordered schema migrations tracked by PRAGMA user_version (fail closed on newer versions)."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            uv = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+            if uv > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"database schema user_version {uv} is newer than supported {SCHEMA_VERSION}"
+                )
+            # Legacy v0 additive columns kept idempotent for older databases
+            self._add_missing_columns("events", (("error", "TEXT"),))
+            # last mark the exit monitor priced each position at (live bid in RTH, else daily close): for the holdings table
+            self._add_missing_text_columns("position_watermarks", ("last_mark_price", "last_mark_source", "last_mark_utc"))
+            # downtime outages (ruling R30 I2): the reconnect snapshot time survives run_backfill's note rewrites, and the
+            # worker's automatic retries of a FAILED / PARTIAL outage are counted
+            self._add_missing_text_columns("downtime_outages", ("after_from_utc", "retry_count", "last_retry_utc"))
+
+            # v1: worker lease, control state, trade authorizations, source/auth/epoch/snapshot/quote binding
+            lease.ensure_schema(self._conn)
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS desk_control (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_utc TEXT NOT NULL
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trade_authorizations (
+                    auth_id TEXT PRIMARY KEY,
+                    order_ref TEXT NOT NULL UNIQUE,
+                    intent_key TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    order_type TEXT NOT NULL,
+                    tif TEXT NOT NULL,
+                    limit_price TEXT,
+                    source_mode TEXT NOT NULL,
+                    config_hash TEXT NOT NULL,
+                    position_epoch TEXT,
+                    snapshot_id TEXT NOT NULL,
+                    quote_id TEXT,
+                    risk_check_id TEXT NOT NULL,
+                    issued_utc TEXT NOT NULL,
+                    expires_utc TEXT NOT NULL
+                )
+                """
+            )
+            self._add_missing_columns(
+                "orders",
+                (
+                    ("source_mode", "TEXT"),
+                    ("auth_id", "TEXT"),
+                    ("position_epoch", "TEXT"),
+                    ("snapshot_id", "TEXT"),
+                    ("quote_id", "TEXT"),
+                    ("config_hash", "TEXT"),
+                ),
+            )
+            self._add_missing_columns(
+                "events",
+                (
+                    ("claimed_by", "TEXT"),
+                    ("lease_generation", "INTEGER"),
+                ),
+            )
+            self._add_missing_columns(
+                "downtime_exits",
+                (
+                    ("decision_utc", "TEXT"),
+                    ("source_mode", "TEXT"),
+                ),
+            )
+            if uv < 1:
+                self._conn.execute("UPDATE downtime_exits SET source_mode = 'backfill' WHERE source_mode IS NULL")
+                self._conn.execute(
+                    "UPDATE orders SET source_mode = CASE WHEN is_replay = 1 THEN 'replay' ELSE 'live' END WHERE source_mode IS NULL"
+                )
+                self._conn.execute("PRAGMA user_version = 1")
+            self._conn.execute("COMMIT")
+        except Exception:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
+
+    def _add_missing_columns(self, table: str, cols: tuple[tuple[str, str], ...]) -> None:
+        have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+        for col, col_type in cols:
+            if col in have:
+                continue
+            try:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise
 
     def _add_missing_text_columns(self, table: str, cols: tuple[str, ...], known: set[str] | None = None) -> None:
         """Add nullable TEXT columns. The API and the worker open the DB at the same time after a restart, so a column
@@ -414,6 +515,45 @@ class DeskStore:
             except sqlite3.OperationalError as exc:
                 if "duplicate column" not in str(exc).lower():
                     raise
+
+    # ------------------------------------------------------------------ worker lease & control
+
+    def acquire_worker_lease(
+        self,
+        *,
+        worker_instance_id: str,
+        ttl_seconds: float,
+        now_utc: dt.datetime,
+        pid: int | None = None,
+        host: str | None = None,
+        name: str = lease.DEFAULT_NAME,
+    ) -> lease.Lease:
+        with self._lock:
+            return lease.acquire(
+                self._conn,
+                name=name,
+                worker_instance_id=worker_instance_id,
+                ttl_seconds=ttl_seconds,
+                now_utc=now_utc,
+                pid=pid,
+                host=host,
+            )
+
+    def renew_worker_lease(self, current_lease: lease.Lease, *, ttl_seconds: float, now_utc: dt.datetime) -> lease.Lease:
+        with self._lock:
+            return lease.renew(self._conn, current_lease, ttl_seconds=ttl_seconds, now_utc=now_utc)
+
+    def assert_worker_lease(self, current_lease: lease.Lease, *, now_utc: dt.datetime) -> None:
+        with self._lock:
+            lease.assert_held(self._conn, current_lease, now_utc=now_utc)
+
+    def release_worker_lease(self, current_lease: lease.Lease, *, now_utc: dt.datetime) -> bool:
+        with self._lock:
+            return lease.release(self._conn, current_lease, now_utc=now_utc)
+
+    def current_worker_lease(self, name: str = lease.DEFAULT_NAME) -> dict | None:
+        with self._lock:
+            return lease.current(self._conn, name=name)
 
     def close(self) -> None:
         with self._lock:
@@ -936,7 +1076,13 @@ class DeskStore:
             row = self._conn.execute("SELECT * FROM events WHERE event_id = ?", (event_id,)).fetchone()
             return self._row_to_event(row)
 
-    def claim_next_pending_event(self, now_utc: dt.datetime) -> dict | None:
+    def claim_next_pending_event(
+        self,
+        now_utc: dt.datetime,
+        *,
+        worker_instance_id: str | None = None,
+        lease_generation: int | None = None,
+    ) -> dict | None:
         now_s = _iso(now_utc) or ""
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -965,13 +1111,15 @@ class DeskStore:
                     self._conn.execute("COMMIT")
                     return None
                 self._conn.execute(
-                    "UPDATE events SET status = 'PROCESSING', updated_utc = ? WHERE event_id = ?",
-                    (now_s, row["event_id"]),
+                    "UPDATE events SET status = 'PROCESSING', updated_utc = ?, claimed_by = ?, lease_generation = ? WHERE event_id = ?",
+                    (now_s, worker_instance_id, lease_generation, row["event_id"]),
                 )
                 self._conn.execute("COMMIT")
                 ev = self._row_to_event(row)
                 if ev:
                     ev["status"] = "PROCESSING"
+                    ev["claimed_by"] = worker_instance_id
+                    ev["lease_generation"] = lease_generation
                 return ev
             except Exception:
                 self._conn.execute("ROLLBACK")
@@ -1283,7 +1431,61 @@ class DeskStore:
                 )
             return out
 
-    def recover_stale_running_runs(self, now_utc: dt.datetime, stale_seconds: int = 300) -> dict:
+    def recover_uncertain_orders(self, now_utc: dt.datetime, *, grace_seconds: int = 0, only_unsendable: bool = False) -> dict:
+        """Move interrupted PENDING_SEND non-replay orders to PENDING_RECONCILE so they reconcile first and never re-send.
+
+        only_unsendable (periodic pass of a running worker; the caller holds the executor's submit lock): a row with a
+        trade_authorizations row is moved only once its authorization expired more than grace_seconds ago (it can no
+        longer pass verify_for_submit); a row without one only once it is older than grace_seconds."""
+        grace = dt.timedelta(seconds=max(0, int(grace_seconds)))
+        cutoff_dt = now_utc - grace
+        cutoff_s = _iso(cutoff_dt) or ""
+        note = "worker interrupted or grace elapsed while order was PENDING_SEND; reconcile required, never re-sent"
+        recovered: list[str] = []
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._conn.execute(
+                    "SELECT o.order_ref, o.created_utc, o.messages_json, a.expires_utc AS auth_expires_utc FROM orders o"
+                    " LEFT JOIN trade_authorizations a ON a.auth_id = o.auth_id"
+                    " WHERE o.status = 'PENDING_SEND' AND o.is_replay = 0"
+                ).fetchall()
+                for r in rows:
+                    if only_unsendable and r["auth_expires_utc"]:
+                        try:
+                            if now_utc - settings.parse_utc(r["auth_expires_utc"]) <= grace:
+                                continue  # its authorization can still be used by a queued submit
+                        except (TypeError, ValueError):
+                            pass  # unreadable expiry: fall back to the age rule below
+                        else:
+                            r = {**dict(r), "created_utc": None}  # expired past the grace: move it
+                    try:
+                        created_dt = settings.parse_utc(r["created_utc"]) if r["created_utc"] else None
+                        if created_dt is not None and created_dt > cutoff_dt:
+                            continue
+                    except Exception:
+                        pass
+                    msgs = _jload(r["messages_json"], [])
+                    if note not in msgs:
+                        msgs.append(note)
+                    self._conn.execute(
+                        "UPDATE orders SET status = 'PENDING_RECONCILE', messages_json = ? WHERE order_ref = ?",
+                        (_jdump(msgs), r["order_ref"]),
+                    )
+                    recovered.append(str(r["order_ref"]))
+                self._conn.execute("COMMIT")
+                return {"recovered_orders": len(recovered), "order_refs": recovered, "cutoff_utc": cutoff_s}
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def recover_stale_running_runs(
+        self,
+        now_utc: dt.datetime,
+        stale_seconds: int = 300,
+        *,
+        active_lease_generation: int | None = None,
+    ) -> dict:
         """Mark abandoned RUNNING research runs as INTERRUPTED and orphaned PROCESSING events as FAILED."""
         now_s = _iso(now_utc) or ""
         cutoff_s = _iso(now_utc - dt.timedelta(seconds=max(60, int(stale_seconds)))) or ""
@@ -1291,26 +1493,59 @@ class DeskStore:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                cur_runs = self._conn.execute(
-                    """
-                    UPDATE research_runs
-                    SET status = 'INTERRUPTED',
-                        completed_utc = COALESCE(completed_utc, ?),
-                        no_trade_reason = COALESCE(no_trade_reason, ?)
-                    WHERE status = 'RUNNING' AND started_utc < ? AND trigger_source != ?
-                    """,
-                    (now_s, reason, cutoff_s, BACKFILL_TRIGGER_SOURCE),
-                )
-                cur_ev = self._conn.execute(
-                    """
-                    UPDATE events
-                    SET status = 'FAILED', updated_utc = ?
-                    WHERE status = 'PROCESSING'
-                      AND updated_utc < ?
-                      AND event_id NOT IN (SELECT event_id FROM research_runs WHERE status = 'RUNNING')
-                    """,
-                    (now_s, cutoff_s),
-                )
+                if active_lease_generation is not None:
+                    cur_runs = self._conn.execute(
+                        """
+                        UPDATE research_runs
+                        SET status = 'INTERRUPTED',
+                            completed_utc = COALESCE(completed_utc, ?),
+                            no_trade_reason = COALESCE(no_trade_reason, ?)
+                        WHERE status = 'RUNNING'
+                          AND trigger_source != ?
+                          AND (
+                              started_utc < ?
+                              OR event_id IN (
+                                  SELECT event_id FROM events
+                                  WHERE status = 'PROCESSING'
+                                    AND (lease_generation IS NULL OR lease_generation < ?)
+                              )
+                          )
+                        """,
+                        (now_s, reason, BACKFILL_TRIGGER_SOURCE, cutoff_s, int(active_lease_generation)),
+                    )
+                    cur_ev = self._conn.execute(
+                        """
+                        UPDATE events
+                        SET status = 'FAILED',
+                            updated_utc = ?,
+                            error = COALESCE(error, 'worker interrupted while event was PROCESSING')
+                        WHERE status = 'PROCESSING'
+                          AND (updated_utc < ? OR lease_generation IS NULL OR lease_generation < ?)
+                          AND event_id NOT IN (SELECT event_id FROM research_runs WHERE status = 'RUNNING')
+                        """,
+                        (now_s, cutoff_s, int(active_lease_generation)),
+                    )
+                else:
+                    cur_runs = self._conn.execute(
+                        """
+                        UPDATE research_runs
+                        SET status = 'INTERRUPTED',
+                            completed_utc = COALESCE(completed_utc, ?),
+                            no_trade_reason = COALESCE(no_trade_reason, ?)
+                        WHERE status = 'RUNNING' AND started_utc < ? AND trigger_source != ?
+                        """,
+                        (now_s, reason, cutoff_s, BACKFILL_TRIGGER_SOURCE),
+                    )
+                    cur_ev = self._conn.execute(
+                        """
+                        UPDATE events
+                        SET status = 'FAILED', updated_utc = ?
+                        WHERE status = 'PROCESSING'
+                          AND updated_utc < ?
+                          AND event_id NOT IN (SELECT event_id FROM research_runs WHERE status = 'RUNNING')
+                        """,
+                        (now_s, cutoff_s),
+                    )
                 self._conn.execute("COMMIT")
                 return {
                     "recovered_runs": cur_runs.rowcount,
@@ -1351,6 +1586,8 @@ class DeskStore:
             )
             self._conn.execute("COMMIT")
             snap_id = int(cur.lastrowid)
+        if isinstance(snap, dict):
+            snap["snapshot_id"] = f"snap_{snap_id}"
         self.upsert_daily_pnl_from_snapshot(snap)
         return snap_id
 
@@ -1499,6 +1736,7 @@ class DeskStore:
         ccy_info = vals.pop("_currency_info", None) if isinstance(vals, dict) else None
         return {
             "id": row["id"],
+            "snapshot_id": f"snap_{row['id']}",
             "taken_utc": row["taken_utc"],
             "source": row["source"],
             "account": row["account_masked"],
@@ -1635,10 +1873,10 @@ class DeskStore:
                 """
                 INSERT OR IGNORE INTO downtime_exits (
                     outage_id, symbol, entry_order_ref, quantity, avg_cost, reason_code, ny_date,
-                    trigger_utc, trigger_detail, research_id, decision, status, fill_utc, fill_price,
+                    trigger_utc, decision_utc, trigger_detail, research_id, decision, status, fill_utc, fill_price,
                     fill_basis, bars_source, prompt_version, model, close_order_ref, close_status,
-                    created_utc, updated_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source_mode, created_utc, updated_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(row["outage_id"]),
@@ -1649,6 +1887,7 @@ class DeskStore:
                     str(row["reason_code"]),
                     str(row["ny_date"]),
                     _iso(row.get("trigger_utc")),
+                    _iso(row.get("decision_utc")),
                     row.get("trigger_detail"),
                     row.get("research_id"),
                     row.get("decision"),
@@ -1661,6 +1900,7 @@ class DeskStore:
                     row.get("model"),
                     row.get("close_order_ref"),
                     row.get("close_status"),
+                    str(row.get("source_mode") or "backfill"),
                     now_s,
                     now_s,
                 ),
@@ -1669,9 +1909,9 @@ class DeskStore:
 
     _DOWNTIME_EXIT_COLS = frozenset(
         {
-            "entry_order_ref", "quantity", "avg_cost", "trigger_utc", "trigger_detail", "research_id", "decision",
+            "entry_order_ref", "quantity", "avg_cost", "trigger_utc", "decision_utc", "trigger_detail", "research_id", "decision",
             "status", "fill_utc", "fill_price", "fill_basis", "bars_source", "prompt_version", "model",
-            "close_order_ref", "close_status",
+            "close_order_ref", "close_status", "source_mode",
         }
     )
 
@@ -1897,6 +2137,8 @@ class DeskStore:
         cancel_after_utc: dt.datetime | None,
         target_session_date: str | None,
         is_replay: bool = False,
+        source_mode: str | None = None,
+        issue_auth_fn: Callable[[int, Decimal, dict], authz.AuthorizedTradeIntent] | None = None,
     ) -> dict:
         """Atomically evaluate active reservations and reserve BUY cash or SELL qty."""
         now_s = _iso(now_utc) or ""
@@ -2009,7 +2251,7 @@ class DeskStore:
                     }
                     self._insert_risk_tx(res)
                     self._conn.execute("COMMIT")
-                    return {"approved": False, "risk": res, "order": None}
+                    return {"approved": False, "risk": res, "order": None, "intent": None}
 
                 res = {
                     **risk_row,
@@ -2020,7 +2262,59 @@ class DeskStore:
                     "reserved_notional": str(reserved_notional),
                     "reserved_sell_qty": reserved_sell_qty,
                 }
+
+                eff_source = source_mode or ("replay" if is_replay else None)
+                intent: authz.AuthorizedTradeIntent | None = None
+                if issue_auth_fn is not None:
+                    try:
+                        intent = issue_auth_fn(qty, reserved_notional, res)
+                    except authz.AuthorizationError as exc:
+                        rej = {
+                            **risk_row,
+                            "approved": False,
+                            "decision_status": "REJECTED",
+                            "reasons": [str(exc)],
+                            "planned_qty": 0,
+                            "reserved_notional": "0",
+                            "reserved_sell_qty": 0,
+                        }
+                        self._insert_risk_tx(rej)
+                        self._conn.execute("COMMIT")
+                        return {"approved": False, "risk": rej, "order": None, "intent": None}
+                    eff_source = intent.source_mode
+
                 self._insert_risk_tx(res)
+
+                if intent is not None:
+                    rec = intent.to_record()
+                    self._conn.execute(
+                        """
+                        INSERT INTO trade_authorizations (
+                            auth_id, order_ref, intent_key, symbol, action, quantity, order_type, tif,
+                            limit_price, source_mode, config_hash, position_epoch, snapshot_id,
+                            quote_id, risk_check_id, issued_utc, expires_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            rec["auth_id"],
+                            rec["order_ref"],
+                            rec["intent_key"],
+                            rec["symbol"],
+                            rec["action"],
+                            rec["quantity"],
+                            rec["order_type"],
+                            rec["tif"],
+                            rec["limit_price"],
+                            rec["source_mode"],
+                            rec["config_hash"],
+                            rec["position_epoch"],
+                            rec["snapshot_id"],
+                            rec["quote_id"],
+                            rec["risk_check_id"],
+                            rec["issued_utc"],
+                            rec["expires_utc"],
+                        ),
+                    )
 
                 order_row = {
                     "order_ref": order_ref,
@@ -2052,6 +2346,12 @@ class DeskStore:
                     "target_session_date": target_session_date,
                     "messages": [],
                     "is_replay": False,
+                    "source_mode": eff_source,
+                    "auth_id": intent.auth_id if intent is not None else None,
+                    "position_epoch": intent.position_epoch if intent is not None else None,
+                    "snapshot_id": intent.snapshot_id if intent is not None else None,
+                    "quote_id": intent.quote_id if intent is not None else None,
+                    "config_hash": intent.config_hash if intent is not None else None,
                 }
                 self._conn.execute(
                     """
@@ -2060,8 +2360,12 @@ class DeskStore:
                         symbol, action, order_type, tif, quantity, decision_ref_price, limit_price,
                         reserved_notional, broker_order_id, status, filled_qty, remaining_qty,
                         avg_fill_price, created_utc, sent_utc, broker_ack_utc, first_fill_utc,
-                        completed_utc, cancel_after_utc, target_session_date, messages_json, is_replay
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'PENDING_SEND', 0, ?, NULL, ?, NULL, NULL, NULL, NULL, ?, ?, '[]', 0)
+                        completed_utc, cancel_after_utc, target_session_date, messages_json, is_replay,
+                        source_mode, auth_id, position_epoch, snapshot_id, quote_id, config_hash
+                    ) VALUES (
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'PENDING_SEND', 0, ?, NULL, ?,
+                        NULL, NULL, NULL, NULL, ?, ?, '[]', 0, ?, ?, ?, ?, ?, ?
+                    )
                     """,
                     (
                         order_row["order_ref"],
@@ -2083,10 +2387,16 @@ class DeskStore:
                         order_row["created_utc"],
                         order_row["cancel_after_utc"],
                         order_row["target_session_date"],
+                        order_row["source_mode"],
+                        order_row["auth_id"],
+                        order_row["position_epoch"],
+                        order_row["snapshot_id"],
+                        order_row["quote_id"],
+                        order_row["config_hash"],
                     ),
                 )
                 self._conn.execute("COMMIT")
-                return {"approved": True, "risk": res, "order": order_row}
+                return {"approved": True, "risk": res, "order": order_row, "intent": intent}
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise

@@ -60,12 +60,15 @@ source = "ibkr_paper"         # "ibkr_paper" (IB Gateway paper, read-only snapsh
 
 [execution]
 mode = "paper_submit"         # "paper_submit" or "log_only". Live trading does not exist here.
+                              # Legacy `run` and `step` commands are always LOG_ONLY; only `worker` submits orders
+                              # via a verified authz.AuthorizedTradeIntent.
 port = 4002                   # IB Gateway paper. event_desk/ibkr.py refuses every other port and every non-DU account.
 paper_account = ""            # required for paper_submit unless DESK_PAPER_ACCOUNT env var is set (must start with DU)
-max_drawdown_pct = 30         # no new order once net liquidation is this far below first-seen baseline
-                              # (data/desk/paper_baseline.json; delete it to reset). Kill switch: python -m event_desk kill
-extended_hours_enabled = false
-moo_cutoff_minutes_before_open = 5
+max_drawdown_pct = 30         # no new order (BUY or SELL) once net liquidation is this far below first-seen baseline
+                              # (data/desk/paper_baseline.json; delete it to reset). Re-checked right before broker submit.
+                              # Kill switch: python -m event_desk kill
+extended_hours_enabled = false  # off-hours BUY signals never submit uncapped MKT/OPG (MOO); deferred to RTH LMT/DAY
+moo_cutoff_minutes_before_open = 5  # applies to off-hours POSITION_EXIT SELL MKT/OPG only
 moo_proposal_ttl_hours = 18
 
 [intraday]
@@ -93,6 +96,8 @@ kline_scan_seconds = 300
 watch_poll_seconds = 60
 research_timeout_seconds = 120
 research_concurrency = 3      # parallel AI research workers (risk/broker submission stays serialized)
+lease_ttl_seconds = 90        # cross-process worker lease TTL (prevents dual-worker race)
+lease_renew_seconds = 15      # renewed by a dedicated heartbeat thread (own sqlite connection); lease lost -> submits refused, worker exits non-zero
 api_host = "127.0.0.1"
 api_port = 8003
 
@@ -126,7 +131,8 @@ inverse_max_holding_days = 3   # short/inverse 3x ETFs decay rapidly; cap holdin
 eod_exit_minutes_before_close = 15  # last planned day: EOD_EXIT this many minutes before the XNYS close (0 = off; 5-120)
 
 [downtime_backfill]
-enabled = true                # paper/testing only: replay exit triggers missed while the desk was off
+enabled = true                # paper/testing only: offline counterfactual exit replay for missed outage triggers.
+                              # Never creates or submits real broker orders and never overwrites observed trade P&L.
 min_gap_minutes = 10
 
 [ibkr_bars]

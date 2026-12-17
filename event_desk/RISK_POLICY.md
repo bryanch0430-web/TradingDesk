@@ -18,31 +18,48 @@ This document records the exact risk definitions inherited from `event_desk/ibkr
    - Concurrent BUY proposals atomically deduct from `budget` inside SQLite `BEGIN IMMEDIATE` transactions so two proposals cannot spend the same dollars.
 
 3. **No Shorting**
-   - `BUY` is permitted only for symbols in the configured 16-ETF universe (`event_desk/config/desk.toml`).
+   - `BUY` is permitted only for symbols in the configured 26-ETF universe (`event_desk/config/desk.toml`).
    - `SELL` is permitted only up to `held_qty - active_reserved_sell_qty_for_symbol`. Concurrent SELL proposals cannot oversell a holding.
    - `SHORT` is rejected by both schema validation (`event_desk/llm.py`) and the independent risk engine (`event_desk/risk.py`).
 
 4. **30% Drawdown Stop (`max_drawdown_pct = 30`)**
    - **Baseline**: The first-seen `NetLiquidation` recorded once in `data/desk/paper_baseline.json` (delete that file manually to reset the baseline).
    - **Trigger**: `nlv < baseline * (1 - max_drawdown_pct / 100)`.
-   - When triggered, all new orders are blocked until the drawdown recovers or the baseline is manually reset.
-
-6. **Non-USD Base Currency Accounts (e.g., IBHK `HKD`)**
-   - When IBKR `accountSummary` reports values in a non-USD base currency, `event_desk/ibkr.py` looks up `$LEDGER-ExchangeRate` (`currency == "USD"`) from `accountValues` and converts `NetLiquidation`, `AvailableFunds`, `TotalCashValue`, `BuyingPower`, and `GrossPositionValue` into USD so all 16 USD-denominated ETF sizing and 25% caps operate in USD.
-   - If the USD exchange rate is missing or non-positive, `desk` refuses to treat native currency as USD and blocks new orders.
+   - When triggered, **all** order submissions (both `BUY` and `SELL`) are blocked both in `risk.py` and in the pre-submit re-check (`authz.verify_for_submit`) inside `PaperExecutor.submit_order` until the drawdown recovers or the baseline is manually reset.
 
 5. **Kill Switch (`STOP_ORDERS`)**
    - `python -m event_desk kill` writes `data/desk/STOP_ORDERS`; `python -m event_desk unkill` deletes it.
-   - Checked both during risk evaluation and immediately before `PaperExecutor.submit_order` connects/transmits. If enabled after a proposal is approved but before submission, submission is blocked and logged.
+   - Checked both during risk evaluation and immediately before `PaperExecutor.submit_order` connects and again right before `placeOrder`. If enabled after a proposal is approved but before submission, submission is blocked and logged.
 
-## 2. Broker & Account Isolation
+6. **Non-USD Base Currency Accounts (e.g., IBHK `HKD`)**
+   - When IBKR `accountSummary` reports values in a non-USD base currency, `event_desk/ibkr.py` looks up `$LEDGER-ExchangeRate` (`currency == "USD"`) from `accountValues` and converts `NetLiquidation`, `AvailableFunds`, `TotalCashValue`, `BuyingPower`, and `GrossPositionValue` into USD so all 26 USD-denominated ETF sizing and 25% caps operate in USD.
+   - If the USD exchange rate is missing or non-positive, `desk` refuses to treat native currency as USD and blocks new orders.
+
+## 2. Broker & Account Isolation & Single Authorization Gate
 
 - Host is fixed to `127.0.0.1` and port is fixed to `4002` (IB Gateway paper). Any other port raises `BrokerError` before connecting.
 - Every managed account must start with `"DU"`, there must be exactly one managed account, and it must match the configured paper account (`DESK_PAPER_ACCOUNT` env var or `execution.paper_account` in `desk.toml`) when submitting orders.
+- **Single Execution Authorization Gate (`event_desk/authz.py`)**:
+  - `PaperExecutor.submit_order` ONLY accepts an `authz.AuthorizedTradeIntent` issued inside `risk.evaluate_and_reserve` + `store.reserve_and_create_order` (`BEGIN IMMEDIATE` transaction, persisted in `trade_authorizations` and bound via `auth_id` + `source_mode = "live"` on `orders`).
+  - Only `source_mode = "live"` can be authorized; `replay`, `backfill`, `manual`, `log_only`, or raw dicts are unconditionally refused.
+  - Uncapped `BUY MKT/OPG` (`NEXT_SESSION_MOO` on `BUY`) is permanently forbidden by both `risk.py` and `authz.py`; allowed shapes are `("BUY", "LMT", "DAY")`, `("SELL", "LMT", "DAY")`, and `("SELL", "MKT", "OPG")`.
+  - Immediately before connecting to IBKR, `authz.verify_for_submit` re-verifies `STOP_ORDERS`, `drawdown_halted` (fail-closed if unknown), intent expiry, `config_hash` drift, and exact match against the stored `orders` row.
+  - Legacy `run` and `step` pipelines are restricted to `LOG_ONLY`; `ibkr.submit()` is disabled and refuses to transmit orders.
 - Holdings queries use a read-only connection (`CLIENT_ID_READ = 731`). Only `PaperExecutor` opens a writable connection (`CLIENT_ID_TRADE = 732`).
 - The ETF NAV research tool uses its own read-only connection (`CLIENT_ID_NAV = 733`, connect timeout 5 s) under its own lock, so it never blocks or collides with 731 / 732.
 - If IB Gateway is configured in Read-Only API mode (error `321`), `desk` reports `CONNECTED_READONLY_ONLY` and refuses submission without altering Gateway settings.
 - Live trading is impossible; historical replay (`is_replay=True`) and `--no-submit` never invoke `PaperExecutor`.
+
+## 2A. Single-Machine Stability, Worker Lease & SQLite Safety
+
+- **Cross-Process Worker Lease (`event_desk/lease.py`)**:
+  - `DeskWorker` acquires an exclusive lease (`worker_lease` table with `worker_instance_id`, monotonic `lease_generation`, and `lease_expires_utc`, default TTL `90s`, renewed every `15s`) before startup recovery, reconciliation, or event processing. A second concurrent worker refuses to start (`LeaseHeld`).
+  - `PaperExecutor.submit_order` enforces `assert_lease_held` right before broker connect and right before `placeOrder`; losing the lease (`LeaseLost`) halts broker writes immediately.
+- **Startup Order & Crash Recovery (`event_desk/store.py`, `event_desk/worker.py`)**:
+  - On startup, after acquiring the lease, the worker first transitions any non-replay orders left in `PENDING_SEND` to `PENDING_RECONCILE` (never re-sent blindly), marks orphaned `RUNNING` research runs / `PROCESSING` events from prior lease generations as `INTERRUPTED` / `FAILED`, and runs `reconcile_once()` **before** polling news or claiming pending events.
+- **SQLite Durability & Online Backup (`event_desk/sqlite_guard.py`, `event_desk/backup.py`)**:
+  - `DeskStore` applies `PRAGMA synchronous=FULL`, tracks schema migrations via `PRAGMA user_version` (`SCHEMA_VERSION = 1`, fail-closed on newer versions), and logs a startup warning when the Python runtime's SQLite version lacks the WAL-reset fix (`3.51.3+`, `3.50.7+`, `3.44.6+`).
+  - `python -m event_desk backup` uses `sqlite3.Connection.backup()` with `PRAGMA integrity_check`, `PRAGMA foreign_key_check`, and `.sha256` manifest. `python -m event_desk restore` refuses to run while a worker lease is held and unconditionally creates/preserves `STOP_ORDERS` as its first action.
 
 ## 3. Event-Driven Execution Policies
 
@@ -54,18 +71,33 @@ This document records the exact risk definitions inherited from `event_desk/ibkr
      - `SELL`: `limit_price = floor_tick(bid * (1 - limit_slippage_bps / 10000))`
    - Unfilled intraday orders past `cancel_after_seconds` are cancelled during reconciliation (`cancelOrder` only inside `event_desk/ibkr.py` for `desk:` orders).
 
-2. **Pre-Market / After-Hours / Closed News (`extended_hours_enabled = false`)**
-   - AI research runs immediately upon news arrival, but no extended-hours order is sent.
-   - Actionable proposals are marked `DEFERRED` and scheduled for RTH re-validation (`REVALIDATE_RTH`) after the next XNYS RTH open (`revalidate_delay_seconds`), where news age (`<= pre_post_max_news_age_hours`), fresh quote, holdings, and risk are re-evaluated.
+2. **Pre-Market / After-Hours / Closed News & Off-Hours `BUY` Signals (`extended_hours_enabled = false`)**
+   - AI research runs immediately upon arrival, but no extended-hours order and no uncapped `BUY MKT/OPG` (MOO) order is ever sent.
+   - Any off-hours `BUY` proposal (whatever the trigger: `NEWS`, `KLINE_ALERT`, `MTF_SETUP`, `KLINE_WATCH`, `POSITION_EXIT`, `REVALIDATE_RTH`), and any off-hours `SELL` from `NEWS`, `MTF_SETUP`, `KLINE_WATCH` or `REVALIDATE_RTH`, is marked `DEFERRED` (`DEFER_TO_RTH`) and scheduled for RTH re-validation (`REVALIDATE_RTH`) after the next XNYS RTH open (`revalidate_delay_seconds`), where freshness, fresh live quote, holdings, and risk are re-evaluated for a marketable `LMT/DAY`.
+   - **Origin survives re-deferral** (`risk._revalidation_payload`): the first deferral writes `original_event_type`, `original_published_utc`, `original_received_utc` into the payload, and a re-deferral (a `REVALIDATE_RTH` handled off-hours again) writes `first_scheduled_rth_utc`. None of these is ever overwritten. A row without `original_event_type` is treated as `NEWS` if its payload has `news_id`, otherwise as unknown origin.
+   - **Freshness gate** (`risk.revalidation_expiry_reason`), applied to every `REVALIDATE_RTH` `BUY` and `SELL` reaching `INTRADAY_LMT` / `EXTENDED_LMT`, any origin. Any failure records `EXPIRED` and no order:
+     - Age: `now - (event.published_utc or event.received_utc) > pre_post_max_news_age_hours` (the pre-Phase-1 rule, unchanged). The same limit is also measured from the oldest of `original_published_utc`, `original_received_utc`, `published_utc`, `received_utc` in the payload, so a re-deferral never resets the clock. For non-news origins the row's `received_utc` is the deferral time, so the limit runs from the deferral or the original signal, whichever is older. Applies to `NEWS`, `MTF_SETUP`, `KLINE_WATCH` and unknown/legacy origins; not to `KLINE_ALERT` (below).
+     - Scheduled day: NY date of `now` later than the NY date of the earliest `scheduled_rth_utc` / `first_scheduled_rth_utc`.
+     - Fail closed: `published_utc` and `received_utc` both missing, `scheduled_rth_utc` missing, any of these timestamps unparseable, or a `NEWS` origin with no origin time in its payload.
+   - **`KLINE_ALERT` origin exception (only this origin, decided by the user).** A post-close daily K-line alert is deferred around 21:00-22:00Z and revalidated just after the next open (about 14:31Z), about 16.5 h later, so the 16 h news clock would always expire it. Before Phase 1 this signal was an unpriced `MKT/OPG` order, to which the news clock never applied. For a `REVALIDATE_RTH` whose origin is `KLINE_ALERT`:
+     - The age limit does not apply. All fail-closed timestamp checks above still apply.
+     - Valid only on the first scheduled trading day: the NY date of `now` must equal the NY date of the earliest `scheduled_rth_utc` / `first_scheduled_rth_utc` (a first deferral only writes `scheduled_rth_utc`; `first_scheduled_rth_utc` exists only after a re-deferral), and `now` must not be before that scheduled time. A later day, an earlier day, or a time before the schedule records `EXPIRED`. Missing or unparseable schedule records `EXPIRED`.
+     - Never deferred a second time and never sent off-hours (`risk.evaluate_and_reserve`, before the `DEFER_TO_RTH` re-queue): if it is handled outside RTH (pre-market, after the close or an early close, a closed day), or `extended_hours_enabled` would give `EXTENDED_LMT`, it records `EXPIRED`, no new `REVALIDATE_RTH` row is written, and no order is sent. This applies to `BUY` and `SELL` proposals.
+     - Inside RTH it goes through the same `INTRADAY_LMT` path as any other trigger: proposal TTL, fresh live quote (never the alert's close), spread and limit caps, kill switch, drawdown and the atomic reservation.
+     - **`bar_date` rule** (`risk.kline_alert_valid_session`): the only valid session of a `KLINE_ALERT` is the first XNYS trading session after the alert's payload `bar_date` (exchange calendar: weekends, holidays and half-days included; e.g. a 11-25 bar before the 11-26 holiday is valid only on the 11-27 half day). The schedule is set when the event is deferred, which can be days after the bar if the alert sat `PENDING` (worker down, research retried, manual redo), so the schedule alone is not enough. At revalidation the NY date of `now` must equal that session in addition to the scheduled-day checks above. At the first deferral of a `KLINE_ALERT` `BUY`, if the next RTH open is not that session, it records `EXPIRED` instead of deferring (no `REVALIDATE_RTH` row, no order). `bar_date` missing, unparseable or later than now's NY date records `EXPIRED`. `bar_date` is copied unchanged into every `REVALIDATE_RTH` and redo payload.
+     - Known gap (not changed here): a `KLINE_ALERT` first evaluated during RTH goes straight to `INTRADAY_LMT` without the `bar_date` check.
 
-3. **Post-Close Daily K-Line Alerts**
+3. **Off-Hours `SELL` via `NEXT_SESSION_MOO` (`POSITION_EXIT`, `KLINE_ALERT`, other triggers; `SELL` only)**
+   - Which triggers (`risk.evaluate_and_reserve`): an off-hours `SELL` whose trigger is `POSITION_EXIT`, `KLINE_ALERT`, or any trigger not handled in item 2 (`NEWS`, `REVALIDATE_RTH`, `MTF_SETUP`, `KLINE_WATCH` are deferred instead) gets `NEXT_SESSION_MOO`, i.e. `SELL MKT / OPG`. So a post-close K-line alert that leads the AI to sell a held fund sends a `SELL MKT/OPG` for the next session, not a deferred `LMT`. The `KLINE_ALERT` `bar_date` rule in item 2 is not applied to this `SELL` path.
    - Uses `exchange_calendars` (`XNYS`) to find the next valid trading day (`next_moo_session_date`), skipping weekends and US market holidays, and accounting for early-close sessions.
-   - Submits `MKT / OPG` orders only before `moo_cutoff_minutes_before_open` and within `moo_proposal_ttl_hours`.
+   - Submits `SELL MKT / OPG` orders only for `SELL` exits before `moo_cutoff_minutes_before_open` and within `moo_proposal_ttl_hours`. Off-hours `BUY` never takes this path.
 
 4. **Idempotency & Disconnect Handling**
    - Every trading intent has a deterministic `intent_key` (`<root_event_id>:<symbol>:<action>`) and `order_ref` (`desk:<research_id>:<symbol>:<action>`).
    - Duplicate news, worker restarts, or event replays never create a second order for the same `intent_key`.
    - If a disconnect or timeout occurs after `placeOrder`, the order is marked `PENDING_RECONCILE` and reconciled with IBKR open orders and executions before any further action — never blindly re-sent.
+   - Read-only evidence after `placeOrder` (`ibkr._readonly_rejection_of_this_order`): the row becomes `BLOCKED` (terminal, reservation released) only when the evidence is tied to this order (an error whose `reqId` equals its `orderId`, or the trade's own log) and the trade's own status shows it is not working (`Inactive` / `Cancelled` / `ApiCancelled` / `Rejected`) with no fills. A 321 or a "read-only" text for another request, or any doubt, leaves it `PENDING_RECONCILE` with its reservation held.
+   - If processing of an event aborts with an error (not a lost lease), rows of that research never passed to `submit_order` are ended `BLOCKED` if still `PENDING_SEND`; a lost lease (from any thread) stops the worker from claiming further events.
 
 ## 4. AI Decision Guards (before the risk engine)
 
@@ -135,14 +167,14 @@ When the desk or IB Gateway was off, exit rules (stop loss, trailing stop, take 
 
 ### 6.1 Gate
 
-- `[downtime_backfill] enabled` in `desk.toml` is `false` by default. `min_gap_minutes = 10` is the shortest silence that counts as an outage.
-- It also needs `execution.mode` to be `paper_submit` or `log_only`, and the port to be the paper port (4002) (`backfill_rules.backfill_enabled`). Anything else, or a missing key, means nothing runs: no simulation and no close order.
-- Live is out of scope by design. If a live mode is ever added, the backfill must stay off there.
+- `[downtime_backfill] enabled` in `desk.toml` (`true` in current paper/testing config; `min_gap_minutes = 10` is the shortest silence that counts as an outage).
+- It also needs `execution.mode` to be `paper_submit` or `log_only`, and the port to be the paper port (4002) (`backfill_rules.backfill_enabled`). Anything else, or a missing key, means nothing runs.
+- Live is out of scope by design. Backfill simulations are strictly counterfactual (`source_mode = "backfill"`) and can NEVER authorize or trigger broker orders.
 
 ### 6.2 What the simulation does and never does
 
 - For each missed trigger it re-asks the AI the question the live exit monitor would have asked, as of that moment and with only data available then. The replay cut uses closed 5m bars and closed daily sessions, and the quote is the close of the last 5m bar that had ended (bid = ask = last). The research runs as a replay (`is_replay`), one at a time.
-- The simulated fill is the open of the next 5m bar after the decision moment. Decision moment = trigger time plus the research's wall-clock time, at least 60 s. A fill at or after the end of the outage is not recorded; the live desk was back and its own exit stands (`SUPERSEDED_BY_LIVE`). When even the earliest possible decision (trigger + 60 s) could only fill at or after the end of the outage (by the same fill rules: the next 5m bar in regular hours, the next session's open outside them), the AI is not asked at all: the row is `SUPERSEDED_BY_LIVE` with decision `NONE` and says so in `trigger_detail` (ruling R30).
+- The simulated fill is the open of the next 5m bar after the decision moment (`decision_utc <= fill_utc` strictly enforced; time-travel fills raise `ValueError`). Decision moment = trigger time plus the research's wall-clock time, at least 60 s. A fill at or after the end of the outage is not recorded; the live desk was back and its own exit stands (`SUPERSEDED_BY_LIVE`). When even the earliest possible decision (trigger + 60 s) could only fill at or after the end of the outage (by the same fill rules: the next 5m bar in regular hours, the next session's open outside them), the AI is not asked at all: the row is `SUPERSEDED_BY_LIVE` with decision `NONE` and says so in `trigger_detail` (ruling R30).
 - It never sends an order and has no executor. It never writes `orders`, `order_fills`, `position_watermarks`, `risk_checks` or a PENDING `events` row, and it does not touch K-line watches. Its results go only to `downtime_outages` and `downtime_exits` (replay `research_runs` rows are the normal exception).
 - One row per (outage, symbol, reason, New York date). A trigger already done in another outage is skipped, so overlapping windows do not double-count (ruling R21). An entry whose simulated SELL is `APPLIED` in another outage is not simulated again; this outage records a `SKIPPED` row with status `EXIT_RECORDED_ELSEWHERE` that names the other outage (ruling R30). A `SUPERSEDED_BY_LIVE` SELL does not end the entry: the live desk was back and may have kept the position, so a later outage still simulates its later exits.
 - A SELL of another symbol, decided while the AI researched one symbol's trigger, is recorded under that trigger's reason code when the sold symbol has no trigger of its own at that moment; `trigger_detail` then starts "SELL decided in the <SYM> <REASON> research".
@@ -159,40 +191,16 @@ When the desk or IB Gateway was off, exit rules (stop loss, trailing stop, take 
 - Retries (ruling R30). At the worker's first completed reconcile, an outage left `RUNNING` by a previous desk process (a restart mid-run) is set back to `PENDING` and runs again. A `FAILED` or `PARTIAL` outage is re-queued automatically at most 3 times, each at least 1 hour after its last attempt (`retry_count` and `last_retry_utc` on the outage row). A re-run retries only failed researches and symbols that had no bars; finished rows stay. The reconnect snapshot time is kept in `after_from_utc`, so a re-run reads the same after-gap holdings. After the third retry, use the manual command. Outages of the manual command (basis `manual`) are never re-queued by the worker: one still `RUNNING` may be in flight in that process, and a `FAILED` or `PARTIAL` one (cache-only, perhaps `--force`d over up-time) is re-run by hand.
 - Manual: `python -m event_desk backfill --from=<utc> --to=<utc> [--dry-run] [--force]`. It reads cached bars only, opens no IBKR connection and builds no executor. `--dry-run` lists the triggers and writes nothing. It refuses (exit 2) a window that has a CONNECTED snapshot or the heartbeat strictly inside it, because simulating over up-time can close a position the live desk chose to keep; `--force` overrides. The check reads only the latest heartbeat, so a false refusal is possible; `--force` is the way through after checking the window by hand.
 
-### 6.4 The close order (the only order path)
+### 6.4 Automatic Close Orders Disabled (Phase 1 P0 Hardening)
 
-The history should match IBKR, so the real shares of an applied simulated exit are closed. The live worker sends this order on its exit poll, never the simulation thread and never the AI. It is sent only when all of these hold:
-
-- `execution.mode` is exactly `paper_submit` (not `log_only`), the worker's submit is armed (not `--no-submit`, executor present), and the configured account starts with `DU`.
-- The kill switch is off (`STOP_ORDERS` also blocks this SELL).
-- The latest holdings snapshot is CONNECTED, writable, from the paper port and 0 to 120 s old.
-
-What it sends depends on the time of the pass (ruling R32, replacing the regular-hours wait of R23/R26; the user asked to sell at once after the backfill, 「補登之後即刻賣」):
-
-- XNYS regular hours (desk calendar, half days included): at once, one marketable `LMT` / `DAY` SELL built as the desk's own `INTRADAY_LMT` exits (`risk.py`). The live quote must be available, not delayed, have bid, ask and time, be at most `intraday.max_quote_age_seconds` old (default 15) and have a spread of at most `intraday.max_spread_bps` (default 50). Limit = bid less `intraday.limit_slippage_bps` (default 25), rounded down to the cent (`risk._limit_price`). Like those exits it carries `cancel_after_seconds` (default 90): reconcile cancels it if it has not filled by then. With no usable quote nothing is sent and nothing changes on the row; one log line per row per session, and the next pass (about 20 s later) tries again. The desk never sends a regular-hours `MKT` order. No limit is sent in the last 5 minutes before the session close (half days included, ruling R35): that window waits, and the pass after the close sends the next-session `OPG`.
-- Between today's MOO cutoff (09:25 New York) and the open: nothing is sent. IBKR is given no session date with `OPG`, so such an order could still hit today's auction or be rejected; at 09:30 the regular-hours rule applies.
-- Before today's MOO cutoff, after the close and on non-trading days: one `MKT` / `OPG` SELL for the next session, as before.
-
-Quantity = the still-unmatched simulated quantity, capped at held minus SELLs already working (desk orders and broker open orders), rounded down; below 1 share nothing is sent. Intent key `backfill_close:<row id>` and order ref `desk:<research_id>:<SYM>:SELL`, so reconciliation recognises it. The `risk_checks` row is `APPROVED` with reason `BACKFILL_CLOSE`; its policy is `INTRADAY_LMT` (with the quote snapshot) or `NEXT_SESSION_MOO`. At most 8 per pass (`MAX_ORDERS_PER_RUN`); the rest wait for the next pass.
-
-A new close for the same row is sent automatically only when the row's previous close ended in one of two ways (rulings R33, R34, R38): `CANCELLED` by the desk's own cancel-after, confirmed by IBKR (reconcile's message "intraday order expired and cancelled"), or `REJECTED` before it reached IBKR (no broker order id and never sent, for example a contract that could not be qualified). A partial fill does not stop it: the new close is sized from the still-unmatched quantity. It has intent key `backfill_close:<row id>:<n>` and order ref `desk:<research_id>:<SYM>:SELL:<n>` (n = 2, 3); there are at most 3 close orders per row in all, and never while one of the row's close orders is active. Any other end stops the row's closes with one "check by hand" log line: a cancel by anyone else (for example in TWS), `RECONCILE_NOT_FOUND`, a `REJECTED` that IBKR acknowledged (IBKR `Inactive` maps to `REJECTED` and may still be working; the holdings snapshot connects read-only as another client and never lists the desk's own orders, so nothing at sizing would see it), `EXPIRED` and `BLOCKED`. So does the end of the third close. `FILLED` needs nothing more. Before a new close is sent, two checks must pass (ruling R39). First, the holdings snapshot must be taken after the previous close ended. Second, IBKR's held quantity must equal the quantity held when the previous close was sent, plus the desk's recorded fills of the symbol since that snapshot (SELL minus, BUY plus). The held quantity at send is kept as `held_qty`, with the snapshot's `taken_utc`, in that close's `risk_checks` `account_snapshot`. Fewer shares means a fill the desk never recorded, and a new close could then sell another lot: nothing is sent and the log says "check by hand". The check repeats on every pass. The same intent is never created twice (duplicate-intent check). Each row uses a fresh clock reading for its snapshot age, timing and `cancel_after`. At most 2 quote fetches are made per pass; other rows wait for the next pass (ruling R40).
-
-Held back with a log line "held back, check by hand" (nothing is sent):
-
-- a desk BUY of the symbol filled after the simulated exit (the shares may be a new trade);
-- the simulated exit is older than 5 sessions;
-- the unmatched quantity is more than the shares held (an unrecorded sell?).
-
-An order still `PENDING_SEND` 60 s after creation (interrupt, hard kill, failed write) is moved to `PENDING_RECONCILE`. So is a close limit still `PRE_SUBMITTED`, `SUBMITTED` or `PARTIALLY_FILLED` 60 s after its `cancel_after` (ruling R37). IBKR drops a cancelled, expired or rejected order from `openTrades`, and reconcile only resolves gone orders that are `PENDING_RECONCILE`. Without this rule, a cancel confirmed late, a cancel in TWS or an end-of-day expiry would keep the shares reserved against live SELLs. Reconcile then finds the order at IBKR (and sets its live status again) or marks it `RECONCILE_NOT_FOUND`, which frees the reserved shares; it is never re-sent, and `RECONCILE_NOT_FOUND` is not retried. This runs even when the backfill is switched off, so a stuck close cannot keep live SELLs of the symbol blocked.
-
-The 30% drawdown stop does not block a close: it only reduces exposure (ruling R24). The kill switch still does.
+- Automatic broker close-order creation from simulated `downtime_exits` rows (`send_backfill_closes_once`) is **disabled**.
+- Simulated outage exits never create or submit real `PaperExecutor` orders. Upon reconnect, any open real position is evaluated solely by the live exit monitor using live quotes/bars and `AuthorizedTradeIntent`.
+- `send_backfill_closes_once` only syncs statuses and recovers stuck `PENDING_SEND` / expired `LMT` pre-existing close orders to `PENDING_RECONCILE` so legacy reservations release cleanly.
 
 ### 6.5 What counts in 交易紀錄
 
-- Each applied simulated exit counts as a SELL at the simulated fill, labelled "系統關閉 · AI 模擬補登". The trade shows the outage window, reason and fill basis.
-- The later real sell of the same shares (the close order above, or a manual sell) is matched first in first out and shown under the trade as not counted, so profit is not counted twice. Real BUYs after the simulated exit stay counted and open a new trade. A real SELL that was already working when the outage began is not matched.
-- If the broker still holds part of the simulated quantity, the trade shows the quantity still held, and the QTY_MISMATCH check uses holdings less that quantity.
-- Past day rows and cumulative P&L change after a backfill runs. The summary carries `includes_backfill`. Net-liquidation change (including interest and commissions) will not match the trade total.
+- The primary `/api/desk/trades` view reflects **observed real IBKR fills only** (`fills` from `order_fills`). Simulated `downtime_exits` rows never replace real SELL fills (real SELLs are never marked `counted: False`) and never close still-held IBKR positions in the observed trade ledger.
+- Counterfactual simulation rows remain stored in `downtime_exits` (`source_mode = "backfill"`, `decision_utc`) for offline outage impact review.
 
 ### 6.6 Known limits
 

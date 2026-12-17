@@ -253,6 +253,7 @@ def test_scenario1_intraday_amd_news_only_buy_and_hold(tmp_path, monkeypatch):
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
         md = MarketDataService(
             store=store,
@@ -418,6 +419,7 @@ def test_scenario2_duplicate_news_restart_and_disconnect_reconcile_no_second_ord
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
         md1 = MarketDataService(store=store1, quote_fetcher=ex1.fetch_quote, daily_bars_override=bars_map)
         w1 = worker.DeskWorker(
@@ -473,6 +475,7 @@ def test_scenario2_duplicate_news_restart_and_disconnect_reconcile_no_second_ord
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
         md2 = MarketDataService(store=store2, quote_fetcher=ex2.fetch_quote, daily_bars_override=bars_map)
         w2 = worker.DeskWorker(
@@ -640,9 +643,12 @@ def test_scenario3_competing_budget_stale_quote_bad_account_and_post_approval_ki
             ib_factory=lambda: ib_never,
             clock=clock,
             kill_switch_path=kill_file,
+            baseline_path=tmp_path / "baseline.json",
+            cfg=cfg,
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
-        blocked_res = ex.submit_order(out1["orders"][0], store)
+        blocked_res = ex.submit_order(out1["intents"][0], store)
         assert ib_never.placed == []
         assert blocked_res["status"] == "BLOCKED"
         assert "STOP_ORDERS" in blocked_res["messages"][0]
@@ -664,6 +670,7 @@ def test_scenario3b_premarket_defer_revalidation_and_postclose_holiday_moo(tmp_p
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
         md = MarketDataService(store=store, quote_fetcher=ex.fetch_quote, daily_bars_override=bars_map)
         buy_reply = json.dumps(
@@ -742,6 +749,7 @@ def test_scenario4_partial_and_full_fill_chart_markers_and_decision_traceability
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
         md = MarketDataService(
             store=store,
@@ -983,57 +991,56 @@ def test_scenario5_historical_replay_no_future_leakage_and_no_external_orders(tm
 
 
 def test_extra_kline_moo_timeout_insufficient_data_and_readonly_321(tmp_path, monkeypatch):
-    """Covers post-close K-line MKT/OPG without news, AI timeout/INSUFFICIENT_DATA, and IBKR 321 read-only block."""
+    """Post-close K-line BUY defers to RTH LMT/DAY (never BUY MKT/OPG), INSUFFICIENT_DATA, and IBKR 321 read-only block."""
     cfg = _setup_cfg(tmp_path, monkeypatch)
     # 2026-12-07 22:00 UTC = 17:00 ET (post-close)
     clock = FakeClock(dt.datetime(2026, 12, 7, 22, 0, 0, tzinfo=dt.timezone.utc))
     bars_map = _universe_bars()
-    last_b = bars_map["UPRO"][-1]
-    next_d = last_b.d + dt.timedelta(days=1)
-    while next_d.weekday() >= 5:
-        next_d += dt.timedelta(days=1)
+    # the alert bar is the session that just closed (a K-line BUY is valid only on the first session after its bar)
+    next_d = dt.date(2026, 12, 7)
+    assert next_d > bars_map["UPRO"][-1].d
     bars_map["UPRO"].append(Bar(next_d, D("40.00"), D("45.00"), D("39.90"), D("44.50"), D("500000")))
 
     with store_mod.DeskStore(tmp_path / "extra.db") as store:
-        ib = MockIB()
+        ib = MockIB(quote_by_sym={"UPRO": (D("44.48"), D("44.50"), D("44.50"))})
         ex = ibkr.PaperExecutor(
             port=4002,
             expected_account="DU1234567",
             ib_factory=lambda: ib,
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
+            baseline_path=tmp_path / "baseline.json",
+            cfg=cfg,
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
         md = MarketDataService(store=store, quote_fetcher=ex.fetch_quote, daily_bars_override=bars_map)
+        upro_buy_reply = json.dumps(
+            {
+                "final": {
+                    "outcome": "OK",
+                    "market_view": "UPRO 20d breakout",
+                    "decisions": [
+                        {
+                            "symbol": "UPRO",
+                            "action": "BUY",
+                            "size_pct": 10,
+                            "holding_days": 2,
+                            "stop_pct": 5,
+                            "conviction": 0.7,
+                            "evidence": ["BREAKOUT_20D"],
+                            "rationale": "Breakout on volume",
+                        }
+                    ],
+                }
+            }
+        )
         w = worker.DeskWorker(
             cfg=cfg,
             store=store,
             market_data=md,
             executor=ex,
-            llm_caller=_scripted_llm(
-                [
-                    json.dumps(
-                        {
-                            "final": {
-                                "outcome": "OK",
-                                "market_view": "UPRO 20d breakout",
-                                "decisions": [
-                                    {
-                                        "symbol": "UPRO",
-                                        "action": "BUY",
-                                        "size_pct": 10,
-                                        "holding_days": 2,
-                                        "stop_pct": 5,
-                                        "conviction": 0.7,
-                                        "evidence": ["BREAKOUT_20D"],
-                                        "rationale": "Breakout on volume",
-                                    }
-                                ],
-                            }
-                        }
-                    )
-                ]
-            ),
+            llm_caller=_scripted_llm([upro_buy_reply, upro_buy_reply]),
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
             baseline_path=tmp_path / "baseline.json",
@@ -1041,8 +1048,15 @@ def test_extra_kline_moo_timeout_insufficient_data_and_readonly_321(tmp_path, mo
         scan = w.scan_kline_alerts_once(symbols=["UPRO"])
         assert len(scan["events_created"]) == 1
         proc = w.process_pending_events()
-        assert len(proc) == 1 and len(ib.placed) == 1
-        assert (ib.placed[0][1].orderType, ib.placed[0][1].tif) == ("MKT", "OPG")
+        assert len(proc) == 1
+        assert proc[0]["risk"]["deferred"] is True
+        assert ib.placed == []  # Off-hours BUY NEVER sends MKT/OPG!
+
+        # Advance into next RTH open + 60s -> revalidates and submits LMT/DAY
+        clock.now = dt.datetime(2026, 12, 8, 14, 32, 0, tzinfo=dt.timezone.utc)
+        proc_rth = w.process_pending_events()
+        assert len(proc_rth) == 1 and len(ib.placed) == 1
+        assert (ib.placed[0][1].orderType, ib.placed[0][1].tif) == ("LMT", "DAY")
 
         # INSUFFICIENT_DATA outcome & read-only Gateway 321 block
         w.llm_caller = _scripted_llm(
@@ -1083,44 +1097,35 @@ def test_extra_kline_moo_timeout_insufficient_data_and_readonly_321(tmp_path, mo
             ib_factory=lambda: ib_ro,
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
+            baseline_path=tmp_path / "baseline.json",
+            cfg=cfg,
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
-        store.reserve_and_create_order(
-            risk_row={
-                "risk_id": "rk_ro321",
-                "research_id": "res_ro321",
-                "event_id": "ev_ro321",
-                "intent_key": "ro321:UPRO:BUY",
-                "symbol": "UPRO",
-                "action": "BUY",
-                "execution_policy": "NEXT_SESSION_MOO",
-                "checked_utc": clock(),
-                "reasons": [],
+        rk_ro = risk.evaluate_and_reserve(
+            research_run={"research_id": "res_ro321", "status": "OK", "started_utc": clock().isoformat(timespec="seconds")},
+            event={"event_id": "ev_ro321", "event_type": "NEWS", "payload": {}},
+            proposals=[{"symbol": "UPRO", "action": "BUY", "size_pct": 10, "holding_days": 1, "stop_pct": 5}],
+            holdings_snapshot={
+                "source": "ibkr_paper",
+                "account": "DU****567",
+                "account_exact": "DU1234567",
+                "port": 4002,
+                "readonly_only": False,
+                "taken_utc": clock().isoformat(timespec="seconds"),
+                "values": {"NetLiquidation": "100000", "AvailableFunds": "50000"},
+                "positions": [],
+                "open_orders": [],
             },
-            intent_key="ro321:UPRO:BUY",
-            order_ref="desk:res_ro321:UPRO:BUY",
-            account_masked="DU****567",
-            port=4002,
-            symbol="UPRO",
-            action="BUY",
-            order_type="MKT",
-            tif="OPG",
-            sizing_price=D("40"),
-            decision_ref_price=D("40"),
-            limit_price=None,
-            nlv=D("100000"),
-            available_funds=D("50000"),
-            held_qty=D("0"),
-            broker_open_orders=[],
-            requested_size_pct=D("10"),
-            proposed_qty=None,
-            max_symbol_pct=25,
-            max_total_buy_pct=100,
+            market_data=md,
+            store=store,
+            cfg=cfg,
             now_utc=clock(),
-            cancel_after_utc=None,
-            target_session_date="2026-12-08",
+            kill_switch_path=tmp_path / "STOP_ORDERS",
+            baseline_path=tmp_path / "baseline.json",
         )
-        ro_res = ex_ro.submit_order(store.get_order("desk:res_ro321:UPRO:BUY"), store)
+        assert len(rk_ro["intents"]) == 1
+        ro_res = ex_ro.submit_order(rk_ro["intents"][0], store)
         assert ro_res["status"] == "BLOCKED" and "唯讀" in ro_res["messages"][0]
 
 
@@ -1448,7 +1453,7 @@ def test_llm_anthropic_and_poe_api_providers_and_auto_resolution(monkeypatch):
 
     # Default config uses claude_cli first as configured
     cfg = settings.load()
-    for k in (*llm.ANTHROPIC_KEY_ENVS, *llm.POE_KEY_ENVS):
+    for k in (*llm.ANTHROPIC_KEY_ENVS, *llm.POE_KEY_ENVS, *llm.DEEPSEEK_KEY_ENVS, *llm.QWEN_KEY_ENVS):
         monkeypatch.delenv(k, raising=False)
     default_info = llm.active_provider_info(cfg)
     assert default_info["configured_mode"] == "claude_cli"
@@ -1497,7 +1502,7 @@ def test_local_env_loader_and_worker_fail_fast_without_api_key(tmp_path, monkeyp
     os.environ.pop("DESK_TEST_TWO", None)
 
     # Worker fail-fast check in "api" mode: no API keys -> exit 2, .env template created, PENDING event untouched
-    for k in (*llm.ANTHROPIC_KEY_ENVS, *llm.POE_KEY_ENVS):
+    for k in (*llm.ANTHROPIC_KEY_ENVS, *llm.POE_KEY_ENVS, *llm.DEEPSEEK_KEY_ENVS, *llm.QWEN_KEY_ENVS):
         monkeypatch.delenv(k, raising=False)
     real_cfg = settings.load()
     api_cfg = {**real_cfg, "llm": {**real_cfg["llm"], "provider": "api"}}
@@ -1687,6 +1692,7 @@ def test_mtf_worker_scanner_ai_tool_risk_and_chart_api(tmp_path, monkeypatch):
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
         md = MarketDataService(
             store=store,
@@ -2695,6 +2701,7 @@ def test_market_data_alpaca_quote_fallback_works_with_risk_and_replay_guard(tmp_
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
         fb_calls = {"n": 0}
         fresh_q = Quote(
@@ -3137,6 +3144,7 @@ def test_parallel_research_workers_run_concurrently_and_serialize_risk_budget(tm
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
         md = MarketDataService(
             store=store,
@@ -3231,6 +3239,7 @@ def test_kline_alert_rth_uses_intraday_lmt_and_zero_tool_buy_blocked(tmp_path, m
             clock=clock,
             kill_switch_path=tmp_path / "STOP_ORDERS",
             wait_seconds=0,
+            lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
         md = MarketDataService(store=store, quote_fetcher=ex.fetch_quote, daily_bars_override=bars_map)
 

@@ -13,11 +13,15 @@ python -m event_desk quote <SYMBOL>
 python -m event_desk replay --from=YYYY-MM-DD --to=YYYY-MM-DD
     offline point-in-time historical replay (never submits external orders)
 python -m event_desk run   [--no-llm] [--force-llm] [--no-news] [--offline] [--manual] [--no-submit]
-    legacy batch pipeline (daily bars -> alerts -> news -> agent -> MKT/OPG -> HTML report)
+    legacy batch pipeline (log-only; external order submission disabled)
 python -m event_desk step <decision_id> --reply-file=PATH [--no-submit]
-    apply one model reply to a waiting manual decision
+    apply one model reply to a waiting manual decision (log-only; external order submission disabled)
 python -m event_desk backfill --from=<utc> --to=<utc> [--dry-run] [--force]
     paper/testing only: simulate the exits missed during a desk outage from cached bars (no IBKR, no orders)
+python -m event_desk backup [--dest=DIR]
+    online consistent SQLite backup (safe while worker/API run; verifies integrity + SHA-256)
+python -m event_desk restore <BACKUP_DB> [--force]
+    restore SQLite backup while desk is stopped (preserves/creates STOP_ORDERS kill switch)
 python -m event_desk holdings      print the IBKR paper snapshot (read-only connection)
 python -m event_desk kill          create the kill-switch file: no order is sent until `python -m event_desk unkill`
 python -m event_desk unkill
@@ -29,8 +33,9 @@ import datetime as dt
 import json
 import sys
 from decimal import Decimal
+from pathlib import Path
 
-from event_desk import agent, alpaca, api, backfill, book, data, ibkr, kline, llm, mtf, news, replay, report, settings
+from event_desk import agent, alpaca, api, backfill, backup, book, data, ibkr, kline, lease, llm, mtf, news, replay, report, settings
 from event_desk import store as store_mod
 from event_desk import worker as worker_mod
 from event_desk.market_data import MarketDataService, bars_cooldown_minutes
@@ -73,28 +78,15 @@ def load_holdings(cfg: dict, offline: bool, last_close: dict, out=print) -> dict
 
 
 def finalize(folder, rec: dict, cfg: dict, no_submit: bool, out=print) -> dict:
-    """After a final decision: plan and send paper orders (if enabled), then rewrite the report."""
-    ctx = agent.load_context(folder)
-    orders = {"mode": ctx["execution"], "planned": [], "skipped": [], "results": [], "error": None}
-    actionable = [d for d in rec.get("decisions", []) if d["action"] in ("BUY", "SELL")]
-    if ctx["execution"] != "PAPER_SUBMIT":
-        orders["error"] = ctx.get("execution_note") or "log only"
-    elif no_submit:
-        orders["error"] = "--no-submit: no order sent"
-    elif rec["status"] != "OK":
-        orders["error"] = "decision failed: no order sent"
-    elif not actionable:
-        orders["error"] = "no BUY or SELL decision: no order sent"
-    else:
-        try:
-            snap = ibkr.snapshot(int(cfg["execution"]["port"]))
-            ibkr.check_drawdown(snap, int(cfg["execution"]["max_drawdown_pct"]))
-            last_close = {s["symbol"]: Decimal(str(s["features"]["close"])) for s in ctx["universe"]}
-            planned, skipped = ibkr.plan_orders(actionable, snap, last_close, set(ctx["symbols"]), llm.MAX_TOTAL_BUY_PCT, ctx["max_position_pct"])
-            orders.update(planned=planned, skipped=skipped)
-            orders["results"] = ibkr.submit(planned, ctx["decision_id"], int(cfg["execution"]["port"]))
-        except ibkr.BrokerError as exc:
-            orders["error"] = str(exc)
+    """After a final decision: legacy run/step stays log-only (never submits broker orders), then rewrites the report."""
+    agent.load_context(folder)
+    orders = {
+        "mode": "LOG_ONLY",
+        "planned": [],
+        "skipped": [],
+        "results": [],
+        "error": "legacy run/step order submission is disabled (log_only); use event_desk worker",
+    }
     (folder / "orders.json").write_text(json.dumps(orders, ensure_ascii=False, indent=1), encoding="utf-8")
     for r in orders["results"]:
         out(f"  paper order {r['action']} {r['quantity']} {r['symbol']} MKT/OPG: {r['status']}")
@@ -178,17 +170,8 @@ def run(argv: list[str], out=print) -> int:
     ]
     sym_docs = _decimals_to_str(sym_docs)
 
-    execution, exe_note = "LOG_ONLY", None
-    if cfg["execution"]["mode"] != "paper_submit":
-        exe_note = "execution mode is log_only in desk.toml"
-    elif holdings["source"] != "ibkr_paper":
-        exe_note = "holdings are not from the IBKR paper account, so no order is sent"
-    elif ibkr.KILL_SWITCH.exists():
-        exe_note = "kill switch is on (data/desk/STOP_ORDERS)"
-    elif "--no-submit" in flags:
-        exe_note = "--no-submit"
-    else:
-        execution = "PAPER_SUBMIT"
+    execution = "LOG_ONLY"
+    exe_note = "legacy run/step order submission is disabled (log_only); use event_desk worker"
 
     decision_id = f"{as_of}_{now.strftime('%H%M%S')}"
     doc = {
@@ -298,7 +281,14 @@ def step_cmd(argv: list[str], out=print) -> int:
 def _build_worker_deps(cfg: dict, store: store_mod.DeskStore, offline_news: bool = False):
     port = int(cfg.get("execution", {}).get("port", ibkr.PAPER_PORT))
     expected_acct = settings.configured_paper_account(cfg)
-    executor = ibkr.PaperExecutor(port=port, expected_account=expected_acct, bars_timeout_seconds=ibkr.bars_timeout_seconds(cfg))
+    executor = ibkr.PaperExecutor(
+        port=port,
+        expected_account=expected_acct,
+        cfg=cfg,
+        baseline_path=ibkr.BASELINE,
+        max_drawdown_pct=int(cfg.get("execution", {}).get("max_drawdown_pct", 30)),
+        bars_timeout_seconds=ibkr.bars_timeout_seconds(cfg),
+    )
     allow_yf = bool(cfg.get("mtf", {}).get("allow_yfinance_fallback", True))
     fb_q, fb_1m, fb_tf = alpaca.make_fallbacks(cfg, yf_fallback=mtf.fetch_yf_bars if allow_yf else None)
     market_data = MarketDataService(
@@ -346,6 +336,8 @@ def worker_cmd(argv: list[str], out=print) -> int:
             )
         return 2
     with store_mod.DeskStore(settings.DB_PATH) as store:
+        if store.sqlite_runtime.wal_fix != "FIXED":
+            out(f"WARNING: {store.sqlite_runtime.message}")
         store.migrate_legacy_files(cfg)
         executor, market_data, client = _build_worker_deps(cfg, store, offline_news=no_news)
         w = worker_mod.DeskWorker(
@@ -358,36 +350,59 @@ def worker_cmd(argv: list[str], out=print) -> int:
         )
         out(f"Research workers: {w.effective_concurrency()}")
         if once:
-            stale_secs = max(300, int(cfg.get("worker", {}).get("research_timeout_seconds", 120)) * 2)
-            rec_orph = store.recover_stale_running_runs(settings.utcnow(), stale_seconds=stale_secs)
-            if rec_orph["recovered_runs"] or rec_orph["recovered_events"]:
-                out(f"Recovered stale runs: {rec_orph['recovered_runs']} runs, {rec_orph['recovered_events']} events")
-            pr_res = w.refresh_daily_prices_once()
-            out(f"Prices refresh (to {pr_res['target']}): {len(pr_res['updated'])} updated")
-            if not no_news:
-                poll_res = w.poll_news_once(include_massive=client is not None)
-                sec_res = w.poll_sec_edgar_once()
-                fh_res = w.poll_finnhub_once()
-                out(
-                    f"News poll: {poll_res['new_items']} RSS/Massive, "
-                    f"{sec_res['new_items']} SEC-8K, {fh_res['new_items']} Finnhub"
-                )
-            kl_res = w.scan_kline_alerts_once()
-            out(f"K-line scan: {kl_res['scanned']} symbols, {len(kl_res['events_created'])} alerts")
-            mtf_res = w.scan_mtf_setups_once()
-            out(f"MTF scan: {mtf_res['scanned']} symbols, {len(mtf_res['events_created'])} setups")
-            max_pend_h = float(cfg.get("news", {}).get("max_pending_news_age_hours", 4))
-            if max_pend_h > 0:
-                exp_n = store.expire_stale_pending_news(settings.utcnow(), max_age_hours=max_pend_h)
-                if exp_n:
-                    out(f"Expired stale pending news: {exp_n}")
-            proc = w.process_pending_events(no_submit=no_submit)
-            rec = w.reconcile_once()
-            out(f"Processed {len(proc)} events; reconcile: {rec}")
-            return 0
+            try:
+                w.acquire_lease()
+            except lease.LeaseHeld as exc:
+                out(f"Error: {exc}")
+                return 2
+            try:
+                w.start_lease_heartbeat()  # A2: renewed from its own thread for the whole --once pass
+                stale_secs = agent.stale_cutoff_seconds(cfg)
+                rec_ord = store.recover_uncertain_orders(w.clock(), grace_seconds=0)
+                if rec_ord["recovered_orders"]:
+                    out(f"Moved uncertain PENDING_SEND orders to PENDING_RECONCILE: {rec_ord['recovered_orders']}")
+                gen = w.active_lease.lease_generation if w.active_lease else None
+                rec_orph = store.recover_stale_running_runs(w.clock(), stale_seconds=stale_secs, active_lease_generation=gen)
+                if rec_orph["recovered_runs"] or rec_orph["recovered_events"]:
+                    out(f"Recovered stale runs: {rec_orph['recovered_runs']} runs, {rec_orph['recovered_events']} events")
+                rec_first = w.reconcile_once()
+                out(f"Startup reconcile: {rec_first}")
+                pr_res = w.refresh_daily_prices_once()
+                out(f"Prices refresh (to {pr_res['target']}): {len(pr_res['updated'])} updated")
+                if not no_news:
+                    poll_res = w.poll_news_once(include_massive=client is not None)
+                    sec_res = w.poll_sec_edgar_once()
+                    fh_res = w.poll_finnhub_once()
+                    out(
+                        f"News poll: {poll_res['new_items']} RSS/Massive, "
+                        f"{sec_res['new_items']} SEC-8K, {fh_res['new_items']} Finnhub"
+                    )
+                kl_res = w.scan_kline_alerts_once()
+                out(f"K-line scan: {kl_res['scanned']} symbols, {len(kl_res['events_created'])} alerts")
+                mtf_res = w.scan_mtf_setups_once()
+                out(f"MTF scan: {mtf_res['scanned']} symbols, {len(mtf_res['events_created'])} setups")
+                max_pend_h = float(cfg.get("news", {}).get("max_pending_news_age_hours", 4))
+                if max_pend_h > 0:
+                    exp_n = store.expire_stale_pending_news(w.clock(), max_age_hours=max_pend_h)
+                    if exp_n:
+                        out(f"Expired stale pending news: {exp_n}")
+                w.raise_if_lease_lost()
+                proc = w.process_pending_events(no_submit=no_submit)
+                w.raise_if_lease_lost()
+                rec = w.reconcile_once()
+                out(f"Processed {len(proc)} events; reconcile: {rec}")
+                return 0
+            except lease.LeaseLost as exc:
+                out(f"Error: {exc}")
+                return 2
+            finally:
+                w.release_lease()
         out("Starting event-driven desk worker (Ctrl+C to stop)...")
         try:
             w.run_forever(once=False, no_submit=no_submit)
+        except (lease.LeaseHeld, lease.LeaseLost) as exc:
+            out(f"Error: {exc}")
+            return 2
         except KeyboardInterrupt:
             out("Worker stopped.")
         return 0
@@ -412,6 +427,19 @@ def reconcile_cmd(out=print) -> int:
     cfg = settings.load()
     settings.ensure_dirs()
     with store_mod.DeskStore(settings.DB_PATH) as store:
+        # A7: a running worker owns reconciliation (and may cancel orders); never run a second, lease-less reconciler
+        cur = store.current_worker_lease()
+        if cur and cur.get("released_utc") is None:
+            try:
+                live = settings.parse_utc(cur["lease_expires_utc"]) > settings.utcnow()
+            except Exception:
+                live = True  # unreadable lease: assume a worker is running
+            if live:
+                out(
+                    f"Refused reconcile: worker lease held by {cur.get('worker_instance_id')} "
+                    f"(pid={cur.get('pid')}) until {cur.get('lease_expires_utc')}. The running worker reconciles; stop it first."
+                )
+                return 2
         executor = ibkr.PaperExecutor(
             port=int(cfg["execution"]["port"]),
             expected_account=settings.configured_paper_account(cfg),
@@ -448,6 +476,14 @@ def status_cmd(out=print) -> int:
                     "research_concurrency": int(cfg.get("worker", {}).get("research_concurrency", 3)),
                     "env_file": str(settings.ENV_FILE),
                     "env_file_exists": settings.ENV_FILE.exists(),
+                    "sqlite_runtime": {
+                        "version": store.sqlite_runtime.version,
+                        "wal_fix": store.sqlite_runtime.wal_fix,
+                        "journal_mode": store.sqlite_runtime.journal_mode,
+                        "synchronous": store.sqlite_runtime.synchronous,
+                        "message": store.sqlite_runtime.message,
+                    },
+                    "worker_lease": store.current_worker_lease(),
                     "latest_holdings_snapshot": snap,
                     "active_orders": len(open_orders),
                 },
@@ -456,6 +492,80 @@ def status_cmd(out=print) -> int:
             )
         )
         return 0
+
+
+def backup_cmd(argv: list[str], out=print) -> int:
+    dest_raw = next((a.split("=", 1)[1] for a in argv if a.startswith("--dest=")), None)
+    dest_dir = Path(dest_raw) if dest_raw else (settings.DATA / "backups")
+    settings.ensure_dirs()
+    try:
+        res = backup.online_backup(settings.DB_PATH, dest_dir, now_utc=settings.utcnow())
+    except backup.BackupError as exc:
+        out(f"Backup failed: {exc}")
+        return 1
+    out(
+        json.dumps(
+            {
+                "backup_db": str(res.path),
+                "sha256": res.sha256,
+                "page_count": res.page_count,
+                "user_version": res.user_version,
+                "integrity_ok": res.integrity_ok,
+            },
+            ensure_ascii=False,
+            indent=1,
+        )
+    )
+    return 0
+
+
+def restore_cmd(argv: list[str], out=print) -> int:
+    positional = [a for a in argv if not a.startswith("--")]
+    if not positional:
+        out("usage: python -m event_desk restore <BACKUP_DB> [--force]")
+        return 2
+    backup_db = Path(positional[0])
+    force = "--force" in set(argv)
+    now = settings.utcnow()
+    if settings.DB_PATH.exists():
+        with store_mod.DeskStore(settings.DB_PATH) as store:
+            cur = store.current_worker_lease()
+        if cur and cur.get("released_utc") is None:
+            try:
+                exp = settings.parse_utc(cur["lease_expires_utc"])
+                if exp > now:
+                    out(
+                        f"Refused restore: worker lease held by {cur['worker_instance_id']} "
+                        f"(pid={cur.get('pid')}) until {cur['lease_expires_utc']}. Stop worker first."
+                    )
+                    return 2
+            except Exception:
+                out("Refused restore: existing worker lease is unreadable; stop worker first.")
+                return 2
+    try:
+        res = backup.restore_backup(
+            backup_db,
+            settings.DB_PATH,
+            kill_switch_path=ibkr.KILL_SWITCH,
+            now_utc=now,
+            force=force,
+        )
+    except backup.BackupError as exc:
+        out(f"Restore failed: {exc}")
+        return 1
+    out(
+        json.dumps(
+            {
+                "dest_db": str(res.dest_db),
+                "moved_aside": [str(p) for p in res.moved_aside],
+                "kill_switch_was_present": res.kill_switch_was_present,
+                "kill_switch_active_after": res.kill_switch_active_after,
+            },
+            ensure_ascii=False,
+            indent=1,
+        )
+    )
+    return 0
 
 
 def quote_cmd(argv: list[str], out=print) -> int:
@@ -519,6 +629,10 @@ def main(argv: list[str] | None = None) -> int:
         return step_cmd(argv[1:])
     if cmd == "backfill":
         return backfill.backfill_cmd(argv[1:])
+    if cmd == "backup":
+        return backup_cmd(argv[1:])
+    if cmd == "restore":
+        return restore_cmd(argv[1:])
     if cmd == "holdings":
         try:
             snap = ibkr.snapshot(int(settings.load()["execution"]["port"]))

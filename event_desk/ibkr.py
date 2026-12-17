@@ -17,13 +17,17 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import logging
 import math
 import threading
+from collections.abc import Callable, Mapping
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
-from event_desk import release_guard, settings
+from event_desk import authz, lease, release_guard, settings
 from event_desk.market_data import IntradayBarsResult, Quote
+
+logger = logging.getLogger(__name__)
 
 HOST = "127.0.0.1"
 PAPER_PORT = 4002
@@ -297,6 +301,33 @@ def check_drawdown(snap: dict, max_drawdown_pct: int, path=None) -> dict:
     return {"baseline": str(base), "current": str(nlv), "drawdown_pct": str(dd_pct), "stopped": False}
 
 
+def is_drawdown_halted(snap: dict | None, max_drawdown_pct: int, path: Path | None = None) -> tuple[bool | None, str]:
+    """Read-only drawdown check for pre-submit verification. Returns (halted, message); halted=None means unknown (fail closed)."""
+    if not snap:
+        return None, "missing account snapshot for drawdown re-check"
+    vals = snap.get("values") or {}
+    if "NetLiquidation" not in vals:
+        return None, "account snapshot missing NetLiquidation"
+    try:
+        nlv = dec(vals["NetLiquidation"])
+    except Exception:
+        return None, "unreadable NetLiquidation in snapshot"
+    if nlv <= 0:
+        return None, f"non-positive NetLiquidation ({nlv})"
+    p = Path(path or BASELINE)
+    if not p.exists():
+        return False, ""
+    try:
+        base = Decimal(str(json.loads(p.read_text(encoding="utf-8"))["net_liquidation"]))
+    except Exception as exc:
+        return None, f"unreadable drawdown baseline ({exc})"
+    if base > 0 and nlv < base * (1 - Decimal(max_drawdown_pct) / 100):
+        return True, (
+            f"drawdown stop: net liquidation {nlv} is more than {max_drawdown_pct}% below the baseline {base}; no order sent"
+        )
+    return False, ""
+
+
 def plan_orders(
     decisions: list[dict],
     snap: dict,
@@ -428,49 +459,50 @@ def _has_readonly_error(errors: list[dict], log_msgs: list[str]) -> bool:
     return "read-only" in combined or "readonly" in combined
 
 
-def submit(orders: list[dict], decision_id: str, port: int = PAPER_PORT, ib_factory=None, wait=2.0) -> list[dict]:
-    """Legacy batch MKT/OPG submitter preserved for compatibility."""
-    if KILL_SWITCH.exists():
-        raise BrokerError(f"kill switch is on ({KILL_SWITCH.name} exists): no order sent")
-    if not orders:
-        return []
-    for o in orders:
-        release_guard.assert_allowed(o.get("symbol"), context="ibkr.submit")
-    sent_before = ledger_refs()
-    ib, acct = connect(port, CLIENT_ID_TRADE, False, ib_factory)
-    results = []
-    try:
-        from ib_async import Order, Stock
+def _is_readonly_text(msg) -> bool:
+    s = str(msg or "").lower()
+    return "read-only" in s or "readonly" in s
 
-        open_refs = {t.order.orderRef for t in ib.openTrades()}
-        for o in orders[:MAX_ORDERS_PER_RUN]:
-            ref = f"desk:{decision_id}:{o['symbol']}:{o['action']}"
-            row = {"order_ref": ref, "decision_id": decision_id, "account": mask(acct), "port": port, **o, "type": "MKT/OPG"}
-            row["sent_utc"] = settings.utcnow().isoformat(timespec="seconds")
-            if ref in sent_before or ref in open_refs:
-                row.update(status="SKIPPED_DUPLICATE")
-                results.append(row)
-                continue
-            if not isinstance(o["quantity"], int) or o["quantity"] < 1 or o["action"] not in ("BUY", "SELL"):
-                row.update(status="SKIPPED_INVALID")
-                results.append(row)
-                continue
-            contract = Stock(o["symbol"], "SMART", "USD")
-            if not ib.qualifyContracts(contract):
-                row.update(status="SKIPPED_UNKNOWN_CONTRACT")
-                _record(row)
-                results.append(row)
-                continue
-            order = Order(action=o["action"], totalQuantity=o["quantity"], orderType="MKT", tif="OPG", orderRef=ref, account=acct, transmit=True)
-            trade = _place_order(ib, contract, order)
-            ib.sleep(wait)
-            log = [e.message for e in trade.log if e.message]
-            row.update(status=trade.orderStatus.status, order_id=trade.order.orderId, messages=log[-3:])
-            _record(row)
-            results.append(row)
-    finally:
-        ib.disconnect()
-    return results
+
+# Broker statuses that mean the order is NOT working at the broker (no fill possible from it).
+_NOT_WORKING_BROKER_STATUSES = {"Inactive", "Cancelled", "ApiCancelled", "Rejected"}
+
+
+def _readonly_rejection_of_this_order(trade, order_id, errors: list[dict], log_msgs: list[str]) -> bool:
+    """After placeOrder: True only on read-only evidence tied to THIS order. The error collector is connection-wide,
+    so an error counts only when its reqId equals this order's orderId (None / 0 / negative never match); the trade's
+    own log counts too. In both cases the trade's own status must show it is not working and it must have no fills.
+    Anything else is doubt: the caller leaves the row PENDING_RECONCILE for reconcile to decide from the broker."""
+    try:
+        oid = int(order_id)
+    except (TypeError, ValueError):
+        oid = 0
+    own_error = oid > 0 and any(
+        _safe_int(e.get("reqId")) == oid and (e.get("code") in READONLY_ERROR_CODES or _is_readonly_text(e.get("msg")))
+        for e in errors
+    )
+    own_log = any(_is_readonly_text(m) for m in log_msgs)
+    raw_status = str(getattr(getattr(trade, "orderStatus", None), "status", "") or "").strip()
+    has_fills = bool(getattr(trade, "fills", None) or [])
+    return (own_error or own_log) and raw_status in _NOT_WORKING_BROKER_STATUSES and not has_fills
+
+
+def _safe_int(val) -> int | None:
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def submit(orders: list[dict], decision_id: str, port: int = PAPER_PORT, ib_factory=None, wait=2.0) -> list[dict]:
+    """Legacy batch MKT/OPG submitter is disabled (Phase 1 P0 hardening).
+
+    All broker submissions must go through ``PaperExecutor.submit_order`` with a verified
+    ``authz.AuthorizedTradeIntent``. Legacy ``run`` and ``step`` remain log-only.
+    """
+    raise BrokerError(
+        "legacy batch MKT/OPG submitter is disabled (Phase 1 P0 hardening); legacy run/step are log_only"
+    )
 
 
 class PaperExecutor:
@@ -484,6 +516,11 @@ class PaperExecutor:
         ib_factory=None,
         clock=settings.utcnow,
         kill_switch_path: Path | None = None,
+        baseline_path: Path | None = None,
+        max_drawdown_pct: int | None = None,
+        cfg: Mapping | None = None,
+        cfg_getter: Callable[[], Mapping] | None = None,
+        lease_checker: Callable[[dt.datetime], None] | None = None,
         wait_seconds: float = 1.5,
         bars_timeout_seconds: float = DEFAULT_BARS_TIMEOUT_SECONDS,
     ):
@@ -493,9 +530,26 @@ class PaperExecutor:
         self.ib_factory = ib_factory
         self.clock = clock
         self.kill_switch_path = kill_switch_path or KILL_SWITCH
+        self.baseline_path = baseline_path or BASELINE
+        self._cfg = cfg
+        self._cfg_getter = cfg_getter
+        if max_drawdown_pct is not None:
+            self.max_drawdown_pct = int(max_drawdown_pct)
+        elif isinstance(cfg, Mapping):
+            self.max_drawdown_pct = int((cfg.get("execution") or {}).get("max_drawdown_pct", 30))
+        else:
+            self.max_drawdown_pct = 30
+        self.lease_checker = lease_checker
         self.wait_seconds = wait_seconds
         self._lock = threading.RLock()
         self._nav_lock = threading.Lock()  # fetch_etf_nav only (client 733); never held together with _lock
+
+    def _current_cfg(self) -> Mapping:
+        if self._cfg_getter is not None:
+            return self._cfg_getter()
+        if self._cfg is not None:
+            return self._cfg
+        return settings.load()
 
     def _now_iso(self) -> str:
         return self.clock().astimezone(dt.timezone.utc).isoformat(timespec="seconds")
@@ -842,20 +896,94 @@ class PaperExecutor:
         finally:
             ib.disconnect()
 
-    def submit_order(self, order_req: dict, store) -> dict:
-        with self._lock:
-            return self._submit_order_unlocked(order_req, store)
+    def submit_lock(self) -> threading.RLock:
+        """The lock every submit holds from its first fence to the end of placeOrder; recovery and shutdown take it too."""
+        return self._lock
 
-    def _submit_order_unlocked(self, order_req: dict, store) -> dict:
-        """Submit one risk-approved order to IBKR paper port 4002. Handles disconnect & read-only errors."""
-        release_guard.assert_allowed(order_req.get("symbol"), context="ibkr.submit_order")
-        ref = order_req["order_ref"]
-        if order_req.get("is_replay"):
-            raise BrokerError("refused: replay mode never submits external orders")
-        if self.kill_switch_path.exists():
-            msg = f"停止開關已啟動 ({self.kill_switch_path.name})：送單前攔截"
-            store.update_order_state(ref, status="BLOCKED", completed_utc=self._now_iso(), messages=[msg])
-            return store.get_order(ref) or {**order_req, "status": "BLOCKED", "messages": [msg]}
+    def submit_order(self, intent: authz.AuthorizedTradeIntent, store) -> dict:
+        if not isinstance(intent, authz.AuthorizedTradeIntent):
+            raise authz.AuthorizationError(
+                "NOT_ISSUED",
+                "PaperExecutor.submit_order only accepts a verified authz.AuthorizedTradeIntent",
+            )
+        with self._lock:
+            return self._submit_order_unlocked(intent, store)
+
+    def _drawdown_state_for_submit(self, store, order_row: Mapping | None) -> tuple[bool | None, str]:
+        snap = store.latest_holdings_snapshot() if store is not None else None
+        if snap is not None and snap.get("source") == "ibkr_paper":
+            return is_drawdown_halted(snap, self.max_drawdown_pct, path=self.baseline_path)
+        if snap is None and store is not None and isinstance(order_row, Mapping) and order_row.get("risk_id"):
+            rk = store.get_risk_check(str(order_row["risk_id"]))
+            acct_snap = (rk or {}).get("account_snapshot")
+            if isinstance(acct_snap, Mapping) and "NetLiquidation" in acct_snap:
+                return is_drawdown_halted({"values": acct_snap}, self.max_drawdown_pct, path=self.baseline_path)
+        return is_drawdown_halted(snap, self.max_drawdown_pct, path=self.baseline_path)
+
+    def _check_lease(self, now: dt.datetime) -> None:
+        """Fail closed: no lease checker means no submission (never skip the fence)."""
+        if self.lease_checker is None:
+            raise lease.LeaseLost("no worker lease checker configured: submission refused (fail closed)")
+        self.lease_checker(now)
+
+    def _verify_intent_now(self, intent: authz.AuthorizedTradeIntent, store, now: dt.datetime):
+        """Full authz.verify_for_submit with a fresh order row, kill-switch, drawdown and config read.
+
+        Returns (order_row, AuthorizationError or None, drawdown message)."""
+        order_row = store.get_order(intent.order_ref)
+        kill_active = self.kill_switch_path.exists()
+        dd_halted, dd_msg = self._drawdown_state_for_submit(store, order_row)
+        cfg_hash = authz.compute_config_hash(self._current_cfg())
+        try:
+            authz.verify_for_submit(
+                intent,
+                now_utc=now,
+                kill_switch_active=kill_active,
+                drawdown_halted=dd_halted,
+                current_config_hash=cfg_hash,
+                order_row=order_row,
+                require_row_binding=True,
+            )
+        except authz.AuthorizationError as exc:
+            return order_row, exc, dd_msg
+        return order_row, None, dd_msg
+
+    def _submit_order_unlocked(self, intent: authz.AuthorizedTradeIntent, store) -> dict:
+        """Submit one verified AuthorizedTradeIntent to IBKR paper port 4002. Handles disconnect & read-only errors."""
+        if not isinstance(intent, authz.AuthorizedTradeIntent):
+            raise authz.AuthorizationError(
+                "NOT_ISSUED",
+                "PaperExecutor.submit_order only accepts a verified authz.AuthorizedTradeIntent",
+            )
+        release_guard.assert_allowed(intent.symbol, context="ibkr.submit_order")
+        ref = intent.order_ref
+        now = self.clock()
+
+        self._check_lease(now)
+
+        order_row, auth_exc, dd_msg = self._verify_intent_now(intent, store, now)
+        if auth_exc is not None:
+            exc = auth_exc
+            hard_reject_codes = {
+                "NOT_ISSUED",
+                "SOURCE_NOT_AUTHORIZING",
+                "REPLAY_ORDER",
+                "BUY_MARKET_ON_OPEN_FORBIDDEN",
+                "ORDER_SHAPE_NOT_ALLOWED",
+                "ORDER_ROW_MISMATCH",
+            }
+            if exc.code == "KILL_SWITCH":
+                msg = f"停止開關已啟動 ({self.kill_switch_path.name})：送單前攔截 ({exc.code})"
+            elif exc.code == "DRAWDOWN_HALT" and dd_msg:
+                msg = f"{exc.code}: {dd_msg}"
+            else:
+                msg = f"{exc.code}: {exc.message}"
+            if isinstance(order_row, Mapping) and order_row.get("status") == "PENDING_SEND" and exc.code not in hard_reject_codes:
+                new_status = "EXPIRED" if exc.code == "EXPIRED" else "BLOCKED"
+                store.update_order_state(ref, status=new_status, completed_utc=self._now_iso(), messages=[msg])
+                return store.get_order(ref) or {**intent.to_record(), "status": new_status, "messages": [msg]}
+            raise exc
+
         try:
             check_port(self.port)
             if not self.expected_account or not self.expected_account.startswith("DU"):
@@ -863,19 +991,24 @@ class PaperExecutor:
             ib, acct = connect(self.port, CLIENT_ID_TRADE, False, self.ib_factory, expected_account=self.expected_account)
         except BrokerError as exc:
             store.update_order_state(ref, status="BLOCKED", completed_utc=self._now_iso(), messages=[str(exc)])
-            return store.get_order(ref) or {**order_req, "status": "BLOCKED", "messages": [str(exc)]}
+            return store.get_order(ref) or {**intent.to_record(), "status": "BLOCKED", "messages": [str(exc)]}
+        except Exception as exc:  # e.g. managedAccounts() raising a socket error: nothing was transmitted
+            self._release_unsent_row(ref, exc, store)
+            raise
 
         errors = _attach_error_collector(ib)
         placed_called = False
+        broker_has_ref = False  # set once the broker reports this order_ref (open order or fill): never BLOCK it then
         try:
             if getattr(ib, "readonly_api", False):
                 msg = "缺少具送單權限的 paper 連線（IB Gateway 處於唯讀模式）；不解除唯讀保護"
                 store.update_order_state(ref, status="BLOCKED", completed_utc=self._now_iso(), messages=[msg])
-                return store.get_order(ref) or {**order_req, "status": "BLOCKED", "messages": [msg]}
+                return store.get_order(ref) or {**intent.to_record(), "status": "BLOCKED", "messages": [msg]}
 
             # Re-check openTrades & fills before calling placeOrder (idempotency across restarts)
             for t in ib.openTrades():
                 if (getattr(t.order, "orderRef", "") or "") == ref:
+                    broker_has_ref = True
                     norm = _normalize_broker_status(t.orderStatus.status)
                     store.update_order_state(
                         ref,
@@ -883,10 +1016,11 @@ class PaperExecutor:
                         broker_order_id=getattr(t.order, "orderId", None),
                         messages=["reconciled existing open order before submit"],
                     )
-                    return store.get_order(ref) or order_req
+                    return store.get_order(ref) or intent.to_record()
 
             for f in ib.fills():
                 if (getattr(f.execution, "orderRef", "") or "") == ref:
+                    broker_has_ref = True
                     store.record_fill(
                         fill_id=str(f.execution.execId),
                         order_ref=ref,
@@ -895,30 +1029,47 @@ class PaperExecutor:
                         fill_utc=getattr(f, "time", None) or self.clock(),
                         exchange=str(getattr(f.execution, "exchange", "") or ""),
                     )
-                    return store.get_order(ref) or order_req
+                    return store.get_order(ref) or intent.to_record()
 
             from ib_async import Order, Stock
 
-            contract = Stock(order_req["symbol"], "SMART", "USD")
+            contract = Stock(intent.symbol, "SMART", "USD")
             if not ib.qualifyContracts(contract):
-                msg = f"無法驗證合約 {order_req['symbol']}"
+                msg = f"無法驗證合約 {intent.symbol}"
                 store.update_order_state(ref, status="REJECTED", completed_utc=self._now_iso(), messages=[msg])
-                return store.get_order(ref) or order_req
+                return store.get_order(ref) or intent.to_record()
+
+            # Final pre-transmit fence right before placeOrder: lease, then the full verify_for_submit again with a fresh
+            # clock, kill switch, drawdown and order row (connect/qualifyContracts can take 15 s+).
+            self._check_lease(self.clock())
+            fin_row, fin_exc, fin_dd = self._verify_intent_now(intent, store, self.clock())
+            if fin_exc is not None:
+                if fin_exc.code == "KILL_SWITCH":
+                    msg = f"停止開關已啟動 ({self.kill_switch_path.name})：送單前最後攔截"
+                elif fin_exc.code == "DRAWDOWN_HALT" and fin_dd:
+                    msg = f"{fin_exc.code}: {fin_dd}（送單前最後攔截）"
+                else:
+                    msg = f"{fin_exc.code}: {fin_exc.message}（送單前最後攔截）"
+                if isinstance(fin_row, Mapping) and fin_row.get("status") == "PENDING_SEND":
+                    # terminal BLOCKED releases the reservation like every other blocked order
+                    store.update_order_state(ref, status="BLOCKED", completed_utc=self._now_iso(), messages=[msg])
+                # a row no longer PENDING_SEND (recovered, reconciled) is left exactly as it is
+                return store.get_order(ref) or {**intent.to_record(), "status": "BLOCKED", "messages": [msg]}
 
             order_kwargs = dict(
-                action=order_req["action"],
-                totalQuantity=int(order_req["quantity"]),
-                orderType=order_req["order_type"],
-                tif=order_req["tif"],
+                action=intent.action,
+                totalQuantity=int(intent.quantity),
+                orderType=intent.order_type,
+                tif=intent.tif,
                 orderRef=ref,
                 account=acct,
                 transmit=True,
                 outsideRth=False,
             )
-            if order_req["order_type"] == "LMT":
-                if order_req.get("limit_price") is None:
+            if intent.order_type == "LMT":
+                if intent.limit_price is None:
                     raise BrokerError("intraday LMT order missing limit_price")
-                order_kwargs["lmtPrice"] = float(order_req["limit_price"])
+                order_kwargs["lmtPrice"] = float(intent.limit_price)
 
             order = Order(**order_kwargs)
             sent_ts = self._now_iso()
@@ -928,9 +1079,30 @@ class PaperExecutor:
 
             log_msgs = [e.message for e in getattr(trade, "log", []) if getattr(e, "message", "")]
             if _has_readonly_error(errors, log_msgs):
-                msg = "缺少具送單權限的 paper 連線（IB Gateway 處於唯讀模式）；不解除唯讀保護"
-                store.update_order_state(ref, status="BLOCKED", sent_utc=sent_ts, completed_utc=self._now_iso(), messages=[msg])
-                return store.get_order(ref) or order_req
+                # placeOrder was called: BLOCKED (terminal, reservation released) only on evidence tied to THIS order.
+                placed_order_id = getattr(getattr(trade, "order", None), "orderId", None) or getattr(order, "orderId", None)
+                if _readonly_rejection_of_this_order(trade, placed_order_id, errors, log_msgs):
+                    msg = "缺少具送單權限的 paper 連線（IB Gateway 處於唯讀模式）；不解除唯讀保護"
+                    store.update_order_state(
+                        ref,
+                        status="BLOCKED",
+                        broker_order_id=placed_order_id,
+                        sent_utc=sent_ts,
+                        completed_utc=self._now_iso(),
+                        messages=[msg],
+                    )
+                    return store.get_order(ref) or intent.to_record()
+                msg = (
+                    "送單後收到無法確認屬於本單的唯讀/321 訊息；標記待核對（保留預留），由對帳依券商狀態決定，不重送"
+                )
+                store.update_order_state(
+                    ref,
+                    status="PENDING_RECONCILE",
+                    broker_order_id=placed_order_id,
+                    sent_utc=sent_ts,
+                    messages=[msg, *[*log_msgs, *(str(e.get("msg", "")) for e in errors)][:4]],
+                )
+                return store.get_order(ref) or {**intent.to_record(), "status": "PENDING_RECONCILE", "messages": [msg]}
 
             raw_status = trade.orderStatus.status
             norm_status = _normalize_broker_status(raw_status)
@@ -957,9 +1129,9 @@ class PaperExecutor:
                     exchange=str(getattr(ex, "exchange", "") or ""),
                 )
 
-            return store.get_order(ref) or order_req
+            return store.get_order(ref) or intent.to_record()
         except Exception as exc:
-            if placed_called:
+            if placed_called or broker_has_ref:
                 msg = f"送單後連線中斷/狀態不明 ({type(exc).__name__}: {exc})；標記待核對，不盲目重送"
                 store.update_order_state(
                     ref,
@@ -967,13 +1139,40 @@ class PaperExecutor:
                     sent_utc=self._now_iso(),
                     messages=[msg],
                 )
-                return store.get_order(ref) or {**order_req, "status": "PENDING_RECONCILE", "messages": [msg]}
+                return store.get_order(ref) or {**intent.to_record(), "status": "PENDING_RECONCILE", "messages": [msg]}
+            if not isinstance(exc, (authz.AuthorizationError, lease.LeaseLost)):
+                self._release_unsent_row(ref, exc, store)
             raise
         finally:
             try:
                 ib.disconnect()
             except Exception:
                 pass
+
+    def _release_unsent_row(self, ref: str, exc: BaseException, store) -> None:
+        """placeOrder was never called, so nothing reached the broker: a PENDING_SEND row would keep its shares/cash
+        reserved until its authorization expires (hours for an overnight SELL MKT/OPG) and could block a later stop-loss.
+        End it BLOCKED (terminal, reservation released) like every other order blocked before send. Runs under
+        self._lock (the submit lock). Any other status is left exactly as it is."""
+        msg = f"送單前錯誤，未送出 ({type(exc).__name__}: {exc})；標記 BLOCKED 並釋放預留"
+        try:
+            row = store.get_order(ref)
+            if isinstance(row, Mapping) and row.get("status") == "PENDING_SEND":
+                store.update_order_state(ref, status="BLOCKED", completed_utc=self._now_iso(), messages=[msg])
+        except Exception:  # the row then stays PENDING_SEND (startup recovery handles it); the original error is re-raised
+            logger.exception("could not mark %s BLOCKED after a pre-transmit error", ref)
+
+    def _lease_ok_for_cancel(self, ref: str) -> bool:
+        """With a lease checker configured (the worker), a cancel is a broker write and needs the live lease. Without
+        one (the reconcile CLI, which refuses while another process holds a live lease) nothing changes."""
+        if self.lease_checker is None:
+            return True
+        try:
+            self.lease_checker(self.clock())
+        except Exception as exc:  # LeaseLost or the lease row cannot be read: no broker write
+            logger.warning("worker lease check failed (%s: %s): cancel of %s skipped, order left as is", type(exc).__name__, exc, ref)
+            return False
+        return True
 
     def reconcile_orders(self, store) -> dict:
         with self._lock:
@@ -1053,6 +1252,7 @@ class PaperExecutor:
                         and now >= settings.parse_utc(cancel_after)
                         and norm in ("PRE_SUBMITTED", "SUBMITTED", "PARTIALLY_FILLED")
                         and ref.startswith("desk:")
+                        and self._lease_ok_for_cancel(ref)
                     ):
                         ib.cancelOrder(trade.order)
                         ib.sleep(min(0.5, self.wait_seconds))

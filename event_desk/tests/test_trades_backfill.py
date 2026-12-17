@@ -4,8 +4,6 @@ import datetime as dt
 import json
 from decimal import Decimal
 
-import pytest
-
 from event_desk import api, settings, trades
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
@@ -158,17 +156,16 @@ def _api(tmp_path, monkeypatch, fills, rows):
 
 
 def test_api_marks_simulated_markers(tmp_path, monkeypatch):
+    """Phase 1 decoupling: /api/desk/trades reflects observed real fills only; simulated exits do not override P&L."""
     _, get = _api(tmp_path, monkeypatch, [BUY, REAL], [SIM])
     code, p = get("/api/desk/trades")
-    assert code == 200 and p["summary"]["includes_backfill"] is True
+    assert code == 200 and p["summary"]["includes_backfill"] is False
     item = p["items"][0]
-    assert item["pnl_usd"] == "-17.38" and item["backfill"]["gap_start_utc"] == "2026-12-15T20:00:00+00:00"
+    assert item["pnl_usd"] == "7.11" and "backfill" not in item
     code, d = get(f"/api/desk/trades/{item['trade_id']}")
     assert code == 200
-    sims = [m for m in d["markers"] if m.get("simulated")]
-    unc = [m for m in d["markers"] if m.get("counted") is False]
-    assert len(sims) == 1 and sims[0]["kind"] == "FILL_SELL"
-    assert len(unc) == 1 and unc[0]["kind"] == "FILL_SELL" and unc[0]["filled_qty"] == 79
+    assert not any(m.get("simulated") for m in d["markers"])
+    assert not any(m.get("counted") is False for m in d["markers"])
 
 
 def test_api_trades_route_still_read_only(tmp_path, monkeypatch):
@@ -229,18 +226,14 @@ def test_working_sell_exclusion_is_per_row():
 
 
 def test_api_leaves_a_working_sell_at_gap_start_unmatched(tmp_path, monkeypatch):
+    """Phase 1 decoupling: real BUY + partial real SELL stays OPEN in observed trades even with APPLIED backfill."""
     buy = BUY | {"filled_qty": 100}
     working = f("ABC", "SELL", 40, "40.30", "2026-12-16T14:30:00+00:00", "w1", "w1", "r9")
     store, get = _api(tmp_path, monkeypatch, [buy, working], [row(7, "ABC", 60, "39.99", "2026-12-15T20:50:00+00:00")])
-    with store._lock:
-        store._conn.execute(
-            "INSERT INTO orders (order_ref, intent_key, risk_id, research_id, event_id, account_masked, port, symbol, "
-            "action, order_type, tif, quantity, status, filled_qty, remaining_qty, created_utc) "
-            "VALUES ('w1','ik_w1','rk','r9','e','DU***',4002,'ABC','SELL','LMT','DAY',40,'FILLED',40,0,"
-            "'2026-12-15T19:00:00+00:00')"
-        )
     item = get("/api/desk/trades")[1]["items"][0]
-    assert item["backfill"]["uncounted"] == []
+    assert item["status"] == "OPEN"
+    assert item["bought_qty"] == 100 and item["sold_qty"] == 40
+    assert "backfill" not in item
 
 
 # ---- final review R30: simulated decisions and fills are never shown as live ones ----
@@ -276,14 +269,13 @@ def test_backfill_decisions_flagged_in_list_detail_and_chart(tmp_path):
 
 
 def test_api_simulated_and_uncounted_marker_labels_are_chinese(tmp_path, monkeypatch):
-    """R30 M4: the simulated SELL carries the backfill label; the uncounted real SELL says 不計入損益, not English."""
+    """Phase 1 decoupling: real SELL stays counted in /api/desk/trades (no uncounted/simulated markers)."""
     _, get = _api(tmp_path, monkeypatch, [BUY, REAL], [SIM])
     item = get("/api/desk/trades")[1]["items"][0]
     d = get(f"/api/desk/trades/{item['trade_id']}")[1]
-    (sim,) = [m for m in d["markers"] if m.get("simulated")]
-    (unc,) = [m for m in d["markers"] if m.get("counted") is False]
-    assert sim["label"].startswith("系統關閉 · AI 模擬補登") and "79" in sim["label"]
-    assert "不計入損益" in unc["label"] and "not counted" not in unc["label"] and unc["label"].startswith("實際平倉")
+    assert not any(m.get("simulated") for m in d["markers"])
+    assert not any(m.get("counted") is False for m in d["markers"])
+    assert len([m for m in d["markers"] if m["action"] == "SELL"]) == 1
 
 
 def test_trade_chart_keeps_the_forming_bar(tmp_path, monkeypatch):
@@ -312,28 +304,11 @@ def test_trade_chart_keeps_the_forming_bar(tmp_path, monkeypatch):
     assert settings.parse_utc(res.bars[-1]["bar_utc"]) == dt.datetime(2026, 12, 15, 14, 55, tzinfo=UTC)
 
 
-@pytest.mark.parametrize(("order_type", "tif"), [("LMT", "DAY"), ("MKT", "OPG")])
-def test_api_backfill_block_has_the_close_order_tif(tmp_path, monkeypatch, order_type, tif):
-    store, get = _api(tmp_path, monkeypatch, [BUY], [SIM])
-    ref = "desk:rs:ABC:SELL"
-    made = store.reserve_and_create_order(
-        risk_row={
-            "risk_id": store_mod.new_id("risk"), "research_id": "rs", "event_id": "ev_bf_close_1",
-            "intent_key": "backfill_close:1", "symbol": "ABC", "action": "SELL", "execution_policy": "X",
-            "checked_utc": NOW, "reasons": ["BACKFILL_CLOSE"],
-        },
-        intent_key="backfill_close:1", order_ref=ref, account_masked="DU****567", port=4002, symbol="ABC",
-        action="SELL", order_type=order_type, tif=tif, sizing_price=D("40"), decision_ref_price=None,
-        limit_price=D("39.90") if order_type == "LMT" else None, nlv=D("100000"), available_funds=D("50000"),
-        held_qty=D("79"), broker_open_orders=[], requested_size_pct=D("0"), proposed_qty=79, max_symbol_pct=25,
-        max_total_buy_pct=100, now_utc=NOW, cancel_after_utc=None, target_session_date=None,
-    )
-    assert made["approved"]
-    rid = store.list_downtime_exits()[0]["id"]
-    store.update_downtime_exit(rid, close_order_ref=ref, close_status="PENDING_SEND")
-
+def test_api_unclosed_buy_stays_open_despite_applied_backfill(tmp_path, monkeypatch):
+    """Phase 1 decoupling: a real BUY with no real SELL stays OPEN even when an APPLIED backfill exit exists."""
+    _, get = _api(tmp_path, monkeypatch, [BUY], [SIM])
     code, p = get("/api/desk/trades")
-
     assert code == 200
-    bf = p["items"][0]["backfill"]
-    assert (bf["close_order_ref"], bf["close_status"], bf["close_tif"]) == (ref, "PENDING_SEND", tif)
+    assert p["summary"]["includes_backfill"] is False
+    assert p["items"][0]["status"] == "OPEN"
+    assert "backfill" not in p["items"][0]

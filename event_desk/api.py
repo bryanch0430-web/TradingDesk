@@ -397,20 +397,15 @@ def _snapshot_holdings(store: store_mod.DeskStore) -> tuple[dict[str, Decimal] |
 
 
 def _trades_context(store: store_mod.DeskStore, market_data: MarketDataService, now_utc: dt.datetime) -> dict:
-    """Trades, daily series and summary rebuilt from stored fills. Read-only: no writes, no broker."""
+    """Observed strategy trades, daily series and summary from real stored fills. Read-only: no writes, no broker.
+
+    Phase 1 P0 hardening: simulated downtime exits never replace real SELL fills or close real holdings in the
+    observed trade view (counterfactual records stay in downtime_exits only).
+    """
     listed = [f for f in store.list_fills() if not release_guard.is_excluded(str(f.get("symbol") or ""))]
     fills, bad_times = trades_mod.split_fills(listed)
-    bf_rows = [
-        r for r in store.list_downtime_exits(("APPLIED",)) if not release_guard.is_excluded(str(r.get("symbol") or ""))
-    ]
-    gaps = store.get_downtime_outage_gaps({str(r["outage_id"]) for r in bf_rows})
-    bf_rows = [{**r, **gaps.get(str(r["outage_id"]), {})} for r in bf_rows]
-    for r in bf_rows:  # R36: the close order's tif tells the UI a working limit from an OPG for the next open
-        ref = r.get("close_order_ref")
-        r["close_tif"] = (store.get_order(str(ref)) or {}).get("tif") if ref else None
     holdings, holdings_utc = _snapshot_holdings(store)
-    created = store.get_order_created_utc({f["order_ref"] for f in fills if f.get("action") == "SELL"}) if bf_rows else {}
-    fills, holdings, annotations = trades_mod.apply_backfill(fills, bf_rows, holdings, order_created=created)
+    annotations: dict[str, dict] = {}
     today = trades_mod.today_session(now_utc)
     first = trades_mod.build_trades(fills, {}, backfill=annotations)
     marks = {
