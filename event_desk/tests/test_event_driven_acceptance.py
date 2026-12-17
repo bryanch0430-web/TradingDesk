@@ -3320,7 +3320,7 @@ def test_kline_alert_rth_uses_intraday_lmt_and_zero_tool_buy_blocked(tmp_path, m
         )
         store.ingest_kline_alert_event(
             symbol="GLD",
-            bar_date="2026-12-08",
+            bar_date="2026-12-07",
             alerts=[{"code": "BREAKOUT_20D", "bias": "BULL", "detail": "Breakout"}],
             features={"close": "346.38"},
             now_utc=clock(),

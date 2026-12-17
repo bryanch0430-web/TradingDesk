@@ -665,3 +665,70 @@ def test_kline_alert_bar_date_survives_requeue_and_redo(tmp_path):
             res = _evaluate(store, cfg, clock, now, redo, tmp_path=tmp_path)
             assert res["orders"] == [] and res["deferred"] is False
             assert res["risk_checks"][-1]["decision_status"] == "EXPIRED"
+
+
+# ---------------------------------------------------------------- KLINE_ALERT first evaluated during RTH: bar_date rule
+
+
+def _rth(d: dt.date, minutes: int = 5) -> dt.datetime:
+    return _rth_open(d) + dt.timedelta(minutes=minutes)
+
+
+def _rth_kline(tmp_path, bar_date, now: dt.datetime, tag: str, action="BUY", positions=()):
+    cfg, clock = _cfg(), _Clock()
+    with store_mod.DeskStore(tmp_path / "desk.db") as store:
+        ev = _kline_event(f"krth_{tag}", bar_date, now)
+        res = _evaluate(store, cfg, clock, now, ev, action=action, positions=positions, tmp_path=tmp_path)
+        assert calendar.session_info(now)["session"] == "RTH"
+        return res
+
+
+def test_rth_kline_alert_next_session_after_bar_accepted(tmp_path):
+    """Monday-bar alert evaluated Tuesday RTH = the first session after the bar: LMT/DAY order."""
+    res = _rth_kline(tmp_path, "2026-12-14", _rth(dt.date(2026, 12, 15)), "ok")
+    _approved(res)
+
+
+def test_rth_kline_alert_stale_bar_expired(tmp_path):
+    """A Friday-bar alert that sat PENDING and is first evaluated Tuesday RTH (valid session was Monday)."""
+    res = _rth_kline(tmp_path, "2026-12-11", _rth(dt.date(2026, 12, 15)), "stale")
+    assert res["deferred"] is False
+    reason = _expired_reason(res)
+    assert "2026-12-14" in reason and "2026-12-15" in reason
+
+
+def test_rth_kline_alert_same_day_bar_expired(tmp_path):
+    """bar_date == today's NY date cannot come from the scanner in RTH (bars only up to a session closed >= 1 h ago)."""
+    res = _rth_kline(tmp_path, "2026-12-15", _rth(dt.date(2026, 12, 15)), "today")
+    assert "2026-12-16" in _expired_reason(res)
+
+
+@pytest.mark.parametrize("bad", [None, "", "not-a-date", "2026/12/14", 20261214, "2026-12-16"])
+def test_rth_kline_alert_missing_bad_or_future_bar_date_expired(tmp_path, bad):
+    res = _rth_kline(tmp_path, bad, _rth(dt.date(2026, 12, 15)), f"bad_{bad}")
+    assert "bar_date" in _expired_reason(res)
+
+
+def test_rth_kline_alert_stale_bar_sell_unchanged(tmp_path):
+    """SELL handling is not touched: a held fund can still be sold on a stale-bar alert in RTH."""
+    res = _rth_kline(tmp_path, "2026-12-11", _rth(dt.date(2026, 12, 15)), "sell", action="SELL", positions=(("SOXL", 100),))
+    assert len(res["orders"]) == 1 and res["orders"][0]["action"] == "SELL"
+
+
+def test_rth_kline_alert_half_day_session_after_holiday(tmp_path):
+    """Bar 11-25, 11-26 holiday: the 11-27 half day (closes 13:00 ET) is the first session after the bar."""
+    half = dt.date(2026, 11, 27)
+    assert not calendar.is_trading_day(dt.date(2026, 11, 26)) and calendar.is_early_close(half)
+    _approved(_rth_kline(tmp_path, "2026-11-25", _rth(half), "half_ok"))
+    # the holiday-adjacent bar is too old on the following Monday
+    (tmp_path / "m").mkdir()
+    res = _rth_kline(tmp_path / "m", "2026-11-25", _rth(dt.date(2026, 11, 30)), "half_mon")
+    assert "2026-11-27" in _expired_reason(res)
+
+
+def test_rth_kline_alert_post_holiday_and_weekend_sessions(tmp_path):
+    """Friday 12-11 bar -> Monday 12-14 only (weekend skipped); the same alert on Tuesday is EXPIRED."""
+    _approved(_rth_kline(tmp_path, "2026-12-11", _rth(dt.date(2026, 12, 14)), "mon_ok"))
+    (tmp_path / "t").mkdir()
+    res = _rth_kline(tmp_path / "t", "2026-12-11", _rth(dt.date(2026, 12, 15)), "mon_tue")
+    assert "2026-12-14" in _expired_reason(res)

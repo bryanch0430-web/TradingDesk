@@ -101,6 +101,21 @@ lease_renew_seconds = 15      # renewed by a dedicated heartbeat thread (own sql
 api_host = "127.0.0.1"
 api_port = 8003
 
+[reconcile]                   # Phase 2 reconcile runs (event_desk/ibkr.py); RECONCILIATION_REQUIRED refuses every new BUY
+incomplete_runs_before_lock = 4   # consecutive runs without full coverage (open orders, executions, positions) that are
+                                  # tolerated; the next incomplete run sets RECONCILIATION_REQUIRED (0 = the first one does)
+execution_lookback_minutes = 30   # ASSUMPTION (broker reach UNVERIFIED): one execution read is trusted to be complete only
+                                  # this far back, and never before the start of the New York calendar day. A row the broker no
+                                  # longer lists that is older than that coverage ends only on the broker's completed-order
+                                  # record for that order (terminal status, filled quantity = recorded fills); otherwise it stays
+cancel_resend_seconds = 60        # a desk expiry cancel still in flight this long while the broker still lists the order as
+                                  # working is sent again (cancel only; clamped 15..3600)
+# While RECONCILIATION_REQUIRED is set, risk.py and the submit gate refuse every BUY and cap a SELL at the broker
+# position less the other active SELLs of the symbol (same cap as without the lock; the desk position implied by
+# recorded fills is not used, so an exit for shares the account holds is never blocked and can never oversell; the
+# gate refuses a SELL when the broker position cannot be read). Only a later reconcile run with full coverage and
+# no mismatch clears it (never a restart, restore or migration). The execution watermark only moves forward.
+
 [watches]                     # AI K-line watches (set_kline_watch)
 max_active = 20               # ACTIVE watches at once (1..50). Each 5m/1h watch adds about one IBKR historical-bar
                               # request per minute (worker.watch_poll_seconds); go back to 16 if bars start coming
@@ -129,6 +144,16 @@ default_trailing_stop_pct = 6.0
 default_take_profit_pct = 12.0 # 0 disables automatic take-profit exit trigger
 inverse_max_holding_days = 3   # short/inverse 3x ETFs decay rapidly; cap holding horizon
 eod_exit_minutes_before_close = 15  # last planned day: EOD_EXIT this many minutes before the XNYS close (0 = off; 5-120)
+# Commission estimate: an ASSUMPTION, never a broker figure. Used only for estimated_net_trading_pnl (flagged ESTIMATED)
+# when the broker has not reported a fill's commission; reported commissions are always used as reported.
+# A fill's commission_status is REPORTED (broker value) or UNAVAILABLE (ib_async's blank 0.0 report = unknown, never 0).
+# /api/desk/trades shows three figures per trade and total: gross_trading_pnl (prices only), observed_net_trading_pnl
+# (gross - REPORTED; None when any fill is UNAVAILABLE) and estimated_net_trading_pnl (gross - REPORTED - estimate).
+# Estimate per order = max(unavailable shares * per_share, per_order_min - that order's reported commission).
+# Ledgers (?ledger=): OBSERVED_STRATEGY_LEDGER (default; real fills of live desk orders), BROKER_PAPER_LEDGER (every
+# recorded execution, latest revision), COUNTERFACTUAL_LEDGER (OBSERVED + labelled simulated downtime exits; display only).
+commission_estimate_per_share = 0.005      # USD per share (assumed IBKR fixed-rate style tier)
+commission_estimate_per_order_min = 1.00   # USD minimum per order (assumption)
 
 [downtime_backfill]
 enabled = true                # paper/testing only: offline counterfactual exit replay for missed outage triggers.

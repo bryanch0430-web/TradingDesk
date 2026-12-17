@@ -211,7 +211,13 @@ class DeskWorker:
         self.active_lease = acquired
         if self.executor is not None and hasattr(self.executor, "lease_checker"):
             self.executor.lease_checker = self.assert_lease_held
+        if self.executor is not None and hasattr(self.executor, "lease_generation_getter"):
+            self.executor.lease_generation_getter = self.current_lease_generation  # recorded on each reconcile run
         return acquired
+
+    def current_lease_generation(self) -> int | None:
+        held = self.active_lease
+        return held.lease_generation if held is not None else None
 
     def assert_lease_held(self, now_utc: dt.datetime | None = None) -> None:
         held = self.active_lease  # read once: another thread may clear it at any moment

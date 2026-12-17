@@ -672,7 +672,7 @@ def test_schema_v1_durability_downgrade_refusal_and_backup_restore_cli(tmp_path,
     with store_mod.DeskStore(db_path) as store:
         uv = int(store._conn.execute("PRAGMA user_version").fetchone()[0])
         sync = int(store._conn.execute("PRAGMA synchronous").fetchone()[0])
-        assert uv == 1
+        assert uv == store_mod.SCHEMA_VERSION == 2
         assert sync == 2  # FULL
         cols_orders = {r["name"] for r in store._conn.execute("PRAGMA table_info(orders)").fetchall()}
         assert {"source_mode", "auth_id", "position_epoch", "snapshot_id", "quote_id", "config_hash"} <= cols_orders
@@ -706,7 +706,7 @@ def test_schema_v1_durability_downgrade_refusal_and_backup_restore_cli(tmp_path,
     assert rc == 0
     bk_info = json.loads("\n".join(backup_out))
     bk_file = Path(bk_info["backup_db"])
-    assert bk_file.is_file() and bk_info["user_version"] == 1 and bk_info["integrity_ok"] is True
+    assert bk_file.is_file() and bk_info["user_version"] == store_mod.SCHEMA_VERSION and bk_info["integrity_ok"] is True
 
     # Restore refuses while an active worker lease is held
     with store_mod.DeskStore(db2) as st2:

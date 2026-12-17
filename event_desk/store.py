@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
 import json
 import logging
@@ -13,12 +14,15 @@ from collections.abc import Callable
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
-from event_desk import authz, lease, release_guard, settings, sqlite_guard
+from event_desk import authz, backup, lease, order_state, release_guard, settings, sqlite_guard
+from event_desk import commission as commission_mod
 
 logger = logging.getLogger(__name__)
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
-ACTIVE_ORDER_STATUSES = ("PENDING_SEND", "PRE_SUBMITTED", "SUBMITTED", "PARTIALLY_FILLED", "PENDING_RECONCILE")
+# CANCEL_REQUESTED (schema v2) is active: a cancel in flight keeps its cash / share reservation until the broker
+# confirms a terminal state (order_state.py).
+ACTIVE_ORDER_STATUSES = ("PENDING_SEND", "PRE_SUBMITTED", "SUBMITTED", "PARTIALLY_FILLED", "PENDING_RECONCILE", "CANCEL_REQUESTED")
 TERMINAL_ORDER_STATUSES = ("FILLED", "CANCELLED", "REJECTED", "RECONCILE_NOT_FOUND", "BLOCKED", "EXPIRED")
 
 _SCHEMA = """
@@ -366,6 +370,47 @@ BACKFILL_TRIGGER_SOURCE = "downtime_backfill"
 BACKFILL_MARKER_LABEL = "系統關閉 · AI 模擬補登"
 
 
+# desk_control keys (schema v2)
+RECONCILIATION_LOCK_KEY = "RECONCILIATION_REQUIRED"
+EXECUTION_COVERAGE_KEY = "EXECUTION_COVERAGE"
+RECONCILE_RESULTS = ("OK", "MISMATCH", "INCOMPLETE")
+
+_RECONCILE_RUNS_DDL = """
+CREATE TABLE IF NOT EXISTS reconcile_runs (
+    run_id TEXT PRIMARY KEY,
+    started_utc TEXT NOT NULL,
+    completed_utc TEXT,
+    lease_generation INTEGER,
+    open_orders_ok INTEGER NOT NULL DEFAULT 0,
+    executions_ok INTEGER NOT NULL DEFAULT 0,
+    positions_ok INTEGER NOT NULL DEFAULT 0,
+    execution_watermark_utc TEXT,
+    result TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}'
+)
+"""
+
+
+def _rollback_on_error(fn):
+    """Run a BEGIN IMMEDIATE ... COMMIT method under the store lock; on ANY exception roll back an open transaction
+    (so the shared connection is never left inside a transaction) and re-raise the original exception."""
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            try:
+                return fn(self, *args, **kwargs)
+            except BaseException:
+                if self._conn.in_transaction:
+                    try:
+                        self._conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        logger.exception("ROLLBACK failed after an error in %s", fn.__name__)
+                raise
+
+    return wrapper
+
+
 def _jdump(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, default=str)
 
@@ -397,6 +442,9 @@ class DeskStore:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
+        self.pre_migration_backup: Path | None = None
+        self.exec_id_repair: dict = {"repaired": 0, "collisions": 0}
+        self.exec_id_superseded: dict = {"superseded": 0, "order_refs": []}
         self._conn.executescript(_SCHEMA)
         sqlite_guard.apply_durability(self._conn, synchronous="FULL")
         self.sqlite_runtime = sqlite_guard.check_runtime(self._conn)
@@ -413,6 +461,13 @@ class DeskStore:
                 raise RuntimeError(
                     f"database schema user_version {uv} is newer than supported {SCHEMA_VERSION}"
                 )
+            if uv < SCHEMA_VERSION and self._has_rows():
+                self._backup_before_migration(uv)  # fail closed: no migration step without a verified copy
+            elif uv == SCHEMA_VERSION and (self._exec_id_repair_plan()[0] or self._supersede_plan()):
+                # a database migrated by the first v2 step (fills stored before v2 left without broker_exec_id, or a
+                # correction pair stored before v2 left with both revisions counted): the repair below writes, so it
+                # gets the same verified copy first
+                self._backup_before_migration(uv, label="exec-id-repair")
             # Legacy v0 additive columns kept idempotent for older databases
             self._add_missing_columns("events", (("error", "TEXT"),))
             # last mark the exit monitor priced each position at (live bid in RTH, else daily close): for the holdings table
@@ -486,11 +541,151 @@ class DeskStore:
                     "UPDATE orders SET source_mode = CASE WHEN is_replay = 1 THEN 'replay' ELSE 'live' END WHERE source_mode IS NULL"
                 )
                 self._conn.execute("PRAGMA user_version = 1")
+
+            # v2: execution revisions, commission status, cancel-in-flight times, reconcile runs (additive only)
+            self._add_missing_columns(
+                "order_fills",
+                (
+                    ("broker_exec_id", "TEXT"),
+                    ("exec_revision", "INTEGER NOT NULL DEFAULT 0"),
+                    ("superseded", "INTEGER NOT NULL DEFAULT 0"),
+                    ("commission_status", "TEXT"),
+                ),
+            )
+            self._add_missing_columns(
+                "orders",
+                (
+                    ("cancel_requested_utc", "TEXT"),
+                    ("terminal_confirmed_utc", "TEXT"),
+                    ("cancel_reason", "TEXT"),
+                ),
+            )
+            self._conn.execute(_RECONCILE_RUNS_DDL)
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_reconcile_runs_started ON reconcile_runs(started_utc)")
+            self._conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_fills_exec_rev ON order_fills(broker_exec_id, exec_revision)"
+                " WHERE broker_exec_id IS NOT NULL"
+            )
+            if uv < 2:
+                # commission_status of rows from before v2 is derived (REPORTED only for a stored non-zero commission);
+                # the stored commission value itself is never touched
+                for fr in self._conn.execute("SELECT fill_id, commission FROM order_fills WHERE commission_status IS NULL").fetchall():
+                    status, _ = commission_mod.classify_stored({"commission": fr["commission"]})
+                    self._conn.execute(
+                        "UPDATE order_fills SET commission_status = ? WHERE fill_id = ? AND commission_status IS NULL",
+                        (status, fr["fill_id"]),
+                    )
+                self._conn.execute("PRAGMA user_version = 2")
+            self._repair_legacy_exec_ids()
             self._conn.execute("COMMIT")
         except Exception:
             if self._conn.in_transaction:
                 self._conn.execute("ROLLBACK")
             raise
+
+    def _has_rows(self) -> bool:
+        """True when any user table of this database holds at least one row."""
+        names = [
+            r["name"]
+            for r in self._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").fetchall()
+        ]
+        for name in names:
+            quoted = '"' + str(name).replace('"', '""') + '"'
+            if self._conn.execute(f"SELECT 1 FROM {quoted} LIMIT 1").fetchone() is not None:
+                return True
+        return False
+
+    def _exec_id_repair_plan(self) -> tuple[list[tuple[str, int, int]], int]:
+        """([(base, revision, rowid)], collisions) for order_fills rows without broker_exec_id whose fill_id has the
+        known IB execution id shape (order_state.parse_exec_id, the split the reconcile uses). A (base, revision) that
+        another row already holds, or that an earlier legacy row (lower rowid) takes, is a collision: that row is left
+        as it is (NULL) and only counted. No table / column yet (a database before v2): nothing to plan."""
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(order_fills)")}
+        if not {"broker_exec_id", "exec_revision"} <= cols:
+            return [], 0
+        taken = {
+            (r["broker_exec_id"], int(r["exec_revision"] or 0))
+            for r in self._conn.execute("SELECT broker_exec_id, exec_revision FROM order_fills WHERE broker_exec_id IS NOT NULL")
+        }
+        plan: list[tuple[str, int, int]] = []
+        collisions = 0
+        for r in self._conn.execute("SELECT rowid AS rid, fill_id FROM order_fills WHERE broker_exec_id IS NULL ORDER BY rowid").fetchall():
+            parsed = order_state.parse_exec_id(r["fill_id"])
+            if parsed is None:
+                continue
+            if parsed in taken:
+                collisions += 1
+                continue
+            taken.add(parsed)
+            plan.append((parsed[0], parsed[1], int(r["rid"])))
+        return plan, collisions
+
+    def _repair_legacy_exec_ids(self) -> None:
+        """Fill broker_exec_id / exec_revision of fills stored before v2 (their fill_id is the full IB execution id), so
+        a later correction of such a fill supersedes it instead of being counted as a new execution. Idempotent: only
+        NULL broker_exec_id rows are touched, fill_id and every other value are left as they are, and a collision on
+        (base, revision) leaves the later row NULL (counted in the log) instead of failing on the unique index."""
+        plan, collisions = self._exec_id_repair_plan()
+        for base, rev, rid in plan:
+            self._conn.execute(
+                "UPDATE order_fills SET broker_exec_id = ?, exec_revision = ? WHERE rowid = ? AND broker_exec_id IS NULL", (base, rev, rid)
+            )
+        if plan or collisions:
+            logger.warning(
+                "schema v2 execution id repair: %d legacy fill(s) given broker_exec_id / exec_revision; %d left NULL (collision)",
+                len(plan),
+                collisions,
+            )
+        self.exec_id_repair = {"repaired": len(plan), "collisions": collisions}
+        self._supersede_legacy_revisions()
+
+    def _supersede_plan(self) -> list[tuple[int, str]]:
+        """[(rowid, order_ref)] of order_fills rows not yet marked superseded although the same order holds a higher
+        revision of the same broker_exec_id (the rule record_fill_ex applies on insert). Only a correction pair stored
+        before v2 can be in this state. No column yet (a database before v2): nothing to plan."""
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(order_fills)")}
+        if not {"broker_exec_id", "exec_revision", "superseded"} <= cols:
+            return []
+        rows = self._conn.execute(
+            "SELECT f.rowid AS rid, f.order_ref FROM order_fills f WHERE f.broker_exec_id IS NOT NULL AND f.superseded = 0"
+            " AND EXISTS (SELECT 1 FROM order_fills g WHERE g.broker_exec_id = f.broker_exec_id AND g.order_ref = f.order_ref"
+            " AND g.exec_revision > f.exec_revision) ORDER BY f.rowid"
+        ).fetchall()
+        return [(int(r["rid"]), str(r["order_ref"])) for r in rows]
+
+    def _supersede_legacy_revisions(self) -> None:
+        """Mark every lower revision of a (order_ref, broker_exec_id) group superseded, keeping only the highest one
+        counted, for correction pairs stored before v2. `superseded` is a v2 column, so no pre-existing value is
+        rewritten; idempotent (only rows still at superseded = 0 are touched). orders.filled_qty / avg_fill_price of
+        the affected orders are NOT recomputed: old code summed both revisions into them, so they are named in a
+        warning and the reconcile position check is what flags any difference."""
+        plan = self._supersede_plan()
+        for rid, _ref in plan:
+            self._conn.execute("UPDATE order_fills SET superseded = 1 WHERE rowid = ? AND superseded = 0", (rid,))
+        refs = sorted({ref for _rid, ref in plan})
+        if plan:
+            logger.warning(
+                "schema v2 revision repair: %d lower execution revision(s) stored before v2 marked superseded; stored order "
+                "totals (filled_qty, avg_fill_price) of %s were computed from both revisions and are left as stored",
+                len(plan),
+                ", ".join(refs),
+            )
+        self.exec_id_superseded = {"superseded": len(plan), "order_refs": refs}
+
+    def _backup_before_migration(self, from_version: int, label: str | None = None) -> None:
+        """Online backup (event_desk/backup.py) into backups/ next to the database, before any migration step. Each
+        attempt gets its own sub-folder so two processes opening the same database never collide on the file name.
+        Any failure refuses the open (fail closed)."""
+        tag = label or f"v{from_version}-to-v{SCHEMA_VERSION}"
+        dest = self.db_path.parent / "backups" / f"pre-migration-{tag}-{uuid.uuid4().hex[:8]}"
+        try:
+            res = backup.online_backup(self.db_path, dest, now_utc=settings.utcnow())
+        except Exception as exc:
+            raise RuntimeError(f"pre-migration backup failed; database not migrated and not opened ({exc})") from exc
+        if not res.integrity_ok:
+            raise RuntimeError("pre-migration backup failed its integrity check; database not migrated and not opened")
+        self.pre_migration_backup = res.path
+        logger.warning("schema migration v%s -> v%s: backup written to %s", from_version, SCHEMA_VERSION, res.path)
 
     def _add_missing_columns(self, table: str, cols: tuple[tuple[str, str], ...]) -> None:
         have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
@@ -1024,6 +1219,7 @@ class DeskStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
+    @_rollback_on_error
     def save_macro_snapshot(self, snap: dict) -> int:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -1151,6 +1347,7 @@ class DeskStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
+    @_rollback_on_error
     def mark_event_status(
         self,
         event_id: str,
@@ -1227,6 +1424,7 @@ class DeskStore:
 
     # ------------------------------------------------------------------ research & tool calls
 
+    @_rollback_on_error
     def create_research_run(
         self,
         research_id: str,
@@ -1275,6 +1473,7 @@ class DeskStore:
             )
             self._conn.execute("COMMIT")
 
+    @_rollback_on_error
     def add_tool_call(
         self,
         research_id: str,
@@ -1312,6 +1511,7 @@ class DeskStore:
             )
             self._conn.execute("COMMIT")
 
+    @_rollback_on_error
     def complete_research_run(
         self,
         research_id: str,
@@ -1465,11 +1665,13 @@ class DeskStore:
                             continue
                     except Exception:
                         pass
+                    if not order_state.check_transition("PENDING_SEND", "PENDING_RECONCILE"):
+                        continue
                     msgs = _jload(r["messages_json"], [])
                     if note not in msgs:
                         msgs.append(note)
                     self._conn.execute(
-                        "UPDATE orders SET status = 'PENDING_RECONCILE', messages_json = ? WHERE order_ref = ?",
+                        "UPDATE orders SET status = 'PENDING_RECONCILE', messages_json = ? WHERE order_ref = ? AND status = 'PENDING_SEND'",
                         (_jdump(msgs), r["order_ref"]),
                     )
                     recovered.append(str(r["order_ref"]))
@@ -1558,6 +1760,7 @@ class DeskStore:
 
     # ------------------------------------------------------------------ holdings & reservations & orders
 
+    @_rollback_on_error
     def save_holdings_snapshot(self, snap: dict) -> int:
         vals = dict(snap.get("values") or snap.get("account_values") or {})
         if snap.get("currency_info"):
@@ -1642,7 +1845,7 @@ class DeskStore:
                 cum_pct = ((cum_pnl / baseline_nlv) * Decimal(100)).quantize(q2) if baseline_nlv > 0 else Decimal("0.00")
 
                 # Count fills on this NY trade date
-                fills_rows = self._conn.execute("SELECT fill_utc FROM order_fills").fetchall()
+                fills_rows = self._conn.execute("SELECT fill_utc FROM order_fills WHERE superseded = 0").fetchall()
                 fills_count = sum(
                     1
                     for fr in fills_rows
@@ -2075,6 +2278,7 @@ class DeskStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
+    @_rollback_on_error
     def record_risk_check(self, row: dict) -> None:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -2447,15 +2651,37 @@ class DeskStore:
         remaining_qty: int | None = None,
         avg_fill_price: str | None = None,
         messages: list[str] | None = None,
-    ) -> None:
+        cancel_requested_utc: dt.datetime | str | None = None,
+        terminal_confirmed_utc: dt.datetime | str | None = None,
+        cancel_reason: str | None = None,
+    ) -> bool:
+        """Write order fields. Every status change goes through order_state.check_transition: an illegal one (e.g. any
+        change out of a terminal status, or CANCEL_REQUESTED back to working) is refused and logged; the status, the
+        completion times and the caller's messages are then left as they are (a refusal note is appended) and only the
+        broker identifiers / times are written. Returns False when the row is missing or the status change was refused."""
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 row = self._conn.execute("SELECT * FROM orders WHERE order_ref = ?", (order_ref,)).fetchone()
                 if row is None:
                     self._conn.execute("COMMIT")
-                    return
-                new_messages = messages if messages is not None else _jload(row["messages_json"], [])
+                    return False
+                current = row["status"]
+                target = status or current
+                legal = order_state.check_transition(current, target)
+                old_messages = _jload(row["messages_json"], [])
+                if legal:
+                    new_messages = messages if messages is not None else old_messages
+                else:
+                    note = f"refused status change {current} -> {target}"
+                    if messages:
+                        note += f" ({str(messages[0])[:200]})"
+                    new_messages = [*old_messages, note]
+                    logger.warning("order %s: %s", order_ref, note)
+                    target = current
+                    completed_utc = terminal_confirmed_utc = None
+                    filled_qty = remaining_qty = None
+                    avg_fill_price = None
                 self._conn.execute(
                     """
                     UPDATE orders
@@ -2467,11 +2693,14 @@ class DeskStore:
                         filled_qty = COALESCE(?, filled_qty),
                         remaining_qty = COALESCE(?, remaining_qty),
                         avg_fill_price = COALESCE(?, avg_fill_price),
-                        messages_json = ?
+                        messages_json = ?,
+                        cancel_requested_utc = COALESCE(cancel_requested_utc, ?),
+                        terminal_confirmed_utc = COALESCE(terminal_confirmed_utc, ?),
+                        cancel_reason = COALESCE(cancel_reason, ?)
                     WHERE order_ref = ?
                     """,
                     (
-                        status or row["status"],
+                        target,
                         broker_order_id,
                         _iso(sent_utc),
                         _iso(broker_ack_utc),
@@ -2480,13 +2709,29 @@ class DeskStore:
                         remaining_qty,
                         avg_fill_price,
                         _jdump(new_messages),
+                        _iso(cancel_requested_utc) if legal else None,
+                        _iso(terminal_confirmed_utc),
+                        cancel_reason if legal else None,
                         order_ref,
                     ),
                 )
                 self._conn.execute("COMMIT")
+                return legal
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+
+    @staticmethod
+    def _classify_fill_commission(commission, commission_status: str | None) -> tuple[str, str | None]:
+        """(commission_status, stored commission text). Only a REPORTED broker value is stored; UNAVAILABLE stores NULL
+        (never 0.0). Without an explicit status (callers from before v2) the migration rule applies."""
+        if commission_status is None:
+            status, amount = commission_mod.classify_stored({"commission": commission})
+        elif str(commission_status).strip().upper() == commission_mod.REPORTED:
+            status, amount = commission_mod.classify_stored({"commission": commission, "commission_status": commission_mod.REPORTED})
+        else:  # UNAVAILABLE, or ESTIMATED which is never stored as if it were real
+            status, amount = commission_mod.UNAVAILABLE, None
+        return status, (str(amount) if status == commission_mod.REPORTED and amount is not None else None)
 
     def record_fill(
         self,
@@ -2498,29 +2743,100 @@ class DeskStore:
         fill_utc: dt.datetime | str,
         commission: str | None = None,
         exchange: str = "",
+        commission_status: str | None = None,
+        broker_exec_id: str | None = None,
+        exec_revision: int = 0,
     ) -> bool:
-        """Idempotently record an execution fill and recompute parent order fill metrics."""
+        """Idempotently record an execution fill and recompute the parent order. True only when a new row was inserted
+        (see record_fill_ex for the full outcome)."""
+        return bool(
+            self.record_fill_ex(
+                fill_id=fill_id,
+                order_ref=order_ref,
+                filled_qty=filled_qty,
+                fill_price=fill_price,
+                fill_utc=fill_utc,
+                commission=commission,
+                exchange=exchange,
+                commission_status=commission_status,
+                broker_exec_id=broker_exec_id,
+                exec_revision=exec_revision,
+            )["inserted"]
+        )
+
+    def record_fill_ex(
+        self,
+        *,
+        fill_id: str,
+        order_ref: str,
+        filled_qty: int,
+        fill_price: Decimal | str,
+        fill_utc: dt.datetime | str,
+        commission: str | None = None,
+        exchange: str = "",
+        commission_status: str | None = None,
+        broker_exec_id: str | None = None,
+        exec_revision: int = 0,
+    ) -> dict:
+        """Record one broker execution (schema v2).
+
+        * Idempotent on fill_id and on (broker_exec_id, exec_revision): a repeat is never inserted twice. A repeat
+          that carries a REPORTED commission upgrades a stored UNAVAILABLE commission exactly once.
+        * A higher exec_revision of the same broker_exec_id (same order) supersedes the lower ones; a lower revision
+          arriving later is stored already superseded. Order totals (filled_qty, remaining_qty, avg_fill_price) are
+          recomputed from the latest revisions only.
+        * The status change goes through order_state.apply_broker_event (EV_FILL): a terminal row is never reopened.
+
+        Returns {"inserted", "commission_updated", "status", "needs_reconciliation", "anomaly", "reason"}; anomaly is
+        set for an over-fill, an execution id reused across orders, a missing order or a refused transition."""
         fill_s = _iso(fill_utc) or ""
         px_str = str(fill_price)
+        base = str(broker_exec_id or fill_id)
+        rev = int(exec_revision or 0)
+        c_status, c_text = self._classify_fill_commission(commission, commission_status)
+        out = {"inserted": False, "commission_updated": False, "status": None, "needs_reconciliation": False, "anomaly": None, "reason": ""}
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 order = self._conn.execute("SELECT * FROM orders WHERE order_ref = ?", (order_ref,)).fetchone()
                 if order is None:
                     self._conn.execute("COMMIT")
-                    return False
+                    out.update(needs_reconciliation=True, anomaly="ORDER_NOT_FOUND", reason="no order row for this execution")
+                    return out
+                out["status"] = order["status"]
                 existing = self._conn.execute(
-                    "SELECT fill_id FROM order_fills WHERE fill_id = ?", (fill_id,)
+                    "SELECT * FROM order_fills WHERE fill_id = ? OR (broker_exec_id = ? AND exec_revision = ?)",
+                    (fill_id, base, rev),
                 ).fetchone()
-                if existing:
+                if existing is not None:
+                    if existing["order_ref"] != order_ref:
+                        out.update(needs_reconciliation=True, anomaly="EXEC_ID_REUSED_ACROSS_ORDERS", reason="execution recorded on another order")
+                    elif c_status == commission_mod.REPORTED and existing["commission_status"] != commission_mod.REPORTED:
+                        cur = self._conn.execute(
+                            "UPDATE order_fills SET commission = ?, commission_status = ? WHERE fill_id = ?"
+                            " AND (commission_status IS NULL OR commission_status != ?)",
+                            (c_text, commission_mod.REPORTED, existing["fill_id"], commission_mod.REPORTED),
+                        )
+                        out["commission_updated"] = cur.rowcount == 1
                     self._conn.execute("COMMIT")
-                    return False
+                    return out
+                other_order = self._conn.execute(
+                    "SELECT 1 FROM order_fills WHERE broker_exec_id = ? AND order_ref != ? LIMIT 1", (base, order_ref)
+                ).fetchone()
+                if other_order is not None:
+                    out.update(needs_reconciliation=True, anomaly="EXEC_ID_REUSED_ACROSS_ORDERS", reason="execution id base used by another order")
+                higher = self._conn.execute(
+                    "SELECT 1 FROM order_fills WHERE broker_exec_id = ? AND order_ref = ? AND exec_revision > ? LIMIT 1",
+                    (base, order_ref, rev),
+                ).fetchone()
+                superseded = 1 if higher is not None else 0
                 self._conn.execute(
                     """
                     INSERT INTO order_fills (
                         fill_id, order_ref, research_id, symbol, action, filled_qty,
-                        fill_price, fill_utc, cumulative_qty, remaining_qty, commission, exchange
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+                        fill_price, fill_utc, cumulative_qty, remaining_qty, commission, exchange,
+                        broker_exec_id, exec_revision, superseded, commission_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         fill_id,
@@ -2531,14 +2847,25 @@ class DeskStore:
                         int(filled_qty),
                         px_str,
                         fill_s,
-                        commission,
+                        c_text,
                         exchange,
+                        base,
+                        rev,
+                        superseded,
+                        c_status,
                     ),
                 )
+                out["inserted"] = True
+                if not superseded:
+                    self._conn.execute(
+                        "UPDATE order_fills SET superseded = 1 WHERE broker_exec_id = ? AND order_ref = ? AND exec_revision < ?",
+                        (base, order_ref, rev),
+                    )
                 fills = self._conn.execute(
-                    "SELECT * FROM order_fills WHERE order_ref = ? ORDER BY fill_utc ASC, rowid ASC",
+                    "SELECT * FROM order_fills WHERE order_ref = ? AND superseded = 0 ORDER BY fill_utc ASC, rowid ASC",
                     (order_ref,),
                 ).fetchall()
+                quantity = int(order["quantity"])
                 cum_qty = 0
                 total_cost = Decimal("0")
                 first_fill = None
@@ -2546,29 +2873,58 @@ class DeskStore:
                     q = int(fl["filled_qty"])
                     cum_qty += q
                     total_cost += Decimal(q) * Decimal(str(fl["fill_price"]))
-                    rem = max(0, int(order["quantity"]) - cum_qty)
                     if first_fill is None:
                         first_fill = fl["fill_utc"]
                     self._conn.execute(
                         "UPDATE order_fills SET cumulative_qty = ?, remaining_qty = ? WHERE fill_id = ?",
-                        (cum_qty, rem, fl["fill_id"]),
+                        (cum_qty, max(0, quantity - cum_qty), fl["fill_id"]),
                     )
-                rem_total = max(0, int(order["quantity"]) - cum_qty)
+                rem_total = max(0, quantity - cum_qty)
                 avg_px = str((total_cost / Decimal(cum_qty)).quantize(Decimal("0.0001"))) if cum_qty > 0 else None
-                new_status = "FILLED" if rem_total == 0 and cum_qty > 0 else ("PARTIALLY_FILLED" if cum_qty > 0 else order["status"])
-                completed_s = fill_s if new_status == "FILLED" else order["completed_utc"]
+                current = order["status"]
+                res = order_state.apply_broker_event(
+                    current, cum_qty, quantity, order_state.BrokerEvent(order_state.EV_FILL)
+                )
+                new_status = res.new_status if res.legal else current
+                if cum_qty > quantity:
+                    out.update(needs_reconciliation=True, anomaly="OVERFILL", reason=f"filled {cum_qty} > order quantity {quantity}")
+                elif not res.legal:
+                    out.update(needs_reconciliation=True, anomaly="FILL_TRANSITION_REFUSED", reason=res.reason)
+                elif res.needs_reconciliation:
+                    out.update(needs_reconciliation=True, reason=res.reason)
+                    if cum_qty == 0:
+                        out["anomaly"] = "ZERO_CUMULATIVE"
+                newly_terminal = order_state.is_terminal(new_status) and not order_state.is_terminal(current)
+                completed_s = fill_s if newly_terminal else order["completed_utc"]
+                messages = _jload(order["messages_json"], [])
+                if out["needs_reconciliation"]:
+                    messages = [*messages, f"fill {fill_id}: needs reconciliation ({out['reason']})"]
+                    logger.warning("order %s fill %s: needs reconciliation (%s)", order_ref, fill_id, out["reason"])
                 self._conn.execute(
                     """
                     UPDATE orders
                     SET filled_qty = ?, remaining_qty = ?, avg_fill_price = ?,
                         status = ?, first_fill_utc = COALESCE(first_fill_utc, ?),
-                        completed_utc = ?
+                        completed_utc = ?, messages_json = ?,
+                        terminal_confirmed_utc = CASE WHEN ? THEN COALESCE(terminal_confirmed_utc, ?) ELSE terminal_confirmed_utc END
                     WHERE order_ref = ?
                     """,
-                    (cum_qty, rem_total, avg_px, new_status, first_fill, completed_s, order_ref),
+                    (
+                        cum_qty,
+                        rem_total,
+                        avg_px,
+                        new_status,
+                        first_fill,
+                        completed_s,
+                        _jdump(messages),
+                        1 if newly_terminal else 0,
+                        fill_s,
+                        order_ref,
+                    ),
                 )
                 self._conn.execute("COMMIT")
-                return True
+                out["status"] = new_status
+                return out
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
@@ -2610,18 +2966,272 @@ class DeskStore:
             return [self._row_to_order(r) for r in rows]
 
     def list_fills(self, symbol: str | None = None) -> list[dict]:
-        """Execution fills as plain dicts, in no guaranteed order (callers sort by parsed time)."""
+        """Execution fills as plain dicts, in no guaranteed order (callers sort by parsed time). Latest execution
+        revision only: superseded revisions are left out so no reader double counts a corrected execution."""
         sql = (
-            "SELECT fill_id, order_ref, research_id, symbol, action, filled_qty, fill_price, fill_utc, commission "
-            "FROM order_fills"
+            "SELECT fill_id, order_ref, research_id, symbol, action, filled_qty, fill_price, fill_utc, commission, "
+            "commission_status FROM order_fills WHERE superseded = 0"
         )
+        params: tuple = ()
+        if symbol:
+            sql += " AND symbol = ?"
+            params = (symbol.upper(),)
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_fills_raw(self, symbol: str | None = None) -> list[dict]:
+        """Every order_fills row with every column (broker_exec_id, exec_revision, superseded, commission_status
+        included), superseded revisions too, plus its SQLite rowid under the key `rowid` (storage order, the ledger's
+        tie-break between two rows of one execution). Unfiltered (no release_guard): for the ledgers and reconciliation only."""
+        sql = "SELECT rowid AS rowid, * FROM order_fills"
         params: tuple = ()
         if symbol:
             sql += " WHERE symbol = ?"
             params = (symbol.upper(),)
         with self._lock:
-            rows = self._conn.execute(sql, params).fetchall()
+            rows = self._conn.execute(sql + " ORDER BY fill_utc ASC, rowid ASC", params).fetchall()
             return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------ reconcile runs, lock, execution coverage (v2)
+
+    def record_reconcile_run(self, row: dict) -> None:
+        """Insert one reconcile_runs row (run_id, started/completed utc, lease generation, the three coverage flags,
+        execution_watermark_utc, result OK / MISMATCH / INCOMPLETE, details)."""
+        result = str(row.get("result") or "")
+        if result not in RECONCILE_RESULTS:
+            raise ValueError(f"reconcile result must be one of {RECONCILE_RESULTS}, got {result!r}")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO reconcile_runs (
+                        run_id, started_utc, completed_utc, lease_generation, open_orders_ok, executions_ok,
+                        positions_ok, execution_watermark_utc, result, details_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(row["run_id"]),
+                        _iso(row["started_utc"]),
+                        _iso(row.get("completed_utc")),
+                        row.get("lease_generation"),
+                        1 if row.get("open_orders_ok") else 0,
+                        1 if row.get("executions_ok") else 0,
+                        1 if row.get("positions_ok") else 0,
+                        _iso(row.get("execution_watermark_utc")),
+                        result,
+                        _jdump(row.get("details") or {}),
+                    ),
+                )
+                self._conn.execute("COMMIT")
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+
+    @staticmethod
+    def _reconcile_run_dict(row: sqlite3.Row) -> dict:
+        d = dict(row)
+        d["details"] = _jload(d.pop("details_json"), {})
+        for k in ("open_orders_ok", "executions_ok", "positions_ok"):
+            d[k] = bool(d[k])
+        d["full_coverage"] = d["open_orders_ok"] and d["executions_ok"] and d["positions_ok"]
+        return d
+
+    def list_reconcile_runs(self, limit: int = 50) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM reconcile_runs ORDER BY started_utc DESC, rowid DESC LIMIT ?", (int(limit),)
+            ).fetchall()
+        return [self._reconcile_run_dict(r) for r in rows]
+
+    def get_reconcile_run(self, run_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM reconcile_runs WHERE run_id = ?", (run_id,)).fetchone()
+        return self._reconcile_run_dict(row) if row is not None else None
+
+    def incomplete_reconcile_streak(self) -> int:
+        """Number of most recent consecutive reconcile runs without full coverage (open orders, executions and
+        positions all read), counted from the reconcile_runs table (survives restarts)."""
+        streak = 0
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT open_orders_ok, executions_ok, positions_ok FROM reconcile_runs ORDER BY started_utc DESC, rowid DESC LIMIT 1000"
+            ).fetchall()
+        for r in rows:
+            if r["open_orders_ok"] and r["executions_ok"] and r["positions_ok"]:
+                break
+            streak += 1
+        return streak
+
+    def _get_control(self, key: str) -> tuple[bool, object]:
+        """(present, decoded value); an undecodable value is returned as the sentinel string '<unreadable>'."""
+        with self._lock:
+            row = self._conn.execute("SELECT value_json FROM desk_control WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return False, None
+        try:
+            return True, json.loads(row["value_json"])
+        except (TypeError, ValueError):
+            return True, "<unreadable>"
+
+    def _put_control_tx(self, key: str, value: dict, now_s: str) -> None:
+        self._conn.execute(
+            "INSERT INTO desk_control (key, value_json, updated_utc) VALUES (?, ?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_utc = excluded.updated_utc",
+            (key, _jdump(value), now_s),
+        )
+
+    def get_reconciliation_lock(self) -> dict | None:
+        """The RECONCILIATION_REQUIRED lock, or None when it is not set. Fail closed: a stored value that is not a
+        JSON object with "active": false is treated as set."""
+        present, val = self._get_control(RECONCILIATION_LOCK_KEY)
+        if not present:
+            return None
+        if not isinstance(val, dict):
+            return {"active": True, "reasons": ["UNREADABLE_LOCK_VALUE"]}
+        if val.get("active") is False:
+            return None
+        return {**val, "active": True}
+
+    def reconciliation_required(self) -> bool:
+        """True while the lock is set; also True when it cannot be read (fail closed)."""
+        try:
+            return self.get_reconciliation_lock() is not None
+        except Exception:
+            logger.exception("reconciliation lock unreadable: treated as set")
+            return True
+
+    def set_reconciliation_lock(self, *, reasons: list[str], run_id: str | None, now_utc: dt.datetime | str, details=None) -> dict:
+        """Set (or keep) RECONCILIATION_REQUIRED. The first set time is kept while it stays set."""
+        now_s = _iso(now_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute("SELECT value_json FROM desk_control WHERE key = ?", (RECONCILIATION_LOCK_KEY,)).fetchone()
+                old = _jload(row["value_json"], None) if row is not None else None
+                since = old.get("since_utc") if isinstance(old, dict) and old.get("active") is not False else None
+                value = {
+                    "active": True,
+                    "since_utc": since or now_s,
+                    "updated_utc": now_s,
+                    "run_id": run_id,
+                    "reasons": [str(r) for r in reasons],
+                    "details": details,
+                }
+                self._put_control_tx(RECONCILIATION_LOCK_KEY, value, now_s)
+                self._conn.execute("COMMIT")
+                return value
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+
+    def clear_reconciliation_lock(self, *, run_id: str, now_utc: dt.datetime | str) -> bool:
+        """Clear RECONCILIATION_REQUIRED, only on the evidence of a recorded reconcile run: `run_id` must be the latest
+        reconcile_runs row, completed, with result OK and full coverage. Anything else is refused (returns False).
+        Nothing else (restart, restore, migration) ever clears the lock."""
+        now_s = _iso(now_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                latest = self._conn.execute("SELECT * FROM reconcile_runs ORDER BY started_utc DESC, rowid DESC LIMIT 1").fetchone()
+                ok = (
+                    latest is not None
+                    and latest["run_id"] == run_id
+                    and latest["result"] == "OK"
+                    and latest["completed_utc"]
+                    and latest["open_orders_ok"]
+                    and latest["executions_ok"]
+                    and latest["positions_ok"]
+                )
+                if not ok:
+                    self._conn.execute("COMMIT")
+                    logger.warning("reconciliation lock NOT cleared: run %s is not the latest OK full-coverage run", run_id)
+                    return False
+                row = self._conn.execute("SELECT value_json FROM desk_control WHERE key = ?", (RECONCILIATION_LOCK_KEY,)).fetchone()
+                if row is None:
+                    self._conn.execute("COMMIT")
+                    return True
+                old = _jload(row["value_json"], None)
+                value = {"active": False, "cleared_utc": now_s, "cleared_by_run_id": run_id, "previous": old}
+                self._put_control_tx(RECONCILIATION_LOCK_KEY, value, now_s)
+                self._conn.execute("COMMIT")
+                return True
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+
+    def note_cancel_resent(self, order_ref: str, *, previous_utc: str | None, now_utc: dt.datetime | str, message: str) -> bool:
+        """Record a re-sent desk cancel: cancel_requested_utc moves to now_utc and a message is appended, only while the
+        row is still CANCEL_REQUESTED with the cancel_requested_utc the caller read (compare-and-set). No status change.
+        Returns False when nothing was written (the caller then sends nothing)."""
+        now_s = _iso(now_utc) or ""
+        if not previous_utc or not now_s:
+            return False
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT messages_json FROM orders WHERE order_ref = ? AND status = ? AND cancel_requested_utc = ?",
+                    (order_ref, order_state.CANCEL_REQUESTED, previous_utc),
+                ).fetchone()
+                if row is None:
+                    self._conn.execute("COMMIT")
+                    return False
+                messages = [*_jload(row["messages_json"], []), str(message)]
+                cur = self._conn.execute(
+                    "UPDATE orders SET cancel_requested_utc = ?, messages_json = ? WHERE order_ref = ? AND status = ? AND cancel_requested_utc = ?",
+                    (now_s, _jdump(messages), order_ref, order_state.CANCEL_REQUESTED, previous_utc),
+                )
+                self._conn.execute("COMMIT")
+                return cur.rowcount == 1
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+
+    def get_execution_coverage(self) -> dict | None:
+        """{"since_utc", "watermark_utc", "run_id"}: executions were read completely and continuously from since_utc
+        up to watermark_utc. None when never recorded or unreadable (no coverage claimed)."""
+        present, val = self._get_control(EXECUTION_COVERAGE_KEY)
+        if not present or not isinstance(val, dict) or not val.get("since_utc") or not val.get("watermark_utc"):
+            return None
+        return val
+
+    def advance_execution_coverage(
+        self, *, run_id: str, reach_start_utc: dt.datetime, read_utc: dt.datetime, now_utc: dt.datetime | str
+    ) -> dict:
+        """Record a run whose execution read was complete for [reach_start_utc, read_utc]. The watermark only moves
+        forward; since_utc is kept while the new read overlaps the previous watermark (continuous coverage), otherwise
+        it restarts at reach_start_utc."""
+        now_s = _iso(now_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute("SELECT value_json FROM desk_control WHERE key = ?", (EXECUTION_COVERAGE_KEY,)).fetchone()
+                prev = _jload(row["value_json"], None) if row is not None else None
+                since, watermark = reach_start_utc, read_utc
+                if isinstance(prev, dict) and prev.get("since_utc") and prev.get("watermark_utc"):
+                    try:
+                        prev_since = settings.parse_utc(prev["since_utc"])
+                        prev_wm = settings.parse_utc(prev["watermark_utc"])
+                    except (TypeError, ValueError):
+                        prev_since = prev_wm = None
+                    if prev_wm is not None:
+                        if prev_wm >= reach_start_utc:
+                            since = min(prev_since, reach_start_utc)
+                        watermark = max(prev_wm, read_utc)
+                value = {"since_utc": _iso(since), "watermark_utc": _iso(watermark), "run_id": run_id}
+                self._put_control_tx(EXECUTION_COVERAGE_KEY, value, now_s)
+                self._conn.execute("COMMIT")
+                return value
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
 
     def _row_to_order(self, row: sqlite3.Row) -> dict:
         d = dict(row)
@@ -2648,6 +3258,7 @@ class DeskStore:
 
     # ------------------------------------------------------------------ intraday bars & market data status
 
+    @_rollback_on_error
     def upsert_intraday_bars(
         self, symbol: str, bars: list[dict], source: str, delayed: bool, updated_utc: dt.datetime
     ) -> None:
@@ -2713,6 +3324,7 @@ class DeskStore:
             for r in rows
         ]
 
+    @_rollback_on_error
     def upsert_mtf_bars(
         self, symbol: str, timeframe: str, bars: list[dict], source: str, delayed: bool, updated_utc: dt.datetime
     ) -> None:
@@ -2785,6 +3397,7 @@ class DeskStore:
             for r in rows
         ]
 
+    @_rollback_on_error
     def set_market_data_status(
         self,
         symbol: str,
@@ -2929,6 +3542,7 @@ class DeskStore:
             rows = self._conn.execute(sql, tuple(params)).fetchall()
             return [dict(r) for r in rows if not release_guard.is_excluded(str(r["symbol"]))]
 
+    @_rollback_on_error
     def cancel_kline_watch(self, watch_id: str, *, now_utc: dt.datetime | None = None) -> bool:
         now_s = _iso(now_utc or settings.utcnow()) or ""
         with self._lock:
@@ -2940,6 +3554,7 @@ class DeskStore:
             self._conn.execute("COMMIT")
             return cur.rowcount > 0
 
+    @_rollback_on_error
     def expire_kline_watches(self, now_utc: dt.datetime) -> int:
         now_s = _iso(now_utc) or ""
         with self._lock:
@@ -3193,7 +3808,7 @@ class DeskStore:
                 fills = [
                     dict(fl)
                     for fl in self._conn.execute(
-                        "SELECT * FROM order_fills WHERE order_ref = ? ORDER BY fill_utc ASC, rowid ASC",
+                        "SELECT * FROM order_fills WHERE order_ref = ? AND superseded = 0 ORDER BY fill_utc ASC, rowid ASC",
                         (od["order_ref"],),
                     ).fetchall()
                 ]
@@ -3353,7 +3968,7 @@ class DeskStore:
                 )
             # 5. Fills (partial and full kept distinct)
             for fl in self._conn.execute(
-                "SELECT * FROM order_fills WHERE symbol = ? ORDER BY fill_utc ASC, rowid ASC", (sym,)
+                "SELECT * FROM order_fills WHERE symbol = ? AND superseded = 0 ORDER BY fill_utc ASC, rowid ASC", (sym,)
             ).fetchall():
                 parent = self._conn.execute(
                     "SELECT decision_ref_price, limit_price, event_id FROM orders WHERE order_ref = ?",
@@ -3470,6 +4085,7 @@ class DeskStore:
                 imported["decisions"] += 1
         return imported
 
+    @_rollback_on_error
     def _insert_legacy_news_only(self, item: dict, mapped: list[str], reasons: list[str], recv: dt.datetime) -> None:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")

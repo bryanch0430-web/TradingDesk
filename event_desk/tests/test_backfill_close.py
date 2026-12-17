@@ -155,8 +155,10 @@ def _create_legacy_close_order(
         target_session_date=None if order_type == "LMT" else "2026-12-17",
     )
     assert made["approved"], made
+    if status == "RECONCILE_NOT_FOUND":  # schema v2 state machine: only reachable from PENDING_RECONCILE
+        store.update_order_state(ref, status="PENDING_RECONCILE", broker_order_id=99)
     if status != "PENDING_SEND":
-        store.update_order_state(ref, status=status, broker_order_id=99)
+        assert store.update_order_state(ref, status=status, broker_order_id=99)
     return ref
 
 
@@ -215,6 +217,12 @@ class _NoBrokerIB:
         return []
 
     def fills(self):
+        return []
+
+    def reqExecutions(self):  # schema v2: an explicit execution read gives reconcile its execution coverage
+        return []
+
+    def positions(self, *_a):
         return []
 
     def sleep(self, s):
@@ -370,6 +378,12 @@ def test_preexisting_expired_lmt_close_recovers_and_frees_reservation_on_reconci
         def fills(self):
             return []
 
+        def reqExecutions(self):  # schema v2: execution coverage for the not-listed resolution
+            return []
+
+        def positions(self, *_a):
+            return []
+
         def disconnect(self):
             return None
 
@@ -458,10 +472,11 @@ def test_row_follows_the_latest_attempt_one_to_three(tmp_path):
     _seed_applied_row(store)
     refs = []
     for attempt in (1, 2, 3):
-        refs.append(_create_legacy_close_order(store, status="CANCELLED", order_type="MKT", attempt=attempt))
+        status = "CANCELLED" if attempt < 3 else "SUBMITTED"  # schema v2: a CANCELLED row never becomes FILLED
+        refs.append(_create_legacy_close_order(store, status=status, order_type="MKT", attempt=attempt))
         w.send_backfill_closes_once()
         row = store.list_downtime_exits()[0]
-        assert row["close_order_ref"] == refs[-1] and row["close_status"] == "CANCELLED"
+        assert row["close_order_ref"] == refs[-1] and row["close_status"] == status
     assert refs == [REF, f"{REF}:2", f"{REF}:3"]
     store.update_order_state(refs[2], status="FILLED", completed_utc=IN_RTH, filled_qty=79, remaining_qty=0)
     w.send_backfill_closes_once()

@@ -134,6 +134,21 @@ def test_real_sell_before_sim_time_is_kept():
 def _api(tmp_path, monkeypatch, fills, rows):
     store = store_mod.DeskStore(tmp_path / "t.db")
     monkeypatch.setattr(store, "list_fills", lambda symbol=None: list(fills))
+    # Phase 2: /api/desk/trades builds the OBSERVED_STRATEGY_LEDGER from raw fills joined to live order rows
+    monkeypatch.setattr(store, "list_fills_raw", lambda symbol=None: list(fills))
+    _live = {
+        x["order_ref"]: {"order_ref": x["order_ref"], "symbol": x["symbol"], "action": x["action"], "source_mode": "live",
+                         "created_utc": x["fill_utc"]}
+        for x in reversed(list(fills))
+    }
+    _orig_list_orders = store.list_orders
+    monkeypatch.setattr(
+        store, "list_orders",
+        lambda statuses=None, symbol=None, limit=200: (
+            list(_live.values()) if (statuses is None and symbol is None and limit == -1)
+            else _orig_list_orders(statuses, symbol, limit)
+        ),
+    )
     store.upsert_outage({
         "outage_id": "o1", "gap_start_utc": "2026-12-15T20:00:00+00:00", "gap_end_utc": "2026-12-16T13:00:00+00:00",
         "status": "DONE",

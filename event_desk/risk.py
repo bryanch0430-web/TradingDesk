@@ -10,10 +10,16 @@ Strictly separated from AI agent / LLM modules. Evaluates every AI proposal agai
   * KLINE_ALERT (direct or via REVALIDATE_RTH): the only valid session is the first XNYS trading session after the
     alert's payload bar_date (exchange calendar: holidays and half-days included). A BUY whose next RTH open is later
     than that session is EXPIRED instead of deferred; bar_date missing, unparseable or later than now -> EXPIRED
+    (a BUY evaluated in RTH is accepted only on that session; any other day is EXPIRED)
   * Off-hours SELL -> next valid XNYS trading day MKT/OPG (NEXT_SESSION_MOO) before cutoff & TTL for triggers
     POSITION_EXIT, KLINE_ALERT and any other trigger not listed below; NEWS / REVALIDATE_RTH / MTF_SETUP / KLINE_WATCH
     SELLs are deferred to RTH (or EXTENDED_LMT when extended_hours_enabled)
 - atomic reservation of buying power (AvailableFunds, total cap 100%, per-symbol cap 25% of NLV) and sellable shares
+- RECONCILIATION_REQUIRED (Phase 2 lock in desk_control): every BUY is REJECTED; a SELL is sized exactly as without
+  the lock: broker-reported position less the other active SELLs of the symbol. The desk position implied by the
+  recorded fills is NOT part of the cap (a fill the desk never recorded must not block a stop-loss for shares the
+  account really holds), so an exit is never blocked by the lock and can never oversell the account (the submit
+  gate in ibkr.py re-checks the same cap against a fresh broker read right before the order is sent)
 """
 
 from __future__ import annotations
@@ -37,6 +43,17 @@ INTRADAY_CANCEL_AFTER_S = 90
 
 def _dec(val) -> Decimal:
     return Decimal(str(val))
+
+
+RECONCILIATION_BUY_REASON = "RECONCILIATION_REQUIRED: 對帳未通過，暫停新買單 (new BUY refused until a clean reconcile run)"
+
+
+def _reconciliation_lock_set(store: store_mod.DeskStore) -> bool:
+    """RECONCILIATION_REQUIRED from desk_control; an unreadable lock counts as set (fail closed)."""
+    try:
+        return bool(store.reconciliation_required())
+    except Exception:
+        return True
 
 
 def _limit_price(action: str, bid: Decimal, ask: Decimal, slippage_bps: int) -> Decimal:
@@ -306,6 +323,11 @@ def evaluate_and_reserve(
         else:
             policy = "INTRADAY_LMT" if session_name == "RTH" else "NEXT_SESSION_MOO"
 
+        if act != "SELL" and _reconciliation_lock_set(store):
+            # RECONCILIATION_REQUIRED: every BUY is refused here, before any deferral (none is queued for later)
+            record_reject(sym, act, policy, "REJECTED", [RECONCILIATION_BUY_REASON])
+            continue
+
         if policy != "INTRADAY_LMT" and _is_kline_alert_revalidation(event):
             # A KLINE_ALERT revalidation is valid only in RTH on its first scheduled day: never deferred a second
             # time and never sent as an extended-hours order.
@@ -326,6 +348,21 @@ def evaluate_and_reserve(
                 kl_reason = (
                     f"K 線警示 (K 線日 {(event.get('payload') or {}).get('bar_date')}) 只可於 {kl_session} 送單，"
                     f"下一個開盤日為 {sess['next_rth_date']}，不延後，視為過期"
+                )
+            if kl_reason is not None:
+                record_reject(sym, act, policy, "EXPIRED", [kl_reason])
+                continue
+
+        if act == "BUY" and policy == "INTRADAY_LMT" and trigger_type == KLINE_ALERT_ORIGIN:
+            # Same bar_date rule for an alert first evaluated during RTH (stale PENDING alert, retried research, manual
+            # redo). The scanner only emits bars of a session closed >= 1 h ago (worker.scan_kline_alerts_once ->
+            # settings.latest_closed_session), so a legitimate in-RTH alert always carries an EARLIER session's bar and
+            # today's NY date must be the first session after it. bar_date == today is never legitimate in RTH.
+            kl_session, kl_reason = kline_alert_valid_session(event, now_utc)
+            if kl_reason is None and kl_session != now_utc.astimezone(settings.NY).date():
+                kl_reason = (
+                    f"K 線警示 (K 線日 {(event.get('payload') or {}).get('bar_date')}) 只可於 {kl_session} 送單，"
+                    f"現為 {now_utc.astimezone(settings.NY).date()}，視為過期"
                 )
             if kl_reason is not None:
                 record_reject(sym, act, policy, "EXPIRED", [kl_reason])
@@ -386,6 +423,10 @@ def evaluate_and_reserve(
             continue
         if kill_path.exists():
             record_reject(sym, act, policy, "REJECTED", [f"停止開關已啟動 ({kill_path.name})"])
+            continue
+        lock_set = _reconciliation_lock_set(store)
+        if lock_set and act != "SELL":  # second check: the lock may have been set while this proposal was evaluated
+            record_reject(sym, act, policy, "REJECTED", [RECONCILIATION_BUY_REASON])
             continue
         if port != ibkr.PAPER_PORT:
             record_reject(sym, act, policy, "REJECTED", [f"拒絕非 paper port {port}"])
@@ -547,6 +588,11 @@ def evaluate_and_reserve(
             if p.get("symbol") == sym and p.get("sec_type", "STK") == "STK":
                 held_qty = _dec(p.get("quantity") or 0)
                 break
+        lock_note: list[str] = []
+        if lock_set and act == "SELL":
+            # informational only: the cap is the broker position less other active SELLs, as without the lock
+            # (exits are never blocked by the lock; the desk-implied position is not part of the cap)
+            lock_note = [f"RECONCILIATION_REQUIRED: SELL capped at broker position {held_qty} less other active sells"]
 
         intent_key = f"{root_event_id}:{sym}:{act}"
         order_ref = f"desk:{research_id}:{sym}:{act}"
@@ -559,7 +605,7 @@ def evaluate_and_reserve(
             "action": act,
             "execution_policy": policy,
             "checked_utc": now_utc,
-            "reasons": [],
+            "reasons": lock_note,
             "ref_price": str(ref_price),
             "limit_price": str(limit_price) if limit_price is not None else None,
             "quote_snapshot": quote_snap,

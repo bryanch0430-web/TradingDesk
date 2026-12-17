@@ -9,7 +9,7 @@ import datetime as dt
 import re
 from decimal import Decimal, InvalidOperation
 
-from . import exits, release_guard, settings
+from . import exits, order_state, release_guard, settings
 from . import store as store_mod
 from .backfill_types import OutageState, PositionState
 
@@ -27,7 +27,7 @@ def entry_as_of(store: store_mod.DeskStore, symbol: str, as_of_utc: dt.datetime)
     """Like exits._latest_entry_for_symbol, but only BUY orders already filled at `as_of_utc`."""
     sym = symbol.upper()
     for o in store.list_orders(symbol=sym, limit=50):
-        if o["action"] != "BUY" or o["status"] not in ("FILLED", "PARTIALLY_FILLED", "SUBMITTED", "PRE_SUBMITTED"):
+        if o["action"] != "BUY" or o["status"] not in order_state.ENTRY_SOURCE_STATUSES:
             continue
         first_fill = o.get("first_fill_utc")
         if not first_fill or settings.parse_utc(first_fill) > as_of_utc:

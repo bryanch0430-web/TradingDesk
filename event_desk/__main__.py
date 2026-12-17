@@ -31,7 +31,11 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
+import os
+import socket
 import sys
+import threading
 from decimal import Decimal
 from pathlib import Path
 
@@ -423,33 +427,129 @@ def api_cmd(argv: list[str], out=print) -> int:
     return 0
 
 
+CLI_LEASE_MIN_TTL_SECONDS = 120.0
+RESTORE_LEASE_TTL_SECONDS = 600.0
+CLI_LEASE_RENEW_SECONDS_DEFAULT = 15.0
+_cli_logger = logging.getLogger("event_desk.cli")
+
+
+class _CliLeaseHeartbeat:
+    """Keeps a CLI command's worker lease alive while the command runs: a daemon thread renews it every renew_seconds
+    with store.renew_worker_lease (lease.renew, the same renewal the worker's heartbeat thread uses). A LeaseLost there
+    is kept and never re-acquired; check() then raises it, so the command stops before its next write. stop() is
+    idempotent and joins the thread (call it in a finally block)."""
+
+    def __init__(self, store, held: lease.Lease, *, ttl_seconds: float, renew_seconds: float, clock=settings.utcnow) -> None:
+        self._store = store
+        self.current = held
+        self.ttl_seconds = float(ttl_seconds)
+        self.renew_seconds = max(0.01, float(renew_seconds))
+        self._clock = clock
+        self._stop = threading.Event()
+        self._lost: BaseException | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._loop, name="desk-cli-lease-heartbeat", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.renew_seconds):
+            try:
+                self.current = self._store.renew_worker_lease(self.current, ttl_seconds=self.ttl_seconds, now_utc=self._clock())
+            except lease.LeaseLost as exc:
+                self._lost = exc
+                _cli_logger.error("CLI worker lease LOST (%s); the command stops before its next write", exc)
+                return
+            except Exception:  # sqlite busy etc.: retry at the next beat; the lease simply expires if it never succeeds
+                _cli_logger.exception("CLI worker lease renewal failed; retrying at the next beat")
+
+    @property
+    def lost(self) -> bool:
+        return self._lost is not None
+
+    def check(self, now_utc: dt.datetime | None = None) -> None:
+        """Raise lease.LeaseLost when the heartbeat lost the lease or the lease is no longer held."""
+        if self._lost is not None:
+            raise lease.LeaseLost(f"CLI lease lost: {self._lost}") from self._lost
+        self._store.assert_worker_lease(self.current, now_utc=now_utc or self._clock())
+
+    def stop(self, timeout: float = 15.0) -> None:
+        self._stop.set()
+        t, self._thread = self._thread, None
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout)
+
+
+def _cli_renew_seconds(cfg: dict, ttl_seconds: float) -> float:
+    try:
+        renew = float((cfg.get("worker") or {}).get("lease_renew_seconds", CLI_LEASE_RENEW_SECONDS_DEFAULT))
+    except (TypeError, ValueError, AttributeError):
+        renew = CLI_LEASE_RENEW_SECONDS_DEFAULT
+    return max(1.0, min(renew, ttl_seconds / 3.0))
+
+
+def _cli_lease(store, kind: str, ttl_seconds: float) -> lease.Lease:
+    """Take the worker lease itself (same lease name, distinct holder id) for the duration of a CLI command. Atomic:
+    raises lease.LeaseHeld while a live worker holds it, and no worker can start until the command releases it."""
+    return store.acquire_worker_lease(
+        worker_instance_id=f"cli-{kind}-{lease.new_instance_id()[:12]}",
+        ttl_seconds=ttl_seconds,
+        now_utc=settings.utcnow(),
+        pid=os.getpid(),
+        host=socket.gethostname(),
+    )
+
+
 def reconcile_cmd(out=print) -> int:
     cfg = settings.load()
     settings.ensure_dirs()
+    ttl = max(float(cfg.get("worker", {}).get("lease_ttl_seconds", 90)), CLI_LEASE_MIN_TTL_SECONDS)
     with store_mod.DeskStore(settings.DB_PATH) as store:
-        # A7: a running worker owns reconciliation (and may cancel orders); never run a second, lease-less reconciler
-        cur = store.current_worker_lease()
-        if cur and cur.get("released_utc") is None:
+        # A7 / I7: a running worker owns reconciliation (and may cancel orders). The command holds the worker lease
+        # for its whole run (no check-then-act gap): refused while a worker holds it; a worker cannot start meanwhile.
+        try:
+            held = _cli_lease(store, "reconcile", ttl)
+        except lease.LeaseHeld as exc:
+            out(
+                f"Refused reconcile: worker lease held by {exc.holder_instance_id} "
+                f"(pid={exc.pid}) until {exc.expires_utc}. The running worker reconciles; stop it first."
+            )
+            return 2
+        # F7: the lease is renewed by a heartbeat for the whole command; a lost lease stops it before the next write
+        hb = _CliLeaseHeartbeat(store, held, ttl_seconds=ttl, renew_seconds=_cli_renew_seconds(cfg, ttl))
+        hb.start()
+        try:
+            executor = ibkr.PaperExecutor(
+                port=int(cfg["execution"]["port"]),
+                expected_account=settings.configured_paper_account(cfg),
+            )
+
+            def _lease_check(now_utc: dt.datetime) -> None:
+                hb.check(now_utc)
+
+            executor.lease_checker = _lease_check  # a cancel is a broker write: it needs this command's live lease
+            executor.lease_generation_getter = lambda: held.lease_generation
+            hb.check()
+            res = executor.reconcile_orders(store)
+            hb.check()
+            snap = executor.fetch_snapshot(probe_writable=True)
+            hb.check()
+            store.save_holdings_snapshot(snap)
+            payload = {"reconcile": res, "connection_status": snap.get("connection_status"), "note": snap.get("connection_note")}
+            out(json.dumps(payload, ensure_ascii=False, indent=1, default=str))
+            return 0
+        except lease.LeaseLost as exc:
+            out(f"Reconcile stopped: worker lease lost ({exc}); nothing further was written.")
+            return 3
+        finally:
+            hb.stop()
             try:
-                live = settings.parse_utc(cur["lease_expires_utc"]) > settings.utcnow()
-            except Exception:
-                live = True  # unreadable lease: assume a worker is running
-            if live:
-                out(
-                    f"Refused reconcile: worker lease held by {cur.get('worker_instance_id')} "
-                    f"(pid={cur.get('pid')}) until {cur.get('lease_expires_utc')}. The running worker reconciles; stop it first."
-                )
-                return 2
-        executor = ibkr.PaperExecutor(
-            port=int(cfg["execution"]["port"]),
-            expected_account=settings.configured_paper_account(cfg),
-        )
-        res = executor.reconcile_orders(store)
-        snap = executor.fetch_snapshot(probe_writable=True)
-        store.save_holdings_snapshot(snap)
-        payload = {"reconcile": res, "connection_status": snap.get("connection_status"), "note": snap.get("connection_note")}
-        out(json.dumps(payload, ensure_ascii=False, indent=1))
-        return 0
+                store.release_worker_lease(hb.current, now_utc=settings.utcnow())
+            except Exception as rel_exc:  # the lease then simply expires
+                out(f"WARNING: could not release the reconcile lease ({type(rel_exc).__name__}); it expires on its own")
 
 
 def status_cmd(out=print) -> int:
@@ -519,6 +619,14 @@ def backup_cmd(argv: list[str], out=print) -> int:
     return 0
 
 
+def _restored_lock_reasons(prior: dict | None) -> list[str]:
+    reasons = ["RESTORED_FROM_BACKUP"]
+    for r in (prior or {}).get("reasons") or []:
+        if str(r) not in reasons:
+            reasons.append(str(r))
+    return reasons
+
+
 def restore_cmd(argv: list[str], out=print) -> int:
     positional = [a for a in argv if not a.startswith("--")]
     if not positional:
@@ -527,21 +635,40 @@ def restore_cmd(argv: list[str], out=print) -> int:
     backup_db = Path(positional[0])
     force = "--force" in set(argv)
     now = settings.utcnow()
+    held: lease.Lease | None = None
+    prior_lock: dict | None = None
     if settings.DB_PATH.exists():
+        # I7: hold the worker lease (distinct holder) while the file is replaced, so no worker can start in between
         with store_mod.DeskStore(settings.DB_PATH) as store:
-            cur = store.current_worker_lease()
-        if cur and cur.get("released_utc") is None:
             try:
-                exp = settings.parse_utc(cur["lease_expires_utc"])
-                if exp > now:
-                    out(
-                        f"Refused restore: worker lease held by {cur['worker_instance_id']} "
-                        f"(pid={cur.get('pid')}) until {cur['lease_expires_utc']}. Stop worker first."
-                    )
-                    return 2
+                held = _cli_lease(store, "restore", RESTORE_LEASE_TTL_SECONDS)
+            except lease.LeaseHeld as exc:
+                out(
+                    f"Refused restore: worker lease held by {exc.holder_instance_id} "
+                    f"(pid={exc.pid}) until {exc.expires_utc}. Stop worker first."
+                )
+                return 2
             except Exception:
                 out("Refused restore: existing worker lease is unreadable; stop worker first.")
                 return 2
+            # F7: renewed while this database is open; the heartbeat is stopped (joined) before the connection closes,
+            # because the file cannot be replaced while any connection is open (and the restored file has its own row)
+            renew = _cli_renew_seconds({}, RESTORE_LEASE_TTL_SECONDS)
+            hb = _CliLeaseHeartbeat(store, held, ttl_seconds=RESTORE_LEASE_TTL_SECONDS, renew_seconds=renew)
+            hb.start()
+            try:
+                try:
+                    prior_lock = store.get_reconciliation_lock()
+                except Exception:
+                    prior_lock = {"reasons": ["UNREADABLE_LOCK_VALUE"]}
+                hb.check()
+            except lease.LeaseLost as exc:
+                out(f"Refused restore: worker lease lost ({exc}); nothing was replaced.")
+                return 3
+            finally:
+                hb.stop()
+                held = hb.current
+        # the connection is closed before the file is replaced (Windows cannot replace an open database)
     try:
         res = backup.restore_backup(
             backup_db,
@@ -552,6 +679,22 @@ def restore_cmd(argv: list[str], out=print) -> int:
         )
     except backup.BackupError as exc:
         out(f"Restore failed: {exc}")
+        if held is not None:
+            try:
+                with store_mod.DeskStore(settings.DB_PATH) as store:
+                    store.release_worker_lease(held, now_utc=settings.utcnow())
+            except Exception as rel_exc:  # the lease then simply expires
+                out(f"WARNING: could not release the restore lease ({type(rel_exc).__name__}); it expires on its own")
+        return 1
+    # Restore never clears RECONCILIATION_REQUIRED: the restored database starts with it set (the backup can be older
+    # than the broker's state), carrying any reasons the replaced database had. Only a clean reconcile run clears it.
+    try:
+        with store_mod.DeskStore(settings.DB_PATH) as store:
+            lock = store.set_reconciliation_lock(
+                reasons=_restored_lock_reasons(prior_lock), run_id=None, now_utc=settings.utcnow(), details={"restored_from": str(backup_db)}
+            )
+    except Exception as exc:
+        out(f"Restore done but RECONCILIATION_REQUIRED could not be set ({type(exc).__name__}: {exc}); kill switch stays on")
         return 1
     out(
         json.dumps(
@@ -560,6 +703,8 @@ def restore_cmd(argv: list[str], out=print) -> int:
                 "moved_aside": [str(p) for p in res.moved_aside],
                 "kill_switch_was_present": res.kill_switch_was_present,
                 "kill_switch_active_after": res.kill_switch_active_after,
+                "reconciliation_required": True,
+                "reconciliation_reasons": lock.get("reasons"),
             },
             ensure_ascii=False,
             indent=1,

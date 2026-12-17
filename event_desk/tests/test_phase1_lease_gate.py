@@ -818,9 +818,13 @@ def test_f5_reconcile_cancel_is_skipped_when_the_lease_is_lost(tmp_path, checker
         if checker == "lost":
             assert ib.cancelled == [] and out["cancelled"] == 0
             assert store.get_order(ref)["status"] == "SUBMITTED"  # left as is
-        else:  # the reconcile CLI (no checker): unchanged behaviour
-            assert ib.cancelled == [ref] and out["cancelled"] == 1
-            assert store.get_order(ref)["status"] == "CANCELLED"
+        else:  # no checker: the cancel is sent; schema v2 keeps the row CANCEL_REQUESTED until the broker confirms
+            assert ib.cancelled == [ref] and out["cancel_requested"] == 1 and out["cancelled"] == 0
+            assert store.get_order(ref)["status"] == "CANCEL_REQUESTED"
+            assert ref in {o["order_ref"] for o in store.list_open_or_reconcile_orders()}  # reservation kept
+            ex.reconcile_orders(store)  # next pass: the broker reports Cancelled
+            row = store.get_order(ref)
+            assert row["status"] == "CANCELLED" and row["terminal_confirmed_utc"] and ib.cancelled == [ref]
 
 
 # ---------------------------------------------------------------- G2: read-only evidence after placeOrder

@@ -30,6 +30,8 @@ from event_desk import (
     settings,
     taxonomy,
 )
+from event_desk import commission as commission_mod
+from event_desk import ledger as ledger_mod
 from event_desk import store as store_mod
 from event_desk import trades as trades_mod
 from event_desk.market_data import MarketDataService, bars_cooldown_minutes
@@ -202,8 +204,10 @@ def _build_overview(
             "EffectiveAvailableFunds": str(max(Decimal("0"), avail - reserved_buy).quantize(Q2)),
         },
         "positions": pos_rows,
+        "positions_pnl_source": "BROKER_POSITION_SNAPSHOT",  # broker avg_cost vs mark; not a trade ledger
         "pending_orders": active_orders,
         "recent_orders": recent_orders,
+        "reconciliation": _reconciliation_view(store),
     }
 
 
@@ -396,25 +400,157 @@ def _snapshot_holdings(store: store_mod.DeskStore) -> tuple[dict[str, Decimal] |
     return qty, snap.get("taken_utc")
 
 
-def _trades_context(store: store_mod.DeskStore, market_data: MarketDataService, now_utc: dt.datetime) -> dict:
-    """Observed strategy trades, daily series and summary from real stored fills. Read-only: no writes, no broker.
+LEDGER_NAMES = (
+    ledger_mod.OBSERVED_STRATEGY_LEDGER,
+    ledger_mod.BROKER_PAPER_LEDGER,
+    ledger_mod.COUNTERFACTUAL_LEDGER,
+)
+_FIGURE_MONEY_KEYS = (
+    "gross_trading_pnl",
+    "observed_net_trading_pnl",
+    "estimated_net_trading_pnl",
+    "reported_commission",
+    "estimated_commission",
+)
 
-    Phase 1 P0 hardening: simulated downtime exits never replace real SELL fills or close real holdings in the
-    observed trade view (counterfactual records stay in downtime_exits only).
+
+def _ledger_param(query: dict[str, list[str]]) -> str | None:
+    """The ?ledger= value: blank or absent -> OBSERVED_STRATEGY_LEDGER (the default); an unknown name -> None."""
+    raw = str((query.get("ledger") or [""])[0] or "").strip().upper()
+    if not raw:
+        return ledger_mod.DEFAULT_LEDGER
+    return raw if raw in LEDGER_NAMES else None
+
+
+def _commission_model(cfg: dict) -> commission_mod.EstimateModel | None:
+    """The [profitability] commission estimate (an ASSUMPTION); None when unset or invalid (estimated figures then
+    stay None whenever a fill's commission is UNAVAILABLE)."""
+    prof = cfg.get("profitability") or {}
+    per_share = prof.get("commission_estimate_per_share")
+    per_order_min = prof.get("commission_estimate_per_order_min")
+    if per_share is None or per_order_min is None:
+        return None
+    try:
+        return commission_mod.EstimateModel.from_config(per_share, per_order_min)
+    except ValueError:
+        return None
+
+
+def _build_ledger(store: store_mod.DeskStore, cfg: dict, name: str) -> dict:
+    """One ledger from UNFILTERED store rows (every fill revision, every order, every downtime_exits row).
+    release_guard is applied afterwards, only to what is shown. downtime_exits (and so trades.apply_backfill, inside
+    ledger.build_counterfactual_ledger) is read for the COUNTERFACTUAL_LEDGER only."""
+    model = _commission_model(cfg)
+    fills = store.list_fills_raw()
+    if name == ledger_mod.BROKER_PAPER_LEDGER:
+        return ledger_mod.build_broker_ledger(fills, model=model)
+    orders = store.list_orders(limit=-1)  # SQLite LIMIT -1: every order (a capped list would drop old fills' orders)
+    if name == ledger_mod.OBSERVED_STRATEGY_LEDGER:
+        return ledger_mod.build_observed_ledger(orders, fills, model=model)
+    if name == ledger_mod.COUNTERFACTUAL_LEDGER:
+        return ledger_mod.build_counterfactual_ledger(orders, fills, store.list_downtime_exits(), model=model)
+    raise ValueError(f"unknown ledger {name!r}")
+
+
+def _figures_view(fig: dict, name: str) -> dict:
+    """The three P&L figures (and commission statuses) of one trade or total, money as 0.01 strings (None stays
+    None: an unknown figure is never shown as zero)."""
+    out: dict = {"ledger": name}
+    for key in _FIGURE_MONEY_KEYS:
+        out[key] = trades_mod._q2n(fig.get(key))
+    out["commission_status"] = fig.get("commission_status")
+    out["estimated_commission_status"] = fig.get("estimated_commission_status")
+    out["unavailable_fill_count"] = fig.get("unavailable_fill_count")
+    out["fill_count"] = fig.get("fill_count")
+    return out
+
+
+def _excluded_counts(rows: list[dict]) -> dict[str, int]:
+    """Ledger exclusions as counts by reason only (the rows can carry order refs of release-guarded symbols)."""
+    out: dict[str, int] = {}
+    for r in rows:
+        key = str(r.get("reason") or "UNKNOWN")
+        out[key] = out.get(key, 0) + 1
+    return out
+
+
+def _trades_context(
+    store: store_mod.DeskStore,
+    market_data: MarketDataService,
+    now_utc: dt.datetime,
+    cfg: dict | None = None,
+    ledger_name: str = ledger_mod.DEFAULT_LEDGER,
+) -> dict:
+    """Trades, daily series and summary of ONE ledger (default OBSERVED_STRATEGY_LEDGER: real fills of the desk's own
+    live orders, no simulated rows). Read-only: no writes, no broker.
+
+    The ledger is built from unfiltered store rows; release_guard then hides excluded symbols from what is shown, and
+    the totals say so (release_guard.hidden_trade_count > 0 -> totals cover the visible rows only, not the ledger).
+    Simulated downtime exits appear only in the COUNTERFACTUAL_LEDGER, each labelled.
     """
-    listed = [f for f in store.list_fills() if not release_guard.is_excluded(str(f.get("symbol") or ""))]
-    fills, bad_times = trades_mod.split_fills(listed)
-    holdings, holdings_utc = _snapshot_holdings(store)
-    annotations: dict[str, dict] = {}
+    led = _build_ledger(store, cfg if cfg is not None else {}, ledger_name)
+    visible_fills = [f for f in led["fills"] if not release_guard.is_excluded(str(f.get("symbol") or ""))]
+    hidden_fills = len(led["fills"]) - len(visible_fills)
+    visible_entries = [e for e in led["entries"] if not release_guard.is_excluded(str(e.get("symbol") or ""))]
+    hidden_trades = len(led["entries"]) - len(visible_entries)
+    fills, bad_times = trades_mod.split_fills(visible_fills)
+    if ledger_name == ledger_mod.COUNTERFACTUAL_LEDGER:
+        holdings, holdings_utc = None, None  # simulated exits change the quantity: no broker-snapshot comparison
+    else:
+        holdings, holdings_utc = _snapshot_holdings(store)
     today = trades_mod.today_session(now_utc)
-    first = trades_mod.build_trades(fills, {}, backfill=annotations)
+    first = trades_mod.build_trades(fills, {})
     marks = {
         sym: _position_mark(sym, store, market_data, now_utc)
         for sym in {t["symbol"] for t in first if t["status"] == "OPEN"}
     }
-    rows = trades_mod.build_trades(
-        fills, marks, holdings=holdings, holdings_utc=holdings_utc, backfill=annotations
+    rows = trades_mod.build_trades(fills, marks, holdings=holdings, holdings_utc=holdings_utc)
+    by_id = {e["trade_id"]: e for e in visible_entries}
+    for row in rows:
+        entry = by_id.get(row["trade_id"])
+        if entry is None:  # cannot happen (same fills, same pairing); never invent figures
+            row.update(_figures_view({}, ledger_name))
+            continue
+        row.update(_figures_view(entry, ledger_name))
+        row["gross_basis"] = entry["gross_basis"]
+        row["simulated"] = bool(entry["simulated"])
+        if entry["simulated"]:
+            row["simulated_label"] = ledger_mod.SIMULATED_LABEL
+            row["fills"] = [
+                {
+                    "fill_id": fl.get("fill_id"),
+                    "action": fl.get("action"),
+                    "filled_qty": fl.get("filled_qty"),
+                    "fill_price": fl.get("fill_price"),
+                    "fill_utc": fl.get("fill_utc"),
+                    "simulated": bool(fl.get("simulated")),
+                    "label": fl.get("label") if fl.get("simulated") else None,
+                    "commission_status": fl.get("commission_status"),
+                }
+                for fl in entry["fills"]
+            ]
+    counted = [e for e in visible_entries if e["status"] != "INCOMPLETE"]
+    totals = _figures_view(commission_mod.sum_figures(counted), ledger_name)
+    totals.update(
+        trade_count=len(visible_entries),
+        trades_in_totals=len(counted),
+        incomplete_count=len(visible_entries) - len(counted),
+        scope="LEDGER" if hidden_trades == 0 else "VISIBLE_ROWS_ONLY",
+        complete=hidden_trades == 0,
+        release_guard_hidden_trade_count=hidden_trades,
+        commission_model=led.get("commission_model"),
+        gross_basis="OPEN trades count their realized part only",
     )
+    guard = {
+        "hidden_trade_count": hidden_trades,
+        "hidden_fill_count": hidden_fills,
+        "totals_scope": totals["scope"],
+        "note": (
+            "release_guard 隱藏了部分交易；以下合計只涵蓋可顯示的交易，不是此帳本的完整合計"
+            if hidden_trades
+            else None
+        ),
+    }
     closes: dict[str, dict[str, Decimal]] = {}
     for sym in {str(f["symbol"]) for f in fills}:
         closes[sym] = {b.d.isoformat(): b.c for b in market_data.get_daily_bars(sym)}
@@ -427,7 +563,87 @@ def _trades_context(store: store_mod.DeskStore, market_data: MarketDataService, 
     summary = trades_mod.summarize(
         rows, days, today, baseline_nlv=baseline, extra_reasons=[trades_mod.BAD_FILL_TIME] if bad_times else []
     )
-    return {"trades": rows, "days": days, "summary": summary}
+    summary.update(
+        ledger=ledger_name,
+        includes_backfill=any(e["simulated"] for e in visible_entries),
+        scope=totals["scope"],
+        release_guard_hidden_trade_count=hidden_trades,
+        gross_trading_pnl=totals["gross_trading_pnl"],
+        observed_net_trading_pnl=totals["observed_net_trading_pnl"],
+        estimated_net_trading_pnl=totals["estimated_net_trading_pnl"],
+        commission_status=totals["commission_status"],
+        estimated_commission_status=totals["estimated_commission_status"],
+    )
+    for d in days:
+        d["ledger"] = ledger_name
+        d["gross_of_commission"] = True  # day rows are mark-to-market gross; no per-day net figure is computed
+    return {
+        "ledger": ledger_name,
+        "trades": rows,
+        "days": days,
+        "summary": summary,
+        "ledger_totals": totals,
+        "release_guard": guard,
+        "excluded_counts": _excluded_counts(led.get("excluded") or []),
+    }
+
+
+def _ledger_meta(name: str) -> dict:
+    return {
+        "ledger": name,
+        "ledger_default": name == ledger_mod.DEFAULT_LEDGER,
+        "counterfactual": name == ledger_mod.COUNTERFACTUAL_LEDGER,
+        "ledgers_available": list(LEDGER_NAMES),
+    }
+
+
+def _reconciliation_view(store: store_mod.DeskStore) -> dict:
+    """Read-only reconciliation state: the RECONCILIATION_REQUIRED lock, the latest reconcile run (coverage,
+    watermark, result) and the execution coverage. Mismatch details are summarized as counts by kind."""
+    try:
+        lock = store.get_reconciliation_lock()
+    except Exception:
+        lock = {"active": True, "reasons": ["UNREADABLE_LOCK_VALUE"]}  # same fail-closed reading as the store
+    lock_view = {"active": False}
+    if lock is not None:
+        lock_view = {
+            "active": True,
+            "reasons": [str(r) for r in (lock.get("reasons") or [])],
+            "since_utc": lock.get("since_utc"),
+            "updated_utc": lock.get("updated_utc"),
+            "run_id": lock.get("run_id"),
+        }
+    runs = store.list_reconcile_runs(limit=1)
+    latest = None
+    if runs:
+        r = runs[0]
+        mismatches = (r.get("details") or {}).get("mismatches") or []
+        kinds: dict[str, int] = {}
+        for m in mismatches:
+            k = str((m or {}).get("kind") or "UNKNOWN") if isinstance(m, dict) else "UNKNOWN"
+            kinds[k] = kinds.get(k, 0) + 1
+        latest = {
+            "run_id": r.get("run_id"),
+            "started_utc": r.get("started_utc"),
+            "completed_utc": r.get("completed_utc"),
+            "lease_generation": r.get("lease_generation"),
+            "result": r.get("result"),
+            "coverage": {
+                "open_orders": r.get("open_orders_ok"),
+                "executions": r.get("executions_ok"),
+                "positions": r.get("positions_ok"),
+                "full": r.get("full_coverage"),
+            },
+            "execution_watermark_utc": r.get("execution_watermark_utc"),
+            "mismatch_kinds": kinds,
+        }
+    return {
+        "reconciliation_required": lock_view["active"],
+        "lock": lock_view,
+        "latest_run": latest,
+        "execution_coverage": store.get_execution_coverage(),
+        "incomplete_run_streak": store.incomplete_reconcile_streak(),
+    }
 
 
 _TRADE_PAD = {"5m": dt.timedelta(minutes=30), "1h": dt.timedelta(hours=6), "1d": dt.timedelta(days=3)}
@@ -611,7 +827,7 @@ def _research_watches(detail: dict, store: store_mod.DeskStore, now_utc: dt.date
 
 def _chart_overlays(sym: str, store: store_mod.DeskStore, cfg: dict, md: MarketDataService, now_utc: dt.datetime) -> dict:
     """Trade levels and AI K-line watches (every status) of one symbol, for the K-line tab. Read-only."""
-    trades = [t for t in _trades_context(store, md, now_utc)["trades"] if t["symbol"] == sym]
+    trades = [t for t in _trades_context(store, md, now_utc, cfg)["trades"] if t["symbol"] == sym]
     return {
         "symbol": sym,
         "checked_utc": now_utc.isoformat(timespec="seconds"),
@@ -776,7 +992,15 @@ def handle_request(
         lim_raw = (query.get("limit") or ["90"])[0]
         limit = max(1, min(365, int(lim_raw))) if lim_raw.isdigit() else 90
         items = store.list_daily_pnl(limit=limit)
-        return 200, {"count": len(items), "latest": items[0] if items else None, "items": items}
+        return 200, {
+            "count": len(items),
+            "latest": items[0] if items else None,
+            "items": items,
+            "figure_source": "BROKER_ACCOUNT_NLV_SNAPSHOT",  # account NetLiquidation change, not a trade ledger
+        }
+
+    if method == "GET" and path == "/api/desk/reconciliation":
+        return 200, release_guard.scrub({"checked_utc": now_utc.isoformat(timespec="seconds"), **_reconciliation_view(store)})
 
     if method == "GET" and path == "/api/desk/decisions":
         q_first = lambda k: (query.get(k) or [None])[0]  # noqa: E731
@@ -923,18 +1147,32 @@ def handle_request(
         }
 
     if method == "GET" and path == "/api/desk/trades":
+        ledger_name = _ledger_param(query)
+        if ledger_name is None:
+            return 422, {"detail": f"ledger must be one of {', '.join(LEDGER_NAMES)}"}
         lim_raw = (query.get("limit") or ["100"])[0]
         limit = max(1, min(500, int(lim_raw))) if lim_raw.isdigit() else 100
-        ctx = _trades_context(store, md, now_utc)
+        ctx = _trades_context(store, md, now_utc, cfg, ledger_name)
         return 200, release_guard.scrub(
-            {"summary": ctx["summary"], "days": ctx["days"], "items": ctx["trades"][:limit]}
+            {
+                **_ledger_meta(ledger_name),
+                "summary": ctx["summary"],
+                "ledger_totals": ctx["ledger_totals"],
+                "release_guard": ctx["release_guard"],
+                "excluded_counts": ctx["excluded_counts"],
+                "days": ctx["days"],
+                "items": ctx["trades"][:limit],
+            }
         )
 
     if method == "GET" and path.startswith("/api/desk/trades/"):
         tid = urllib.parse.unquote(path[len("/api/desk/trades/") :])
         if not trades_mod.TRADE_ID_RE.fullmatch(tid):
             return 404, {"detail": "trade not found"}
-        ctx = _trades_context(store, md, now_utc)
+        ledger_name = _ledger_param(query)
+        if ledger_name is None:
+            return 422, {"detail": f"ledger must be one of {', '.join(LEDGER_NAMES)}"}
+        ctx = _trades_context(store, md, now_utc, cfg, ledger_name)
         trade = next((t for t in ctx["trades"] if t["trade_id"] == tid), None)
         if trade is None:
             return 404, {"detail": "trade not found"}
@@ -980,6 +1218,7 @@ def handle_request(
         reasons = [] if chart["bars"] else ["NO_CACHED_BARS"]
         return 200, release_guard.scrub(
             {
+                **_ledger_meta(ledger_name),
                 "trade": trade,
                 "decisions": decisions,
                 "markers": markers,

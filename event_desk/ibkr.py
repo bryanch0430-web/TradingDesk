@@ -20,11 +20,13 @@ import json
 import logging
 import math
 import threading
+import uuid
 from collections.abc import Callable, Mapping
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
-from event_desk import authz, lease, release_guard, settings
+from event_desk import authz, lease, ledger, order_state, release_guard, settings
+from event_desk import commission as commission_mod
 from event_desk.market_data import IntradayBarsResult, Quote
 
 logger = logging.getLogger(__name__)
@@ -173,6 +175,43 @@ def _open_orders(ib) -> list[dict]:
             }
         )
     return out
+
+
+# ib_async OrderStatus.DoneStates plus Rejected: such an order can no longer fill. Anything else (Inactive and unknown
+# statuses included) counts as working: conservative on doubt.
+_DONE_BROKER_STATUSES = {"Filled", "Cancelled", "ApiCancelled", "Rejected"}
+
+
+def _read_all_open_trades(ib) -> list:
+    """Every open trade of the session, orders placed by other clients or by hand in TWS included: the same read as
+    reconcile (reqAllOpenOrders, then openTrades). Raises on anything unreadable; the caller decides (fail closed)."""
+    if hasattr(ib, "reqAllOpenOrders"):
+        ib.reqAllOpenOrders()
+        ib.sleep(0.2)
+    return list(ib.openTrades())
+
+
+def _open_trade_remaining(trade) -> Decimal:
+    """Remaining quantity of a broker open order: orderStatus.remaining when it is a positive number, else
+    totalQuantity minus filled, else totalQuantity. Raises when none of them is a finite number (caller: fail closed)."""
+    st = getattr(trade, "orderStatus", None)
+    rem = getattr(st, "remaining", None)
+    try:
+        r = dec(rem)
+        if r.is_finite() and r > 0:
+            return r
+    except (ArithmeticError, TypeError, ValueError):
+        pass
+    total = dec(getattr(trade.order, "totalQuantity", None))
+    if not total.is_finite() or total <= 0:
+        raise BrokerError("open order quantity unreadable")
+    try:
+        left = total - dec(getattr(st, "filled", None))
+        if left.is_finite() and left > 0:
+            return left
+    except (ArithmeticError, TypeError, ValueError):
+        pass
+    return total
 
 
 def _extract_account_values(ib, acct: str) -> tuple[dict[str, Decimal], dict]:
@@ -405,22 +444,120 @@ def _place_order(ib, contract, order):
     return ib.placeOrder(contract, order)
 
 
-def _normalize_broker_status(status: str) -> str:
-    s = (status or "").strip()
-    mapping = {
-        "PendingSubmit": "PRE_SUBMITTED",
-        "ApiPending": "PRE_SUBMITTED",
-        "PreSubmitted": "PRE_SUBMITTED",
-        "Submitted": "SUBMITTED",
-        "PartiallyFilled": "PARTIALLY_FILLED",
-        "Filled": "FILLED",
-        "PendingCancel": "SUBMITTED",
-        "ApiCancelled": "CANCELLED",
-        "Cancelled": "CANCELLED",
-        "Inactive": "REJECTED",
-        "Rejected": "REJECTED",
-    }
-    return mapping.get(s, s.upper() or "SUBMITTED")
+# ---- Phase 2: execution ids, coverage, broker positions (pure helpers) ----
+
+EXECUTION_LOOKBACK_MINUTES_DEFAULT = 30
+INCOMPLETE_RUNS_BEFORE_LOCK_DEFAULT = 4
+CANCEL_RESEND_SECONDS_DEFAULT = 60
+# ib_async's cancelOrder sets "Cancelled" LOCALLY (no broker message) when the trade was Inactive or PendingSubmit
+# (ib.py:833-838), so a Cancelled read right after cancelOrder is never taken as the broker's confirmation.
+CANCEL_REASON_EXPIRED = "CANCEL_AFTER_EXPIRED"
+
+# UNVERIFIED broker format (see order_state.split_exec_id, shared with store.py's schema v2 repair): only the shape
+# "0000e0d5.6578a2b1.01.01" is split into base / revision; any other id is its own base, revision 0 (a correction then
+# shows up as an extra execution, which the position check turns into RECONCILIATION_REQUIRED).
+split_exec_id = order_state.split_exec_id
+
+
+def completed_filled_qty(order) -> int | None:
+    """The broker's filled quantity on a completed-order record (ib_async decoder.completedOrder puts it in
+    Order.filledQuantity; wrapper.completedOrder leaves OrderStatus.filled at its 0.0 default, so that field is never
+    used). ib_async's unset value is sys.float_info.max: anything not a finite whole number >= 0 below 1e15 is None."""
+    raw = getattr(order, "filledQuantity", None)
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        q = Decimal(str(raw))
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+    if not q.is_finite() or q < 0 or q >= Decimal("1e15") or q != q.to_integral_value():
+        return None
+    return int(q)
+
+
+def execution_reach_start(read_utc: dt.datetime, lookback_minutes: int) -> dt.datetime:
+    """Earliest time one execution read is ASSUMED to cover completely (UNVERIFIED broker reach): the later of
+    read_utc - lookback_minutes and the start of read_utc's New York calendar day."""
+    read = read_utc.astimezone(dt.timezone.utc)
+    ny_day_start = dt.datetime.combine(read.astimezone(settings.NY).date(), dt.time(0), tzinfo=settings.NY)
+    return max(read - dt.timedelta(minutes=max(1, int(lookback_minutes))), ny_day_start.astimezone(dt.timezone.utc))
+
+
+def coverage_since(prev: Mapping | None, reach_start: dt.datetime) -> dt.datetime:
+    """Start of continuous execution coverage after a complete read reaching back to reach_start: the previous start
+    is kept only while the previous watermark is not older than reach_start (same rule as
+    DeskStore.advance_execution_coverage)."""
+    if isinstance(prev, Mapping) and prev.get("since_utc") and prev.get("watermark_utc"):
+        try:
+            prev_since = settings.parse_utc(prev["since_utc"])
+            prev_wm = settings.parse_utc(prev["watermark_utc"])
+        except (TypeError, ValueError):
+            return reach_start
+        if prev_wm >= reach_start:
+            return min(prev_since, reach_start)
+    return reach_start
+
+
+def order_has_execution_coverage(since_utc: dt.datetime | None, order_row: Mapping) -> bool:
+    """True when executions were read completely and continuously from before the order existed (created_utc is
+    never later than the send). Unparseable or missing times: False (fail closed)."""
+    if since_utc is None:
+        return False
+    try:
+        created = settings.parse_utc(order_row.get("created_utc"))
+    except (TypeError, ValueError):
+        return False
+    return since_utc <= created
+
+
+def broker_positions(ib, acct: str) -> dict[str, Decimal]:
+    """Symbol -> signed STK position of `acct` from ib.positions. Raises on anything unreadable (caller: no coverage)."""
+    try:
+        rows = list(ib.positions(acct))
+    except TypeError:
+        rows = list(ib.positions())
+    out: dict[str, Decimal] = {}
+    for p in rows:
+        p_acct = getattr(p, "account", None)
+        if p_acct not in (None, "", acct):
+            continue
+        contract = p.contract
+        if str(getattr(contract, "secType", "STK") or "STK") != "STK":
+            continue
+        qty = dec(p.position)
+        if not qty.is_finite():
+            raise BrokerError(f"non-finite position for {contract.symbol}")
+        sym = str(contract.symbol).upper()
+        out[sym] = out.get(sym, Decimal(0)) + qty
+    return out
+
+
+def _merge_fills(fills: list) -> list:
+    """One Fill per execId; a fill whose commission report arrived (non-blank execId) wins."""
+    by_id: dict[str, object] = {}
+    order: list[str] = []
+    for fl in fills:
+        ex_id = str(getattr(getattr(fl, "execution", None), "execId", "") or "")
+        if not ex_id:
+            continue
+        if ex_id not in by_id:
+            order.append(ex_id)
+            by_id[ex_id] = fl
+            continue
+        cr = getattr(fl, "commissionReport", None)
+        if str(getattr(cr, "execId", "") or "").strip():
+            by_id[ex_id] = fl
+    return [by_id[k] for k in order]
+
+
+def _jsonable(obj):
+    if isinstance(obj, Decimal):
+        return str(obj)
+    if isinstance(obj, dict):
+        return {str(k): _jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_jsonable(v) for v in obj]
+    return obj
 
 
 def _attach_error_collector(ib) -> list[dict]:
@@ -540,6 +677,7 @@ class PaperExecutor:
         else:
             self.max_drawdown_pct = 30
         self.lease_checker = lease_checker
+        self.lease_generation_getter: Callable[[], int | None] | None = None  # set by the worker / reconcile CLI
         self.wait_seconds = wait_seconds
         self._lock = threading.RLock()
         self._nav_lock = threading.Lock()  # fetch_etf_nav only (client 733); never held together with _lock
@@ -984,6 +1122,10 @@ class PaperExecutor:
                 return store.get_order(ref) or {**intent.to_record(), "status": new_status, "messages": [msg]}
             raise exc
 
+        lock_msg = self._lock_refusal_before_connect(intent, store)
+        if lock_msg is not None:
+            return self._refuse_for_lock(intent, store, lock_msg)
+
         try:
             check_port(self.port)
             if not self.expected_account or not self.expected_account.startswith("DU"):
@@ -1009,26 +1151,22 @@ class PaperExecutor:
             for t in ib.openTrades():
                 if (getattr(t.order, "orderRef", "") or "") == ref:
                     broker_has_ref = True
-                    norm = _normalize_broker_status(t.orderStatus.status)
-                    store.update_order_state(
+                    self._apply_ib_status(
+                        store,
                         ref,
-                        status=norm,
+                        t.orderStatus.status,
+                        now_s=self._now_iso(),
                         broker_order_id=getattr(t.order, "orderId", None),
                         messages=["reconciled existing open order before submit"],
                     )
+                    self._mark_uncertain_if_unsent(store, ref, f"broker lists this ref with status {t.orderStatus.status!r}")
                     return store.get_order(ref) or intent.to_record()
 
             for f in ib.fills():
                 if (getattr(f.execution, "orderRef", "") or "") == ref:
                     broker_has_ref = True
-                    store.record_fill(
-                        fill_id=str(f.execution.execId),
-                        order_ref=ref,
-                        filled_qty=int(dec(f.execution.shares)),
-                        fill_price=dec(f.execution.price),
-                        fill_utc=getattr(f, "time", None) or self.clock(),
-                        exchange=str(getattr(f.execution, "exchange", "") or ""),
-                    )
+                    self._record_ib_fill(store, ref, f, self._now_iso())
+                    self._mark_uncertain_if_unsent(store, ref, "broker reports an execution for this ref")
                     return store.get_order(ref) or intent.to_record()
 
             from ib_async import Order, Stock
@@ -1055,6 +1193,11 @@ class PaperExecutor:
                     store.update_order_state(ref, status="BLOCKED", completed_utc=self._now_iso(), messages=[msg])
                 # a row no longer PENDING_SEND (recovered, reconciled) is left exactly as it is
                 return store.get_order(ref) or {**intent.to_record(), "status": "BLOCKED", "messages": [msg]}
+
+            # RECONCILIATION_REQUIRED, re-read right before placeOrder (independent of risk.py)
+            lock_msg = self._lock_refusal_final(intent, store, ib, acct)
+            if lock_msg is not None:
+                return self._refuse_for_lock(intent, store, lock_msg)
 
             order_kwargs = dict(
                 action=intent.action,
@@ -1105,29 +1248,20 @@ class PaperExecutor:
                 return store.get_order(ref) or {**intent.to_record(), "status": "PENDING_RECONCILE", "messages": [msg]}
 
             raw_status = trade.orderStatus.status
-            norm_status = _normalize_broker_status(raw_status)
             ack_ts = self._now_iso()
             all_msgs = [*log_msgs, *(e["msg"] for e in errors)][:5]
             store.update_order_state(
                 ref,
-                status=norm_status,
                 broker_order_id=getattr(trade.order, "orderId", None),
                 sent_utc=sent_ts,
                 broker_ack_utc=ack_ts,
                 messages=all_msgs,
             )
-
-            # Sync any immediate fills
+            # immediate fills first (commission classified), then the broker status through order_state
             for fl in getattr(trade, "fills", []) or []:
-                ex = fl.execution
-                store.record_fill(
-                    fill_id=str(ex.execId),
-                    order_ref=ref,
-                    filled_qty=int(dec(ex.shares)),
-                    fill_price=dec(ex.price),
-                    fill_utc=getattr(fl, "time", None) or ack_ts,
-                    exchange=str(getattr(ex, "exchange", "") or ""),
-                )
+                self._record_ib_fill(store, ref, fl, ack_ts)
+            self._apply_ib_status(store, ref, raw_status, now_s=ack_ts)
+            self._mark_uncertain_if_unsent(store, ref, f"broker status {raw_status!r} after placeOrder does not confirm a working order")
 
             return store.get_order(ref) or intent.to_record()
         except Exception as exc:
@@ -1163,8 +1297,8 @@ class PaperExecutor:
             logger.exception("could not mark %s BLOCKED after a pre-transmit error", ref)
 
     def _lease_ok_for_cancel(self, ref: str) -> bool:
-        """With a lease checker configured (the worker), a cancel is a broker write and needs the live lease. Without
-        one (the reconcile CLI, which refuses while another process holds a live lease) nothing changes."""
+        """With a lease checker configured (the worker, and the reconcile CLI which takes the lease for the command), a
+        cancel is a broker write and needs the live lease. Without one nothing changes."""
         if self.lease_checker is None:
             return True
         try:
@@ -1174,109 +1308,666 @@ class PaperExecutor:
             return False
         return True
 
+    # ---------------------------------------------------------------- Phase 2: status, fills, lock gate
+
+    def _apply_ib_status(self, store, ref: str, raw_status, *, now_s: str, **fields):
+        """Apply one ib_async order status through order_state (the only status mapping). Extra fields (broker ids,
+        times, messages) are written in the same update. Returns the TransitionResult (None when the row is missing)."""
+        cur = store.get_order(ref)
+        if cur is None:
+            return None
+        res = order_state.apply_broker_event(
+            cur["status"],
+            int(cur.get("filled_qty") or 0),
+            int(cur.get("quantity") or 0),
+            order_state.BrokerEvent(order_state.EV_BROKER_STATUS, broker_status=str(raw_status or "").strip()),
+        )
+        kw = dict(fields)
+        if res.legal and res.new_status != cur["status"]:
+            kw["status"] = res.new_status
+            if order_state.is_terminal(res.new_status):
+                kw.setdefault("completed_utc", now_s)
+                kw["terminal_confirmed_utc"] = now_s
+        if kw:
+            store.update_order_state(ref, **kw)
+        return res
+
+    def _mark_uncertain_if_unsent(self, store, ref: str, why: str) -> None:
+        """The broker knows this order (it was placed, or it lists the ref) but its status did not move the row out of
+        PENDING_SEND (held / unknown status): PENDING_SEND would read as never sent, so mark it PENDING_RECONCILE."""
+        row = store.get_order(ref)
+        if row is not None and row.get("status") == order_state.PENDING_SEND:
+            store.update_order_state(
+                ref,
+                status=order_state.PENDING_RECONCILE,
+                messages=[*(row.get("messages") or []), f"{why}; reconcile decides from the broker, never re-sent"],
+            )
+
+    def _record_ib_fill(self, store, ref: str, fl, fallback_utc) -> dict:
+        """Record one ib_async Fill on `ref`: execution id split into base / revision, commission classified with
+        commission.py (a blank default CommissionReport is UNAVAILABLE and stored as NULL, never 0.0)."""
+        ex = fl.execution
+        exec_id = str(getattr(ex, "execId", "") or "").strip()
+        out = {"inserted": False, "commission_updated": False, "anomaly": None, "exec_id": exec_id}
+        if not exec_id:
+            out["anomaly"] = "EXEC_ID_MISSING"
+            return out
+        try:
+            shares, price = dec(ex.shares), dec(ex.price)
+        except (ArithmeticError, TypeError, ValueError):
+            out["anomaly"] = "BAD_EXECUTION_VALUES"
+            return out
+        if not (shares.is_finite() and price.is_finite()) or shares <= 0 or shares != shares.to_integral_value() or price <= 0:
+            out["anomaly"] = "BAD_EXECUTION_VALUES"  # a bust / negative or fractional execution is never netted silently
+            return out
+        row = store.get_order(ref)
+        sym = getattr(getattr(fl, "contract", None), "symbol", None)
+        if row is not None and sym and str(sym).upper() != str(row.get("symbol") or "").upper():
+            out["anomaly"] = "EXECUTION_SYMBOL_MISMATCH"
+            return out
+        side = str(getattr(ex, "side", "") or "").upper()
+        if row is not None and side in ("BOT", "SLD") and {"BOT": "BUY", "SLD": "SELL"}[side] != row.get("action"):
+            out["anomaly"] = "EXECUTION_SIDE_MISMATCH"
+            return out
+        cr = getattr(fl, "commissionReport", None)
+        if cr is None:
+            c_status, amount = commission_mod.UNAVAILABLE, None
+        else:
+            c_status, amount = commission_mod.classify_report(
+                getattr(cr, "execId", None), getattr(cr, "commission", None), getattr(cr, "currency", None), fill_exec_id=exec_id
+            )
+        base, rev = split_exec_id(exec_id)
+        res = store.record_fill_ex(
+            fill_id=exec_id,
+            order_ref=ref,
+            filled_qty=int(shares),
+            fill_price=price,
+            fill_utc=getattr(fl, "time", None) or fallback_utc,
+            commission=str(amount) if amount is not None else None,
+            commission_status=c_status,
+            exchange=str(getattr(ex, "exchange", "") or ""),
+            broker_exec_id=base,
+            exec_revision=rev,
+        )
+        out.update(inserted=res.get("inserted"), commission_updated=res.get("commission_updated"), anomaly=res.get("anomaly"))
+        return out
+
+    def _lock_set(self, store) -> bool:
+        try:
+            return bool(store.reconciliation_required())
+        except Exception:
+            logger.exception("reconciliation lock unreadable: treated as set (fail closed)")
+            return True
+
+    def _lock_refusal_before_connect(self, intent: authz.AuthorizedTradeIntent, store) -> str | None:
+        if intent.action != "SELL" and self._lock_set(store):
+            return "RECONCILIATION_REQUIRED: 對帳未通過，暫停新買單 (new BUY refused until a clean reconcile run)"
+        return None
+
+    def _lock_refusal_final(self, intent: authz.AuthorizedTradeIntent, store, ib, acct: str) -> str | None:
+        """Right before placeOrder, independent of risk.py: while RECONCILIATION_REQUIRED is set a BUY is refused and
+        a SELL is allowed only up to the broker-reported position of the symbol (a short or zero position counts 0)
+        minus the other active desk SELLs of the symbol and minus every other working SELL the broker lists for this
+        account and symbol (an order placed by hand in TWS included; a desk order listed at the broker is counted once,
+        matched on orderRef). The desk position implied by the recorded fills is not part of the cap: an exit for shares
+        the account really holds is never blocked by the lock, and the cap can never oversell. A broker position, the
+        active desk SELL rows or the broker open orders that cannot be read refuse the SELL: fail closed. Read only:
+        nothing is placed, modified or cancelled here. An authorized intent is never resized: over the cap it is
+        refused."""
+        if not self._lock_set(store):
+            return None
+        if intent.action != "SELL":
+            return "RECONCILIATION_REQUIRED: 對帳未通過，暫停新買單 (new BUY refused until a clean reconcile run)"
+        sym = str(intent.symbol).upper()
+        try:
+            broker_qty = broker_positions(ib, acct).get(sym, Decimal(0))
+        except Exception as exc:
+            return f"RECONCILIATION_REQUIRED: broker position unreadable ({type(exc).__name__}); SELL refused"
+        try:
+            other_rows = [
+                o
+                for o in store.list_orders(statuses=tuple(sorted(order_state.ACTIVE_STATUSES)), symbol=sym, limit=100000)
+                if o.get("action") == "SELL" and o.get("order_ref") != intent.order_ref
+            ]
+            others = sum((Decimal(int(o.get("remaining_qty") or 0)) for o in other_rows), Decimal(0))
+        except Exception as exc:
+            return f"RECONCILIATION_REQUIRED: active SELL orders unreadable ({type(exc).__name__}); SELL refused"
+        counted_refs = {str(o.get("order_ref") or "") for o in other_rows} | {intent.order_ref}
+        counted_refs.discard("")
+        try:
+            external = Decimal(0)
+            for t in _read_all_open_trades(ib):
+                o = t.order
+                if str(getattr(o, "action", "") or "").upper() != "SELL":
+                    continue
+                if str(getattr(t.contract, "symbol", "") or "").upper() != sym:
+                    continue
+                if str(getattr(t.contract, "secType", "STK") or "STK") != "STK":
+                    continue
+                if getattr(o, "account", None) not in (None, "", acct):
+                    continue
+                if str(getattr(t.orderStatus, "status", "") or "").strip() in _DONE_BROKER_STATUSES:
+                    continue
+                if (getattr(o, "orderRef", "") or "") in counted_refs:
+                    continue
+                external += _open_trade_remaining(t)
+        except Exception as exc:
+            return f"RECONCILIATION_REQUIRED: broker open orders unreadable ({type(exc).__name__}); SELL refused"
+        cap = max(broker_qty, Decimal(0)) - others - external
+        if Decimal(int(intent.quantity)) > cap:
+            return (
+                f"RECONCILIATION_REQUIRED: SELL {int(intent.quantity)} {sym} exceeds broker position {broker_qty} - other active "
+                f"sells {others} - other broker open sells {external} = {cap}; refused, never oversold"
+            )
+        return None
+
+    def _refuse_for_lock(self, intent: authz.AuthorizedTradeIntent, store, msg: str) -> dict:
+        """Refused before placeOrder: BLOCKED (terminal, reservation released) when still PENDING_SEND."""
+        ref = intent.order_ref
+        row = store.get_order(ref)
+        if row is not None and row.get("status") == order_state.PENDING_SEND:
+            store.update_order_state(ref, status=order_state.BLOCKED, completed_utc=self._now_iso(), messages=[msg])
+        logger.warning("order %s refused: %s", ref, msg)
+        return store.get_order(ref) or {**intent.to_record(), "status": order_state.BLOCKED, "messages": [msg]}
+
+    # ---------------------------------------------------------------- Phase 2: reconcile run
+
+    def _reconcile_settings(self) -> tuple[int, int]:
+        try:
+            cfg = self._current_cfg()
+        except Exception:
+            cfg = {}
+        rc = (cfg.get("reconcile") if isinstance(cfg, Mapping) else None) or {}
+        try:
+            lookback = int(rc.get("execution_lookback_minutes", EXECUTION_LOOKBACK_MINUTES_DEFAULT))
+        except (TypeError, ValueError):
+            lookback = EXECUTION_LOOKBACK_MINUTES_DEFAULT
+        try:
+            max_incomplete = int(rc.get("incomplete_runs_before_lock", INCOMPLETE_RUNS_BEFORE_LOCK_DEFAULT))
+        except (TypeError, ValueError):
+            max_incomplete = INCOMPLETE_RUNS_BEFORE_LOCK_DEFAULT
+        return min(max(lookback, 1), 720), min(max(max_incomplete, 0), 1000)
+
+    def _cancel_resend_seconds(self) -> int:
+        """[reconcile] cancel_resend_seconds (default 60, clamped to 15..3600): how long a desk cancel may stay in
+        flight while the broker still works the order before the cancel is sent again."""
+        try:
+            cfg = self._current_cfg()
+        except Exception:
+            cfg = {}
+        rc = (cfg.get("reconcile") if isinstance(cfg, Mapping) else None) or {}
+        try:
+            secs = int(rc.get("cancel_resend_seconds", CANCEL_RESEND_SECONDS_DEFAULT))
+        except (TypeError, ValueError):
+            secs = CANCEL_RESEND_SECONDS_DEFAULT
+        return min(max(secs, 15), 3600)
+
+    def _lease_generation(self):
+        getter = self.lease_generation_getter
+        if getter is None:
+            return None
+        try:
+            return getter()
+        except Exception:
+            return None
+
     def reconcile_orders(self, store) -> dict:
         with self._lock:
             return self._reconcile_orders_unlocked(store)
 
     def _reconcile_orders_unlocked(self, store) -> dict:
-        """Reconcile active/PENDING_RECONCILE orders against IBKR openTrades & fills, and cancel expired intraday LMT orders."""
-        open_orders = store.list_open_or_reconcile_orders()
-        now = self.clock()
-        now_s = self._now_iso()
-        if not open_orders:
-            return {"checked": 0, "updated": 0, "fills_recorded": 0, "cancelled": 0, "status": "NO_OPEN_ORDERS"}
-        try:
-            ib, _ = connect(self.port, CLIENT_ID_TRADE, False, self.ib_factory, expected_account=self.expected_account or None)
-        except BrokerError as exc:
-            return {"checked": len(open_orders), "updated": 0, "fills_recorded": 0, "cancelled": 0, "error": str(exc)}
+        """One reconcile run (schema v2). Read calls only, plus the existing cancel of expired intraday LMT orders;
+        never places an order.
 
-        fills_recorded = 0
-        updated = 0
-        cancelled = 0
+        Reads open orders, executions (ib.reqExecutions, required for execution coverage) and positions; records every
+        execution of a desk order (terminal rows included, so late fills and late commission reports land); resolves
+        active rows through order_state (a row the broker no longer lists ends only with execution coverage back to
+        before it was created); compares broker positions with the positions implied by the recorded fills (BROKER
+        ledger, unfiltered store data). Writes a reconcile_runs row, moves the execution watermark (full execution
+        coverage only) and sets or clears RECONCILIATION_REQUIRED."""
+        lookback, max_incomplete = self._reconcile_settings()
+        run_id = f"rec_{uuid.uuid4().hex[:16]}"
+        started = self.clock()
+        now_s = self._now_iso()
+        open_orders = store.list_open_or_reconcile_orders()
+        summary: dict = {
+            "checked": len(open_orders),
+            "updated": 0,
+            "fills_recorded": 0,
+            "cancelled": 0,
+            "cancel_requested": 0,
+            "cancel_resent": 0,
+            "resolved_from_completed": 0,
+        }
+        if not open_orders:
+            summary["status"] = "NO_OPEN_ORDERS"
+        flags = {"open_orders_ok": False, "executions_ok": False, "positions_ok": False}
+        mismatches: list[dict] = []
+        details: dict = {}
+        ctx: dict = {}  # run-level reads done on demand (completed orders)
+        coverage_update = None
+        aborted: Exception | None = None
+        try:
+            ib, acct = connect(self.port, CLIENT_ID_TRADE, False, self.ib_factory, expected_account=self.expected_account or None)
+        except BrokerError as exc:
+            ib, acct = None, ""
+            summary["error"] = str(exc)
+            details["connect_error"] = str(exc)
+        if ib is not None:
+            try:
+                coverage_update = self._reconcile_body(store, ib, acct, open_orders, now_s, lookback, flags, mismatches, details, summary, ctx)
+            except Exception as exc:
+                aborted = exc
+                details["aborted"] = f"{type(exc).__name__}: {exc}"
+                for k in flags:
+                    flags[k] = False
+            finally:
+                try:
+                    ib.disconnect()
+                except Exception:
+                    pass
+        summary["run_id"] = run_id
+        completed_failed = bool(ctx.get("completed_error"))
+        if completed_failed:
+            # a failed completed-orders read is incomplete coverage, never "not found": the run cannot clear the lock
+            details["completed_orders_ok"] = False
+        self._finish_reconcile_run(
+            store, run_id, started, flags, mismatches, details, summary, coverage_update, max_incomplete, extra_incomplete=completed_failed
+        )
+        if aborted is not None:
+            raise aborted
+        return summary
+
+    def _read_executions(self, ib, details: dict, err_key: str) -> tuple[bool, list]:
+        """(explicit execution read succeeded, merged fills of reqExecutions + the session cache). ib.fills() is only
+        the session cache; an explicit reqExecutions is required for coverage."""
+        exec_fills: list = []
+        ok = False
+        req = getattr(ib, "reqExecutions", None)
+        try:
+            if req is None:
+                raise BrokerError("reqExecutions is not available on this connection")
+            exec_fills = list(req() or [])
+            ok = True
+        except Exception as exc:
+            details[err_key] = f"{type(exc).__name__}: {exc}"
+        try:
+            session_fills = list(ib.fills())
+        except Exception as exc:
+            session_fills = []
+            details["fills_cache_error"] = f"{type(exc).__name__}: {exc}"
+        return ok, _merge_fills([*exec_fills, *session_fills])
+
+    def _record_executions(self, store, merged: list, now_s: str, summary: dict, mismatches: list) -> None:
+        """Every execution of a desk order (any status) and every desk: execution the desk has no row for."""
+        for fl in merged:
+            ref = str(getattr(fl.execution, "orderRef", "") or "")
+            if not ref:
+                continue
+            if store.get_order(ref) is None:
+                if ref.startswith("desk:"):
+                    mismatches.append({"kind": "UNKNOWN_DESK_EXECUTION", "order_ref": ref, "exec_id": str(getattr(fl.execution, "execId", ""))})
+                continue
+            res = self._record_ib_fill(store, ref, fl, now_s)
+            if res.get("inserted"):
+                summary["fills_recorded"] += 1
+            if res.get("anomaly"):
+                mismatches.append({"kind": "EXECUTION_ANOMALY", "order_ref": ref, "exec_id": res.get("exec_id"), "anomaly": res["anomaly"]})
+
+    @staticmethod
+    def _read_positions(ib, acct: str) -> dict[str, Decimal]:
+        if hasattr(ib, "reqPositions"):
+            ib.reqPositions()
+        return broker_positions(ib, acct)
+
+    @staticmethod
+    def _position_mismatches(store, broker_pos: dict) -> list[dict]:
+        """Positions implied by the recorded fills (BROKER ledger, unfiltered) vs the broker, desk symbols only."""
+        raw = store.list_fills_raw()
+        implied = ledger.implied_positions(ledger.build_broker_ledger(raw))
+        symbols = {str(f["symbol"]).upper() for f in raw} | {str(o["symbol"]).upper() for o in store.list_open_or_reconcile_orders()}
+        return ledger.compare_positions(implied, broker_pos, sorted(symbols))
+
+    def _recheck_positions(self, store, ib, acct, now_s, summary, mismatches, details, first: list[dict]) -> list[dict]:
+        """A fill landing between the execution read and the position read looks like a position mismatch. Read
+        executions and positions once more in the same run and compare again; only a mismatch that survives the
+        second read is returned. If the second read fails the first mismatch stands (fail closed)."""
+        recheck: dict = {"first": _jsonable(first)}
+        details["position_recheck"] = recheck
+        ok, merged = self._read_executions(ib, recheck, "executions_error")
+        if not ok:
+            recheck["result"] = "SECOND_READ_FAILED_FIRST_MISMATCH_KEPT"
+            return first
+        extra: list[dict] = []
+        self._record_executions(store, merged, now_s, summary, extra)
+        for m in extra:
+            if m not in mismatches:
+                mismatches.append(m)
+        try:
+            again = self._read_positions(ib, acct)
+        except Exception as exc:
+            recheck["positions_error"] = f"{type(exc).__name__}: {exc}"
+            recheck["result"] = "SECOND_READ_FAILED_FIRST_MISMATCH_KEPT"
+            return first
+        second = self._position_mismatches(store, again)
+        recheck["result"] = "CONFIRMED" if second else "CLEARED_BY_SECOND_READ"
+        recheck["second"] = _jsonable(second)
+        return second
+
+    def _reconcile_body(self, store, ib, acct, open_orders, now_s, lookback, flags, mismatches, details, summary, ctx=None):
+        ctx = ctx if ctx is not None else {}
+        ctx["acct"] = acct
+        # 1. open orders
+        open_trades: list = []
         try:
             if hasattr(ib, "reqAllOpenOrders"):
                 ib.reqAllOpenOrders()
                 ib.sleep(0.2)
-            by_ref_trade = {}
-            for t in ib.openTrades():
-                r = getattr(t.order, "orderRef", "") or ""
-                if r:
-                    by_ref_trade[r] = t
-            fills_by_ref: dict[str, list] = {}
-            for fl in ib.fills():
-                r = getattr(fl.execution, "orderRef", "") or ""
-                if r:
-                    fills_by_ref.setdefault(r, []).append(fl)
+            open_trades = list(ib.openTrades())
+            flags["open_orders_ok"] = True
+        except Exception as exc:
+            details["open_orders_error"] = f"{type(exc).__name__}: {exc}"
+        by_ref = {}
+        for t in open_trades:
+            r = getattr(t.order, "orderRef", "") or ""
+            if r:
+                by_ref[r] = t
+        # 2. executions: ib.fills() is only the session cache; an explicit reqExecutions is required for coverage
+        read_utc = self.clock()
+        flags["executions_ok"], merged = self._read_executions(ib, details, "executions_error")
+        # 3. positions
+        broker_pos: dict[str, Decimal] = {}
+        try:
+            broker_pos = self._read_positions(ib, acct)
+            flags["positions_ok"] = True
+        except Exception as exc:
+            details["positions_error"] = f"{type(exc).__name__}: {exc}"
+        since = None
+        reach_start = execution_reach_start(read_utc, lookback)
+        if flags["executions_ok"]:
+            since = coverage_since(store.get_execution_coverage(), reach_start)
+        # 4. every execution of a desk order (any status) and every desk: execution the desk has no row for
+        self._record_executions(store, merged, now_s, summary, mismatches)
+        # 5. broker orders with the desk: prefix the desk has no row for
+        for ref in by_ref:
+            if ref.startswith("desk:") and store.get_order(ref) is None:
+                mismatches.append({"kind": "UNKNOWN_DESK_ORDER", "order_ref": ref})
+        # 6. active rows
+        for o in open_orders:
+            self._reconcile_one(store, ib, o["order_ref"], by_ref, flags, since, summary, mismatches, ctx, details)
+        # 7. positions implied by the recorded fills (BROKER ledger, unfiltered) vs the broker, desk symbols only; a
+        # mismatch is recorded only when it survives a second read of executions and positions (F3)
+        if flags["positions_ok"] and flags["executions_ok"]:
+            pos_mm = self._position_mismatches(store, broker_pos)
+            if pos_mm:
+                pos_mm = self._recheck_positions(store, ib, acct, now_s, summary, mismatches, details, pos_mm)
+            for mm in pos_mm:
+                mismatches.append({"kind": "POSITION_MISMATCH", **_jsonable(mm)})
+        return {"reach_start": reach_start, "read_utc": read_utc} if flags["executions_ok"] else None
 
-            for o in open_orders:
-                ref = o["order_ref"]
-                for fl in fills_by_ref.get(ref, []):
-                    ex = fl.execution
-                    comm = None
-                    cr = getattr(fl, "commissionReport", None)
-                    if cr is not None and getattr(cr, "commission", None) is not None:
-                        comm = str(dec(cr.commission))
-                    if store.record_fill(
-                        fill_id=str(ex.execId),
-                        order_ref=ref,
-                        filled_qty=int(dec(ex.shares)),
-                        fill_price=dec(ex.price),
-                        fill_utc=getattr(fl, "time", None) or now_s,
-                        commission=comm,
-                        exchange=str(getattr(ex, "exchange", "") or ""),
-                    ):
-                        fills_recorded += 1
+    def _reconcile_one(self, store, ib, ref, by_ref, flags, since, summary, mismatches, ctx=None, details=None) -> None:
+        ctx = ctx if ctx is not None else {}
+        details = details if details is not None else {}
+        cur = store.get_order(ref)
+        if cur is None:
+            return
+        if not order_state.is_active(cur["status"]):
+            summary["updated"] += 1  # ended by a fill recorded above
+            return
+        now_s = self._now_iso()
+        trade = by_ref.get(ref) if flags["open_orders_ok"] else None
+        if trade is not None:
+            self._apply_ib_status(
+                store,
+                ref,
+                trade.orderStatus.status,
+                now_s=now_s,
+                broker_order_id=getattr(trade.order, "orderId", None),
+                broker_ack_utc=cur.get("broker_ack_utc") or now_s,
+            )
+            summary["updated"] += 1
+            self._cancel_if_expired(store, ib, trade, ref, summary)
+            self._resend_cancel_if_due(store, ib, trade, ref, summary)
+            return
+        if not flags["open_orders_ok"] or cur["status"] == order_state.PENDING_SEND:
+            return  # no evidence either way / the send may still be in flight (uncertain-order recovery moves it)
+        covered = order_has_execution_coverage(since, cur)
+        if not covered and self._resolve_from_completed(store, ib, ref, cur, ctx, details, summary, mismatches):
+            return
+        res = order_state.apply_broker_event(
+            cur["status"],
+            int(cur.get("filled_qty") or 0),
+            int(cur.get("quantity") or 0),
+            order_state.BrokerEvent(order_state.EV_NOT_LISTED, full_coverage=covered),
+        )
+        if res.legal and res.new_status != cur["status"]:
+            notes = {
+                order_state.RECONCILE_NOT_FOUND: (
+                    "reconciled with IBKR: order not found in open orders or executions (full execution coverage); not resent"
+                ),
+                order_state.FILLED: "not listed by IBKR; fully filled by recorded executions (full execution coverage)",
+                order_state.CANCELLED: "not listed by IBKR (full execution coverage): ended with its recorded fills, unfilled remainder released",
+            }
+            store.update_order_state(
+                ref,
+                status=res.new_status,
+                completed_utc=now_s,
+                messages=[*(cur.get("messages") or []), notes.get(res.new_status, res.reason)],
+            )
+            summary["updated"] += 1
+        elif res.needs_reconciliation or not res.legal:
+            mismatches.append({"kind": "UNRESOLVED_ACTIVE_ORDER", "order_ref": ref, "status": cur["status"], "reason": res.reason})
 
-                cur = store.get_order(ref)
-                if cur and cur["status"] == "FILLED":
-                    updated += 1
-                    continue
+    def _completed_orders(self, ib, ctx: dict, details: dict) -> tuple[dict, str | None]:
+        """Order ref -> broker completed-order records (ib.reqCompletedOrders, a read), once per run and only when a
+        row needs it. A record is evidence only when its account is the connected paper account: a blank account, or
+        any other account, is skipped (fail closed). A failed read is (empty, error): never "not found"."""
+        if "completed" in ctx:
+            return ctx["completed"], ctx.get("completed_error")
+        req = getattr(ib, "reqCompletedOrders", None)
+        try:
+            if req is None:
+                raise BrokerError("reqCompletedOrders is not available on this connection")
+            records = list(req(False) or [])
+        except Exception as exc:
+            err = f"{type(exc).__name__}: {exc}"
+            ctx["completed"], ctx["completed_error"] = {}, err
+            details["completed_orders_error"] = err
+            return {}, err
+        acct = str(ctx.get("acct") or "").strip()
+        by_ref: dict[str, list] = {}
+        for t in records:
+            order = getattr(t, "order", None)
+            ref = str(getattr(order, "orderRef", "") or "")
+            if not ref:
+                continue
+            rec_acct = str(getattr(order, "account", "") or "").strip()
+            if not rec_acct or not acct or rec_acct != acct:
+                continue
+            by_ref.setdefault(ref, []).append(t)
+        ctx["completed"], ctx["completed_error"] = by_ref, None
+        details["completed_orders_read"] = len(records)
+        return by_ref, None
 
-                trade = by_ref_trade.get(ref)
-                if trade is not None:
-                    norm = _normalize_broker_status(trade.orderStatus.status)
-                    if cur and cur["filled_qty"] > 0 and cur["remaining_qty"] > 0 and norm in ("PRE_SUBMITTED", "SUBMITTED"):
-                        norm = "PARTIALLY_FILLED"
-                    store.update_order_state(
-                        ref,
-                        status=norm,
-                        broker_order_id=getattr(trade.order, "orderId", None),
-                        broker_ack_utc=cur.get("broker_ack_utc") or now_s if cur else now_s,
-                    )
-                    updated += 1
-                    # Auto-cancel expired intraday LMT/DAY orders
-                    cancel_after = o.get("cancel_after_utc")
-                    if (
-                        o["order_type"] == "LMT"
-                        and cancel_after
-                        and now >= settings.parse_utc(cancel_after)
-                        and norm in ("PRE_SUBMITTED", "SUBMITTED", "PARTIALLY_FILLED")
-                        and ref.startswith("desk:")
-                        and self._lease_ok_for_cancel(ref)
-                    ):
-                        ib.cancelOrder(trade.order)
-                        ib.sleep(min(0.5, self.wait_seconds))
-                        after_status = _normalize_broker_status(trade.orderStatus.status)
-                        if after_status == "CANCELLED":
-                            store.update_order_state(
-                                ref,
-                                status="CANCELLED",
-                                completed_utc=now_s,
-                                messages=[*(o.get("messages") or []), "intraday order expired and cancelled"],
-                            )
-                            cancelled += 1
-                else:
-                    # Neither in openTrades nor completely filled -> check if PENDING_RECONCILE
-                    if o["status"] == "PENDING_RECONCILE":
-                        cur2 = store.get_order(ref)
-                        if cur2 and cur2["filled_qty"] == 0:
-                            store.update_order_state(
-                                ref,
-                                status="RECONCILE_NOT_FOUND",
-                                completed_utc=now_s,
-                                messages=[*(o.get("messages") or []), "reconciled with IBKR: order not found in openTrades or fills; not resent"],
-                            )
-                            updated += 1
-        finally:
-            ib.disconnect()
-        return {"checked": len(open_orders), "updated": updated, "fills_recorded": fills_recorded, "cancelled": cancelled}
+    def _resolve_from_completed(self, store, ib, ref: str, cur: Mapping, ctx: dict, details: dict, summary: dict, mismatches: list) -> bool:
+        """A row the broker no longer lists, without execution coverage back to its creation (e.g. an overnight SELL
+        MKT/OPG, or an order live across a restart): end it only on a broker completed-order record for THIS order
+        (matched on its desk: orderRef; the desk stores no permId and completed records carry no orderId) whose status
+        is a broker terminal status and whose filled quantity equals the recorded fills. Returns True when handled
+        (ended, or kept with an UNRESOLVED_ACTIVE_ORDER mismatch); False when there is no usable record (the caller's
+        existing rule applies unchanged: the row stays and the lock is set)."""
+        by_ref, err = self._completed_orders(ib, ctx, details)
+        if err is not None:
+            return False
+        recs = by_ref.get(ref) or []
+        if not recs:
+            return False
+        # identical repeats of one record (same permId, status and filled quantity) count once
+        uniq = {
+            (getattr(r.order, "permId", None), str(getattr(r.orderStatus, "status", "") or ""), completed_filled_qty(r.order)): r for r in recs
+        }
+        filled = int(cur.get("filled_qty") or 0)
+        qty = int(cur.get("quantity") or 0)
+
+        def _keep(reason: str, **extra) -> bool:
+            mismatches.append({"kind": "UNRESOLVED_ACTIVE_ORDER", "order_ref": ref, "status": cur["status"], "reason": reason, **extra})
+            return True
+
+        if len(uniq) != 1:
+            return _keep("more than one broker completed-order record for this order ref")
+        rec = next(iter(uniq.values()))
+        b_status = str(getattr(rec.orderStatus, "status", "") or "").strip()
+        b_filled = completed_filled_qty(rec.order)
+        info = {"broker_status": b_status, "broker_filled_qty": b_filled, "desk_filled_qty": filled}
+        sym = str(getattr(getattr(rec, "contract", None), "symbol", "") or "").upper()
+        action = str(getattr(rec.order, "action", "") or "").upper()
+        try:
+            total = Decimal(str(getattr(rec.order, "totalQuantity", "")))
+        except (ArithmeticError, TypeError, ValueError):
+            total = None
+        if sym != str(cur.get("symbol") or "").upper() or action != str(cur.get("action") or "").upper() or total != Decimal(qty):
+            return _keep("broker completed-order record does not match the desk row (symbol, action or quantity)", **info)
+        res = order_state.apply_broker_event(
+            cur["status"], filled, qty, order_state.BrokerEvent(order_state.EV_BROKER_COMPLETED, broker_status=b_status, broker_filled_qty=b_filled)
+        )
+        if not (res.legal and res.new_status != cur["status"] and order_state.is_terminal(res.new_status)):
+            return _keep(res.reason, **info)
+        now_s = self._now_iso()
+        ok = store.update_order_state(
+            ref,
+            status=res.new_status,
+            completed_utc=now_s,
+            terminal_confirmed_utc=now_s,
+            messages=[
+                *(cur.get("messages") or []),
+                f"reconciled from the broker's completed-order record ({b_status}, filled {b_filled} = recorded {filled}); "
+                "unfilled remainder released; not resent",
+            ],
+        )
+        if not ok:
+            return _keep("status change refused by the store", **info)
+        summary["updated"] += 1
+        summary["resolved_from_completed"] += 1
+        logger.warning("order %s ended %s from the broker completed-order record (%s, filled %s)", ref, res.new_status, b_status, b_filled)
+        return True
+
+    def _send_cancel(self, ib, trade) -> None:
+        """The only broker cancel call of the desk package (expiry cancel and its re-send). Callers check the lease and
+        record the request first."""
+        ib.cancelOrder(trade.order)
+
+    def _resend_cancel_if_due(self, store, ib, trade, ref: str, summary: dict) -> None:
+        """A desk expiry cancel can be lost (CANCEL_REQUESTED is written before the cancel is sent and is not
+        cancellable again). When the row has been CANCEL_REQUESTED for at least [reconcile] cancel_resend_seconds and
+        the broker still lists the order as working in THIS run's open orders, the cancel is sent again through the
+        same call site with the same lease check, and cancel_requested_utc is moved to the re-send time. Never re-sent
+        for an order the broker does not list. A cancel only: nothing is placed."""
+        cur = store.get_order(ref)
+        if not cur or cur.get("status") != order_state.CANCEL_REQUESTED or not ref.startswith("desk:"):
+            return
+        if cur.get("cancel_reason") != CANCEL_REASON_EXPIRED:
+            return  # only a cancel the desk itself sent is re-sent (a broker PendingCancel is not the desk's request)
+        b_status = str(getattr(getattr(trade, "orderStatus", None), "status", "") or "").strip()
+        if b_status not in order_state.IB_CANCEL_RESEND_WORKING:
+            return
+        prev = cur.get("cancel_requested_utc")
+        try:
+            requested = settings.parse_utc(prev)
+        except (TypeError, ValueError):
+            return
+        wait_s = self._cancel_resend_seconds()
+        if self.clock() - requested < dt.timedelta(seconds=wait_s):
+            return
+        res = order_state.apply_broker_event(
+            cur["status"], int(cur.get("filled_qty") or 0), int(cur.get("quantity") or 0), order_state.BrokerEvent(order_state.EV_CANCEL_RESEND)
+        )
+        if not (res.legal and res.send_cancel) or not self._lease_ok_for_cancel(ref):
+            return
+        req_s = self._now_iso()
+        note = f"cancel re-sent: broker still lists the order as {b_status} {wait_s}s+ after the request ({prev})"
+        if not store.note_cancel_resent(ref, previous_utc=prev, now_utc=req_s, message=note):
+            return  # the re-send was not recorded: nothing is sent
+        self._send_cancel(ib, trade)
+        summary["cancel_resent"] += 1
+        logger.warning("order %s: %s", ref, note)
+        ib.sleep(min(0.5, self.wait_seconds))
+
+    def _cancel_if_expired(self, store, ib, trade, ref: str, summary: dict) -> None:
+        """Expired intraday LMT: CANCEL_REQUESTED (active, reservation kept) is written BEFORE cancelOrder is sent; the
+        row ends CANCELLED only on a later broker report (a later reconcile run), never on ib_async's local status."""
+        cur = store.get_order(ref)
+        cancel_after = cur.get("cancel_after_utc") if cur else None
+        if not cur or cur.get("order_type") != "LMT" or not cancel_after or not ref.startswith("desk:"):
+            return
+        if cur["status"] not in order_state.CANCELLABLE_STATUSES:
+            return
+        try:
+            if self.clock() < settings.parse_utc(cancel_after):
+                return
+        except (TypeError, ValueError):
+            return
+        res = order_state.apply_broker_event(
+            cur["status"], int(cur.get("filled_qty") or 0), int(cur.get("quantity") or 0), order_state.BrokerEvent(order_state.EV_CANCEL_REQUEST)
+        )
+        if not (res.legal and res.send_cancel) or not self._lease_ok_for_cancel(ref):
+            return
+        req_s = self._now_iso()
+        ok = store.update_order_state(
+            ref,
+            status=order_state.CANCEL_REQUESTED,
+            cancel_requested_utc=req_s,
+            cancel_reason=CANCEL_REASON_EXPIRED,
+            messages=[
+                *(cur.get("messages") or []),
+                "intraday LMT past its cancel-after: cancel requested (reservation kept until the broker confirms)",
+            ],
+        )
+        row = store.get_order(ref)
+        if not ok or row is None or row.get("status") != order_state.CANCEL_REQUESTED:
+            return  # the request was not recorded: nothing is sent
+        self._send_cancel(ib, trade)
+        summary["cancel_requested"] += 1
+        ib.sleep(min(0.5, self.wait_seconds))
+
+    def _finish_reconcile_run(
+        self, store, run_id, started, flags, mismatches, details, summary, coverage_update, max_incomplete, extra_incomplete=False
+    ) -> None:
+        completed = self.clock()
+        full = all(flags.values()) and not extra_incomplete
+        result = "MISMATCH" if mismatches else ("OK" if full else "INCOMPLETE")
+        watermark = None
+        if coverage_update is not None and flags["executions_ok"]:
+            cov = store.advance_execution_coverage(
+                run_id=run_id, reach_start_utc=coverage_update["reach_start"], read_utc=coverage_update["read_utc"], now_utc=completed
+            )
+            watermark = cov["watermark_utc"]
+        store.record_reconcile_run(
+            {
+                "run_id": run_id,
+                "started_utc": started,
+                "completed_utc": completed,
+                "lease_generation": self._lease_generation(),
+                **flags,
+                "execution_watermark_utc": watermark,
+                "result": result,
+                "details": _jsonable({**details, "mismatches": mismatches[:50], "summary": dict(summary)}),
+            }
+        )
+        if mismatches:
+            store.set_reconciliation_lock(
+                reasons=sorted({m["kind"] for m in mismatches}), run_id=run_id, now_utc=completed, details=_jsonable(mismatches[:20])
+            )
+        elif not full:
+            streak = store.incomplete_reconcile_streak()
+            if streak > max_incomplete:
+                store.set_reconciliation_lock(
+                    reasons=["INCOMPLETE_COVERAGE"], run_id=run_id, now_utc=completed, details={"consecutive_incomplete_runs": streak}
+                )
+        elif store.get_reconciliation_lock() is not None:
+            store.clear_reconciliation_lock(run_id=run_id, now_utc=completed)
+        summary.update(
+            result=result,
+            coverage=dict(flags),
+            mismatches=len(mismatches),
+            reconciliation_required=store.reconciliation_required(),
+        )

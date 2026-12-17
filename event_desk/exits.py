@@ -11,7 +11,7 @@ import datetime as dt
 import logging
 from decimal import Decimal, InvalidOperation
 
-from event_desk import calendar, settings
+from event_desk import calendar, order_state, settings
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
 
@@ -183,7 +183,7 @@ def _latest_entry_for_symbol(store: store_mod.DeskStore, symbol: str) -> dict | 
     sym = symbol.upper()
     orders = store.list_orders(symbol=sym, limit=20)
     for o in orders:
-        if o["action"] != "BUY" or o["status"] not in ("FILLED", "PARTIALLY_FILLED", "SUBMITTED", "PRE_SUBMITTED"):
+        if o["action"] != "BUY" or o["status"] not in order_state.ENTRY_SOURCE_STATUSES:
             continue
         detail = store.get_research_detail(o["research_id"])
         stop_pct = None
