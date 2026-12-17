@@ -4,6 +4,8 @@ import { markerMeta, markerVariant } from '../../labels.js'
 import useElementWidth from '../../useElementWidth.js'
 import Chip from '../../components/Chip.jsx'
 import { positionLines } from './positionLines.js'
+import { LevelLinesSvg } from './LevelLines.jsx'
+import { eventText, eventTypeMeta } from './events.js'
 
 function xTickIndices(count, maxTicks = 5) {
   if (count <= 0) return []
@@ -22,6 +24,10 @@ function KlineChartCanvas({
   placed,
   watches = [],
   position = null,
+  levelLines = [],
+  events = [],
+  selectedEventId = null,
+  onSelectEvent,
   timeframe,
   zone,
   crosshairIdx,
@@ -52,6 +58,18 @@ function KlineChartCanvas({
     }
     return map
   }, [placed, bars.length])
+
+  // Events grouped by bar, so several on one bar get side-by-side badges on the same line.
+  const eventSlots = useMemo(() => {
+    const map = new Map()
+    for (const item of events) {
+      if (!item || item.index < 0 || item.index >= bars.length) continue
+      const arr = map.get(item.index) || []
+      arr.push(item.event)
+      map.set(item.index, arr)
+    }
+    return map
+  }, [events, bars.length])
 
   const plotW = Math.max(1, W - PAD_L - PAD_R)
   const step = plotW / bars.length
@@ -142,19 +160,18 @@ function KlineChartCanvas({
               )
             })}
 
-            {positionLines(position).map((ln) => {
-              const px = Number(ln.price)
-              if (!Number.isFinite(px) || px < stats.lo || px > stats.hi) return null
-              const y = yPrice(px)
-              return (
-                <g key={`pos-${ln.key}`}>
-                  <line x1={PAD_L} x2={W - PAD_R} y1={y} y2={y} style={{ stroke: ln.color }} strokeWidth="1.2" strokeDasharray={ln.dash} />
-                  <text x={PAD_L + 4} y={Math.max(PAD_T + 10, y - 4)} textAnchor="start" fontSize="11" style={{ fill: ln.color }}>
-                    {ln.label} {num(ln.price)}
-                  </text>
-                </g>
-              )
-            })}
+            <LevelLinesSvg
+              lines={positionLines(position)}
+              yPrice={yPrice} lo={stats.lo} hi={stats.hi}
+              xLeft={PAD_L} xRight={W - PAD_R} xCenter={xCenter} step={step} top={PAD_T}
+              pin
+            />
+            <LevelLinesSvg
+              lines={levelLines}
+              yPrice={yPrice} lo={stats.lo} hi={stats.hi}
+              xLeft={PAD_L} xRight={W - PAD_R} xCenter={xCenter} step={step} top={PAD_T}
+              pin labelSide="end"
+            />
 
             {bars.map((b, i) => {
               const x = xCenter(i)
@@ -250,6 +267,36 @@ function KlineChartCanvas({
                         {group.length}
                       </text>
                     )}
+                  </g>
+                )
+              })
+            })}
+
+            {[...eventSlots.entries()].map(([idx, list]) => {
+              const x = xCenter(idx)
+              return list.map((ev, k) => {
+                const selected = selectedEventId === ev.id
+                const color = eventTypeMeta(ev.type).color
+                const bx = Math.min(W - PAD_R - 8, x + k * 17)
+                return (
+                  <g
+                    key={ev.id}
+                    className={`kline-event${ev.active ? '' : ' is-inactive'}`}
+                    onClick={() => onSelectEvent?.(ev, idx)}
+                  >
+                    <title>{`#${ev.n} ${eventText(ev)}`}</title>
+                    {k === 0 && (
+                      <line
+                        x1={x} x2={x} y1={16} y2={volBottom}
+                        style={{ stroke: color }}
+                        strokeWidth={selected ? 2.2 : 1.3}
+                        strokeDasharray={ev.active ? undefined : '3,3'}
+                      />
+                    )}
+                    <circle cx={bx} cy={9} r={selected ? 8.5 : 7.5} style={{ fill: color, stroke: 'var(--surface)' }} strokeWidth="1" />
+                    <text x={bx} y={12.5} textAnchor="middle" fontSize="10" fontFamily="var(--mono)" fontWeight="600" style={{ fill: 'var(--surface)' }}>
+                      {ev.n}
+                    </text>
                   </g>
                 )
               })

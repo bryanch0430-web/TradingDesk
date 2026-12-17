@@ -1,7 +1,7 @@
 // Held position and the exit monitor's levels (event_desk/exits.position_plan), drawn as horizontal lines.
 import { num } from '../../format.js'
 
-function positivePct(v) {
+export function positivePct(v) {
   const s = num(v)
   if (s === '—') return null
   const n = Number(s.replace(/,/g, ''))

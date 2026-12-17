@@ -11,6 +11,7 @@ import Chip from '../../components/Chip.jsx'
 import TableScroll from '../../components/TableScroll.jsx'
 import ToolSnapshotSummary, { KvItems } from './ToolSnapshotSummary.jsx'
 import { redoResearch } from '../decisionActions.js'
+import ResearchWatches, { WatchStatusChip } from './ResearchWatches.jsx'
 
 const LATENCY_FIELDS = [
   ['發布時間', 'published_utc'], ['收到時間', 'received_utc'], ['研究開始', 'research_started_utc'],
@@ -42,7 +43,7 @@ function ThoughtNode({ icon, tone, title, meta, badges, defaultOpen = false, mut
   )
 }
 
-function ExecutionConsequenceGate({ d, onRedone, onSelectResearch }) {
+function ExecutionConsequenceGate({ d, onRedone, onSelectResearch, allowRedo = true }) {
   const orders = d.orders || []
   const risks = d.risk_checks || []
 
@@ -90,7 +91,7 @@ function ExecutionConsequenceGate({ d, onRedone, onSelectResearch }) {
         <Chip tone="neutral">無外部送單</Chip>
       </div>
       <p className="gate-summary">{summaryText}</p>
-      <RedoControl d={d} onDone={onRedone} onSelectResearch={onSelectResearch} />
+      {allowRedo && <RedoControl d={d} onDone={onRedone} onSelectResearch={onSelectResearch} />}
     </div>
   )
 }
@@ -138,7 +139,8 @@ function heroToneOf(status, action) {
   return 'hero-hold'
 }
 
-export default function DecisionDetail({ researchId, onLocateChart, onSelectResearch, autoRefresh = true }) {
+// embedded: shown inside another view (the trade popup): no card frame, no chart / redo actions.
+export default function DecisionDetail({ researchId, onLocateChart, onSelectResearch, autoRefresh = true, embedded = false }) {
   const detailUrl = researchId ? `/api/desk/decisions/${encodeURIComponent(researchId)}` : null
   const [pollMs, setPollMs] = useState(0)
   const detail = useFetch(detailUrl, { pollMs, enabled: Boolean(autoRefresh && detailUrl) })
@@ -183,15 +185,16 @@ export default function DecisionDetail({ researchId, onLocateChart, onSelectRese
   const rIcon = risks.length === 0 ? '–' : nApproved > 0 ? '✓' : nBlocked > 0 ? '✕' : nDeferred > 0 ? '●' : '–'
   const rTone = risks.length === 0 ? 'skip' : nApproved > 0 ? 'done' : nBlocked > 0 ? 'bad' : nDeferred > 0 ? 'active' : 'skip'
 
+  const Frame = embedded ? 'div' : 'section'
   return (
-    <section className="card">
-      <div className="card-head">
-        <h2>決策詳情與思維鏈稽核</h2>
+    <Frame className={embedded ? 'decision-embedded' : 'card'}>
+      <div className={embedded ? 'decision-embedded-head' : 'card-head'}>
+        {embedded ? <b>決策詳情與思維鏈稽核</b> : <h2>決策詳情與思維鏈稽核</h2>}
         <div className="controls">
           <span className="muted"><code>{researchId}</code></span>
           {nextPollMs === 30000 && <Chip tone="waiting" role="status">待核對 — 每 30 秒檢查</Chip>}
           {(detail.pollMs > 0 || detail.stale) && <SyncStatus res={detail} />}
-          {heroSymbol && (
+          {heroSymbol && onLocateChart && (
             <button type="button" onClick={() => onLocateChart({ symbol: heroSymbol, focusTimeUtc: focusTime, researchId: d?.research_id })}>
               在 K 線圖定位 ({heroSymbol})
             </button>
@@ -227,7 +230,7 @@ export default function DecisionDetail({ researchId, onLocateChart, onSelectRese
                   {decs.map((dec, idx) => (
                     <div key={`${dec.symbol}-${idx}`} className="proposal-block">
                       <div className="proposal-metrics">
-                        {decs.length > 1 && (
+                        {decs.length > 1 && onLocateChart && (
                           <button type="button" className="link-btn" onClick={() => onLocateChart({ symbol: dec.symbol, focusTimeUtc: focusTime, researchId: d.research_id })}>
                             <b>{show(dec.symbol)} {show(dec.action)}{dec.size_pct != null ? ` ${pct(dec.size_pct)}` : ''}</b>
                           </button>
@@ -262,7 +265,9 @@ export default function DecisionDetail({ researchId, onLocateChart, onSelectRese
               )}
             </div>
 
-            <ExecutionConsequenceGate d={d} onRedone={() => detail.reload()} onSelectResearch={onSelectResearch} />
+            <ExecutionConsequenceGate d={d} onRedone={() => detail.reload()} onSelectResearch={onSelectResearch} allowRedo={!embedded} />
+
+            <ResearchWatches watches={d.kline_watches} researchId={d.research_id} onSelectResearch={onSelectResearch} />
 
             <div className="thought-chain-wrap">
               <h3 className="tc-section-title">完整稽核思維鏈 (ThoughtChain Audit Trail)</h3>
@@ -307,6 +312,7 @@ export default function DecisionDetail({ researchId, onLocateChart, onSelectRese
                               <Chip>{formatToolArgs(tc.tool_name, tc.args)}</Chip>
                             </div>
                             <div className="tool-trace-meta">
+                              <WatchStatusChip watches={d.kline_watches} step={tc.step} />
                               <Chip tone={tc.status === 'OK' ? 'ok' : 'bad'}>{tc.status} · {num(tc.duration_ms)}ms</Chip>
                               <button type="button" className="link-btn" aria-expanded={isOpen} onClick={() => setExpandedTool(isOpen ? null : tc.step)}>
                                 {isOpen ? '收合原始 JSON' : '原始 JSON'}
@@ -434,6 +440,6 @@ export default function DecisionDetail({ researchId, onLocateChart, onSelectRese
           </div>
         )}
       </StateBlock>
-    </section>
+    </Frame>
   )
 }

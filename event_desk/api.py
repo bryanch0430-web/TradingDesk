@@ -512,6 +512,128 @@ def _position_overlay(sym: str, store: store_mod.DeskStore, cfg: dict, now_utc: 
     return None
 
 
+def _trade_levels(trade: dict, store: store_mod.DeskStore, cfg: dict) -> dict:
+    """Stop, take-profit and exit price levels of one trade, for the chart's horizontal lines. Read-only.
+
+    Same rules as exits.position_plan: the entry decision's stop_pct (else default_trailing_stop_pct) and
+    default_take_profit_pct, both on the trade's average cost. Exits are the SELL legs as filled (or simulated)."""
+    sym = str(trade.get("symbol") or "").upper()
+    legs = trade.get("legs") or []
+    entry_leg = next((leg for leg in legs if leg.get("action") == "BUY"), None)
+    rid = entry_leg.get("research_id") if entry_leg else None
+    out: dict = {
+        "basis_price": None,
+        "entry_research_id": rid,
+        "stop": None,
+        "take_profit": None,
+        "exits": [
+            {
+                "price": leg.get("price"),
+                "time_utc": leg.get("first_fill_utc"),
+                "qty": leg.get("qty"),
+                "simulated": bool(leg.get("simulated")),
+                "order_ref": leg.get("order_ref"),
+                "research_id": leg.get("research_id"),
+            }
+            for leg in legs
+            if leg.get("action") == "SELL" and leg.get("price") is not None
+        ],
+    }
+    try:
+        cost = Decimal(str(trade.get("avg_cost") or trade.get("avg_entry") or "0"))
+        entry = None
+        detail = store.get_research_detail(rid) if rid else None
+        for dec in (detail or {}).get("decisions") or []:
+            if str(dec.get("symbol") or "").upper() == sym and dec.get("action") == "BUY":
+                entry = {"stop_pct": float(dec.get("stop_pct") or 0)}
+                break
+        default_stop, take_profit_pct, _ = exits._exit_params(cfg)
+        stop_pct = exits._effective_stop_pct(entry, default_stop)
+    except (ArithmeticError, TypeError, ValueError):
+        return out
+    if not cost.is_finite() or cost <= 0:
+        return out
+    cent = Decimal("0.01")
+    out["basis_price"] = str(cost)
+    if stop_pct > 0:
+        out["stop"] = {
+            "price": str((cost * (Decimal(1) - Decimal(str(stop_pct)) / Decimal(100))).quantize(cent)),
+            "pct": stop_pct,
+            "source": "decision" if (entry and entry.get("stop_pct")) else "default",
+        }
+    if take_profit_pct > 0:
+        out["take_profit"] = {
+            "price": str((cost * (Decimal(1) + Decimal(str(take_profit_pct)) / Decimal(100))).quantize(cent)),
+            "pct": take_profit_pct,
+            "source": "default",
+        }
+    return out
+
+
+def _watch_view(w: dict, now_utc: dt.datetime) -> dict:
+    """A kline_watches row plus effective_status: an ACTIVE row past its expiry reads EXPIRED. Never writes
+    (the stored status is flipped by the worker and by GET /api/desk/watches)."""
+    status = str(w.get("status") or "")
+    if status == "ACTIVE":
+        try:
+            if settings.parse_utc(w["expires_utc"]) <= now_utc:
+                status = "EXPIRED"
+        except Exception:
+            pass
+    return {**w, "effective_status": status}
+
+
+def _research_watches(detail: dict, store: store_mod.DeskStore, now_utc: dt.datetime) -> list[dict]:
+    """AI K-line watches this research run set or cancelled (from its tool calls), still names as its source, or
+    was triggered by, each with the watch's current row. Read-only."""
+    rid = str(detail.get("research_id") or "")
+    refs: dict[str, dict] = {}
+
+    def add(wid: object, relation: str, step: object = None, tool_status: object = None) -> None:
+        key = str(wid or "").strip()
+        if key and key not in refs:
+            refs[key] = {"watch_id": key, "relation": relation, "step": step, "tool_status": tool_status}
+
+    ev = detail.get("event") or {}
+    if ev.get("event_type") == "KLINE_WATCH":
+        add((ev.get("payload") or {}).get("watch_id"), "TRIGGERED_THIS")
+    for tc in detail.get("tool_calls") or []:
+        snap = tc.get("result_snapshot") if isinstance(tc.get("result_snapshot"), dict) else {}
+        args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+        if tc.get("tool_name") == "set_kline_watch":
+            add(snap.get("watch_id"), "SET", tc.get("step"), tc.get("status"))
+        elif tc.get("tool_name") == "cancel_kline_watch":
+            add(args.get("watch_id") or snap.get("watch_id"), "CANCEL", tc.get("step"), tc.get("status"))
+    rows = {str(w["watch_id"]): w for w in store.list_kline_watches(limit=5000)}
+    for wid, w in rows.items():
+        if rid and w.get("source_research_id") == rid:
+            add(wid, "SET")
+    return [
+        {**ref, "found": wid in rows, **(_watch_view(rows[wid], now_utc) if wid in rows else {})}
+        for wid, ref in refs.items()
+    ]
+
+
+def _chart_overlays(sym: str, store: store_mod.DeskStore, cfg: dict, md: MarketDataService, now_utc: dt.datetime) -> dict:
+    """Trade levels and AI K-line watches (every status) of one symbol, for the K-line tab. Read-only."""
+    trades = [t for t in _trades_context(store, md, now_utc)["trades"] if t["symbol"] == sym]
+    return {
+        "symbol": sym,
+        "checked_utc": now_utc.isoformat(timespec="seconds"),
+        "trades": [
+            {
+                "trade_id": t["trade_id"],
+                "status": t["status"],
+                "opened_utc": t["opened_utc"],
+                "closed_utc": t["closed_utc"],
+                "levels": _trade_levels(t, store, cfg),
+            }
+            for t in trades[:20]
+        ],
+        "watches": [_watch_view(w, now_utc) for w in store.list_kline_watches(symbol=sym, limit=100)],
+    }
+
+
 
 REDO_NO_BLOCK_STATUSES = ("HOLD_NO_ORDER", "DEFERRED")
 REDO_MAX_TRIGGER_AGE_HOURS = 24  # counted from the ORIGINAL trigger, so redo chains cannot extend it
@@ -700,7 +822,11 @@ def handle_request(
         detail = store.get_research_detail(rid)
         if detail is None:
             return 404, {"detail": "decision not found"}
-        return 200, {**detail, "redo": _redo_info(detail, store, now_utc)}
+        return 200, {
+            **detail,
+            "redo": _redo_info(detail, store, now_utc),
+            "kline_watches": _research_watches(detail, store, now_utc),
+        }
 
     if method == "GET" and path == "/api/desk/chart":
         q_first = lambda k, default="": (query.get(k) or [default])[0]  # noqa: E731
@@ -719,6 +845,12 @@ def handle_request(
             code = res.pop("_status")
             return code, {"detail": res.get("error", "error")}
         return 200, res
+
+    if method == "GET" and path == "/api/desk/chart/overlays":
+        sym = ((query.get("symbol") or [""])[0] or "").strip().upper()
+        if not sym or release_guard.is_excluded(sym) or sym not in {e.symbol for e in (cfg.get("etfs") or [])}:
+            return 404, {"detail": f"unknown symbol {sym}"}
+        return 200, release_guard.scrub(_chart_overlays(sym, store, cfg, md, now_utc))
 
     if method == "GET" and path == "/api/desk/mtf":
         etfs = cfg.get("etfs") or []
@@ -857,6 +989,7 @@ def handle_request(
                 "decisions": decisions,
                 "markers": markers,
                 "position": {"avg_cost": trade["avg_cost"]},
+                "levels": _trade_levels(trade, store, cfg),
                 **chart,
                 "available": bool(chart["bars"]),
                 "reasons": reasons,
