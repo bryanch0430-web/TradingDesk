@@ -7,6 +7,9 @@ import StateBlock from '../../components/StateBlock.jsx'
 import Chip from '../../components/Chip.jsx'
 import KpiTile from '../../components/KpiTile.jsx'
 import KlineChart from '../chart/KlineChart.jsx'
+import { LevelLegend } from '../chart/LevelLines.jsx'
+import { tradeLevelLines } from '../chart/levelLines.js'
+import DecisionDetail from '../decisions/DecisionDetail.jsx'
 import { buildTimeline } from './timeline.js'
 
 const EMPTY_ARRAY = []
@@ -81,6 +84,13 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
   const [crosshairState, setCrosshairState] = useState({ tradeId: null, idx: null })
   const crosshairIdx = crosshairState.tradeId === tradeId ? crosshairState.idx : null
   const setCrosshairIdx = (idx) => setCrosshairState({ tradeId, idx })
+  // Timeline rows whose decision detail is expanded inside the popup (reset when another trade opens).
+  const [expandedState, setExpandedState] = useState({ tradeId: null, keys: EMPTY_ARRAY })
+  const expandedKeys = expandedState.tradeId === tradeId ? expandedState.keys : EMPTY_ARRAY
+  const toggleExpanded = (key) => setExpandedState({
+    tradeId,
+    keys: expandedKeys.includes(key) ? expandedKeys.filter((k) => k !== key) : [...expandedKeys, key],
+  })
 
   const url = tradeId ? `/api/desk/trades/${encodeURIComponent(tradeId)}` : null
   const [pollMs, setPollMs] = useState(0)
@@ -193,6 +203,9 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
     const avgCost = d?.position?.avg_cost ?? trade?.avg_cost ?? trade?.avg_entry ?? null
     return avgCost != null ? { avg_cost: avgCost } : null
   }, [d?.position?.avg_cost, trade?.avg_cost, trade?.avg_entry])
+
+  // Stop / take-profit / sell price lines: levels come from the API as is; an absent level draws nothing.
+  const levelLines = useMemo(() => tradeLevelLines(d?.levels), [d?.levels])
 
   const timelineRows = useMemo(
     () => buildTimeline(trade?.legs, decisions, trade?.backfill),
@@ -326,6 +339,15 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
                             <span style={{ color: meta.color }}>{meta.glyph}</span> {meta.label}
                           </span>
                         ))}
+                        {chartPosition && (
+                          <span className="legend-swatch">
+                            <svg width="20" height="8" aria-hidden="true">
+                              <line x1="0" x2="20" y1="4" y2="4" style={{ stroke: 'var(--text)' }} strokeWidth="1.6" />
+                            </svg>
+                            持倉成本
+                          </span>
+                        )}
+                        <LevelLegend lines={levelLines} />
                         {outside > 0 && <span>{outside} 個標記在範圍外</span>}
                       </div>
                       <KlineChart
@@ -334,6 +356,7 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
                         placed={placedWithKeys}
                         watches={EMPTY_ARRAY}
                         position={chartPosition}
+                        levelLines={levelLines}
                         timeframe={timeframe}
                         zone={zone}
                         crosshairIdx={crosshairIdx}
@@ -373,13 +396,23 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
                               {row.note && <span className="muted">{row.note}</span>}
                             </div>
                             {row.linkable && row.researchId ? (
-                              <button
-                                type="button"
-                                className="link-btn"
-                                onClick={() => onOpenDecision?.(row.researchId)}
-                              >
-                                {row.linkText || '決策詳情'}
-                              </button>
+                              <span className="trade-timeline-actions">
+                                <button
+                                  type="button"
+                                  className="link-btn"
+                                  aria-expanded={expandedKeys.includes(row.key)}
+                                  onClick={() => toggleExpanded(row.key)}
+                                >
+                                  {expandedKeys.includes(row.key) ? '▾ 收合決策詳情' : `▸ 展開${row.linkText || '決策詳情'}`}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="link-btn"
+                                  onClick={() => onOpenDecision?.(row.researchId)}
+                                >
+                                  在決策分頁開啟
+                                </button>
+                              </span>
                             ) : row.counted === false || row.stillHeld ? null : (
                               <span className="muted">無決策紀錄</span>
                             )}
@@ -389,6 +422,9 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
                           )}
                           {row.decisionLine && (
                             <div className="trade-timeline-decision">{row.decisionLine}</div>
+                          )}
+                          {row.linkable && row.researchId && expandedKeys.includes(row.key) && (
+                            <DecisionDetail researchId={row.researchId} autoRefresh={autoRefresh} embedded />
                           )}
                         </li>
                       ))}

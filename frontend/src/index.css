@@ -50,6 +50,8 @@
   --lvl-stop: var(--down);
   --lvl-trail: var(--warn);
   --lvl-target: var(--up);
+  --lvl-exit: var(--mk-order);
+  --ev-line: var(--accent);
 
   --sans: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
@@ -106,6 +108,8 @@
   --lvl-stop: var(--down);
   --lvl-trail: var(--warn);
   --lvl-target: var(--up);
+  --lvl-exit: var(--mk-order);
+  --ev-line: var(--accent);
 
   color-scheme: dark;
 }
@@ -310,6 +314,8 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
 .chip.chip-lvl-stop { color: var(--lvl-stop); }
 .chip.chip-lvl-trail { color: var(--lvl-trail); }
 .chip.chip-lvl-target { color: var(--lvl-target); }
+.chip.chip-lvl-exit { color: var(--lvl-exit); }
+.chip.chip-lvl-sim { color: var(--text-faint); border-style: dashed; }
 .cot-chip { margin-left: 4px; }
 .badge.warn, .chip.warn, .chip.caution, .chip.waiting { color: var(--warn); background: var(--warn-soft); border-color: var(--warn); }
 .badge.warn::before, .badge.is-stale::before, .chip.warn::before, .chip.caution::before { content: "⚠ "; flex-shrink: 0; }
@@ -347,6 +353,26 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
 .kline-svg { display: block; width: 100%; max-width: 100%; height: auto; }
 .kline-bar { cursor: crosshair; }
 .kline-marker { cursor: pointer; }
+.kline-event { cursor: pointer; }
+.kline-event.is-inactive { opacity: 0.5; }
+.legend-swatch { display: inline-flex; align-items: center; gap: 5px; }
+
+/* ---------- chart event timeline ---------- */
+.event-timeline { margin: 8px 0 0; }
+.event-timeline-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.event-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--border); border-left: 2px solid var(--ev-line); border-radius: var(--radius-sm); background: var(--surface); font-size: 12.5px; min-width: 0; cursor: pointer; }
+.event-item.is-inactive { border-left-color: var(--border-strong); color: var(--text-dim); }
+.event-item.is-selected { background: var(--row-sel); }
+.event-item .chip { margin-bottom: 0; }
+.event-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: var(--ev-line); color: var(--surface); font-family: var(--mono); font-size: 11px; font-weight: 600; flex-shrink: 0; }
+.event-item.is-inactive .event-badge { opacity: 0.55; }
+.event-text { flex: 1 1 28ch; min-width: 0; overflow-wrap: anywhere; }
+
+/* ---------- AI K-line watches in the decision detail ---------- */
+.watch-card-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.decision-embedded { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); min-width: 0; }
+.decision-embedded-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.trade-timeline-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .kline-tooltip { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--border); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
 .desk-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; margin: 6px 0; color: var(--text-dim); }
 .legend-item { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }

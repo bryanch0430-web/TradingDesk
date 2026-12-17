@@ -179,6 +179,26 @@ export function watchTargetText(w) {
   return parts.length ? parts.join(' ') : '—'
 }
 
+// kline_watches.status as stored (ACTIVE / TRIGGERED / CANCELLED / EXPIRED); an unknown value is shown as is.
+export const WATCH_STATUS_META = {
+  ACTIVE: { label: '追蹤中', tone: 'waiting' },
+  TRIGGERED: { label: '已觸發', tone: 'ok' },
+  CANCELLED: { label: '已取消', tone: 'neutral' },
+  EXPIRED: { label: '已到期', tone: 'neutral' },
+}
+
+export function watchStatusMeta(status) {
+  if (typeof status === 'string' && Object.hasOwn(WATCH_STATUS_META, status)) return WATCH_STATUS_META[status]
+  return { label: status == null || status === '' ? '—' : String(status), tone: 'neutral' }
+}
+
+// How a research run relates to a watch (API: decision detail `kline_watches[].relation`).
+export const WATCH_RELATION = {
+  SET: '本次研究設定',
+  CANCEL: '本次研究取消',
+  TRIGGERED_THIS: '觸發本次研究',
+}
+
 /** Human-readable tool call argument summary. */
 export function formatToolArgs(name, args) {
   const a = args && typeof args === 'object' ? args : {}

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import useFetch from '../useFetch.js'
 import { VALID_RANGES, VALID_TIMEFRAMES } from '../route.js'
 import { num, show, formatTaipei, formatTaipeiTime } from '../format.js'
-import { MARKER_META, watchTargetText } from '../labels.js'
+import { MARKER_META } from '../labels.js'
 import { placeMarkers, focusIndex } from '../chartLogic.js'
 import SyncStatus from '../components/SyncStatus.jsx'
 import StateBlock from '../components/StateBlock.jsx'
@@ -12,6 +12,10 @@ import MtfPanel from './chart/MtfPanel.jsx'
 import KlineChart from './chart/KlineChart.jsx'
 import { positionLines } from './chart/positionLines.js'
 import MarkerTable from './chart/MarkerTable.jsx'
+import EventTimeline from './chart/EventTimeline.jsx'
+import { LevelLegend } from './chart/LevelLines.jsx'
+import { tradeLevelLines, placeLevelLines } from './chart/levelLines.js'
+import { buildEvents, placeEvents } from './chart/events.js'
 
 const MARKER_KINDS = Object.keys(MARKER_META)
 const EMPTY_ARRAY = []
@@ -65,6 +69,7 @@ export default function ChartView({
   const hiddenSet = useMemo(() => new Set(hiddenList), [hiddenList])
   const [crosshairIdx, setCrosshairIdx] = useState(null)
   const [selectedMarkerKey, setSelectedMarkerKey] = useState(null)
+  const [selectedEventId, setSelectedEventId] = useState(null)
 
   const viewKey = `${symbol}|${timeframe}|${limit}|${focusTimeUtc || ''}|${researchId || ''}`
   const [prevViewKey, setPrevViewKey] = useState(viewKey)
@@ -84,6 +89,16 @@ export default function ChartView({
     ? { ...chart, data: null, loading: false, error: '資料缺少此欄位' }
     : chart
   const bars = Array.isArray(d?.bars) ? d.bars : EMPTY_ARRAY
+  // Trade levels and watches of every status: slower-moving than bars, so one request a minute.
+  const overlays = useFetch(
+    symbolValid ? `/api/desk/chart/overlays?${new URLSearchParams({ symbol }).toString()}` : null,
+    { pollMs: 60000, enabled: autoRefresh },
+  )
+  const ov = overlays.data && overlays.data.symbol === symbol ? overlays.data : null
+  const ovTrades = Array.isArray(ov?.trades) ? ov.trades : EMPTY_ARRAY
+  const ovWatches = Array.isArray(ov?.watches) ? ov.watches : null
+  const activeWatches = Array.isArray(d?.watches) ? d.watches : EMPTY_ARRAY
+  const hasPosition = Boolean(d?.position)
   const allMarkers = Array.isArray(d?.markers) ? d.markers : EMPTY_ARRAY
   const zone = d?.timezone
 
@@ -95,6 +110,22 @@ export default function ChartView({
   const { placed, outside } = useMemo(
     () => placeMarkers(bars, visibleMarkers, timeframe, zone),
     [bars, visibleMarkers, timeframe, zone],
+  )
+
+  // Stop / take-profit / sell lines per trade, drawn only across that trade's bars. A held position already has
+  // its stop and take-profit lines from the exit monitor (d.position), so the open trade adds its sells only.
+  const levelLines = useMemo(
+    () => ovTrades.flatMap((t) => placeLevelLines(
+      tradeLevelLines(t?.levels, { plan: !(t?.status === 'OPEN' && hasPosition), keyPrefix: `${t?.trade_id}:` }),
+      bars, timeframe, zone, t?.opened_utc, t?.closed_utc,
+    )),
+    [ovTrades, hasPosition, bars, timeframe, zone],
+  )
+
+  // Until the overlays load, fall back to the chart's own (active only) watches.
+  const placedEvents = useMemo(
+    () => placeEvents(buildEvents({ KLINE_WATCH: ovWatches || activeWatches }), bars, timeframe, zone),
+    [ovWatches, activeWatches, bars, timeframe, zone],
   )
 
   const focusedBarIdx = useMemo(
@@ -142,6 +173,7 @@ export default function ChartView({
   if (viewKey !== prevViewKey) {
     setPrevViewKey(viewKey)
     setSelectedMarkerKey(null)
+    setSelectedEventId(null)
     setAppliedFocusSpec(focusSpec)
     setCrosshairIdx(focusSpec && focusedBarIdx >= 0 ? focusedBarIdx : null)
   } else if (focusSpec !== appliedFocusSpec) {
@@ -167,6 +199,19 @@ export default function ChartView({
     setSelectedMarkerKey(key)
     if (barIndex >= 0) setCrosshairIdx(barIndex)
   }
+  const handleSelectEvent = (event, barIndex) => {
+    setSelectedEventId((cur) => (cur === event.id ? null : event.id))
+    if (barIndex >= 0) setCrosshairIdx(barIndex)
+  }
+  const eventTimeline = (
+    <EventTimeline
+      placed={placedEvents}
+      selectedId={selectedEventId}
+      onSelect={handleSelectEvent}
+      onOpenDecision={onOpenDecision}
+      partial={ovWatches == null && Boolean(overlays.error)}
+    />
+  )
 
   return (
     <section className="card">
@@ -237,21 +282,6 @@ export default function ChartView({
 
               <MtfPanel mtf={d.mtf} timeframe={timeframe} onSelectTimeframe={setTimeframe} />
 
-              {Array.isArray(d.watches) && d.watches.length > 0 && (
-                <div className="desk-status-row compact">
-                  <span className="muted">AI K線追蹤：</span>
-                  {d.watches.map((w) => (
-                    <span key={w.watch_id} className="inline-tip-wrap">
-                      <Chip tone="waiting">
-                        {watchTargetText({ timeframe: w.timeframe, condition: w.condition, target_price: w.target_price, target_pct: w.target_pct })}
-                        {w.note ? ` · ${w.note}` : ''}
-                      </Chip>
-                      {w.note && <InfoTip text={w.note} label="AI 追蹤備註" />}
-                    </span>
-                  ))}
-                </div>
-              )}
-
               {d.position && (
                 <div className="desk-status-row compact">
                   <span className="muted">持倉：</span>
@@ -286,7 +316,7 @@ export default function ChartView({
                   <span className="muted inline-tip-wrap">
                     (程式每 20 秒檢查)
                     <InfoTip
-                      text="出場由程式每 20 秒檢查；觸發後由 AI 決定是否賣出。圖上只畫落在目前價格範圍內的線。"
+                      text="出場由程式每 20 秒檢查；觸發後由 AI 決定是否賣出。超出目前價格範圍的線會貼在圖的上緣或下緣，並標示「圖外」。"
                       label="出場檢查與價格線說明"
                     />
                   </span>
@@ -304,6 +334,7 @@ export default function ChartView({
                   )}
                 </div>
               )}
+              {!d.available && eventTimeline}
 
               {d.available && (
                 <>
@@ -314,6 +345,7 @@ export default function ChartView({
                         <span style={{ color: meta.color }}>{meta.glyph}</span> {meta.label}
                       </label>
                     ))}
+                    <LevelLegend lines={levelLines} />
                     {bars.length > 0 && outside > 0 && (
                       <span className="muted">{outside} 個標記在範圍外</span>
                     )}
@@ -325,6 +357,8 @@ export default function ChartView({
                     </div>
                   )}
 
+                  {eventTimeline}
+
                   {bars.length === 0 ? (
                     <p className="muted state-empty">這個區間沒有 K 線資料</p>
                   ) : (
@@ -334,6 +368,10 @@ export default function ChartView({
                       placed={placedWithKeys}
                       watches={d.watches || []}
                       position={d.position || null}
+                      levelLines={levelLines}
+                      events={placedEvents}
+                      selectedEventId={selectedEventId}
+                      onSelectEvent={handleSelectEvent}
                       timeframe={timeframe}
                       zone={zone}
                       crosshairIdx={crosshairIdx}
