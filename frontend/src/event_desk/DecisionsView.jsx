@@ -87,6 +87,7 @@ export default function DecisionsView({
         key={activeId || 'none'}
         researchId={activeId}
         onLocateChart={onLocateChart}
+        onSelectResearch={handleSelectRow}
         autoRefresh={autoRefresh}
       />
     </>

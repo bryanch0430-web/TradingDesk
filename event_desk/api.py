@@ -512,6 +512,70 @@ def _position_overlay(sym: str, store: store_mod.DeskStore, cfg: dict, now_utc: 
     return None
 
 
+
+REDO_NO_BLOCK_STATUSES = ("HOLD_NO_ORDER", "DEFERRED")
+REDO_MAX_TRIGGER_AGE_HOURS = 24  # counted from the ORIGINAL trigger, so redo chains cannot extend it
+
+
+def _redo_info(detail: dict, store: store_mod.DeskStore, now_utc: dt.datetime) -> dict:
+    """Whether the user may queue a fresh re-run of this research ("重新研究"). Read-only.
+
+    Allowed only for a live run that ended in an error: the research itself failed, or a BUY/SELL proposal was
+    blocked by the risk gate with no order created. The redo goes through the normal worker, AI and risk gate."""
+    rid = str(detail.get("research_id") or "")
+    existing = store.find_event_by_dedupe(store_mod.DeskStore.redo_dedupe_key(rid)) if rid else None
+    info: dict = {"can_redo": False, "reason": "", "blocked_reason": "", "redo_event_id": None, "redo_event_status": None, "redo_research_id": None}
+    if existing:
+        info["redo_event_id"] = existing["event_id"]
+        info["redo_event_status"] = existing["status"]
+        latest = store.latest_research_for_event(existing["event_id"])
+        info["redo_research_id"] = latest["research_id"] if latest else None
+        info["reason"] = "已重新研究過一次；如再被擋，請從新的那筆研究重做"
+        return info
+    ev = detail.get("event")
+    if detail.get("is_replay") or detail.get("is_backfill") or not ev or ev.get("replay_mode"):
+        info["reason"] = "歷史回放或補登紀錄不可重新研究"
+        return info
+    status = str(detail.get("status") or "")
+    if status == "RUNNING":
+        info["reason"] = "研究仍在執行"
+        return info
+    if detail.get("orders"):
+        info["reason"] = "此研究已建立委託，不可重做（避免重複下單）"
+        return info
+    syms = {str(s).upper() for s in (ev.get("symbols") or [])}
+    syms |= {str(d.get("symbol") or "").upper() for d in (detail.get("decisions") or [])}
+    if any(release_guard.is_excluded(s) for s in syms if s):
+        info["reason"] = "含受釋出日規則排除的標的"
+        return info
+    blocked = ""
+    if status not in ("OK", "INSUFFICIENT_DATA", "STALE_DATA"):
+        blocked = "; ".join(str(e) for e in (detail.get("errors") or [])) or f"research status {status}"
+    else:
+        for rk in detail.get("risk_checks") or []:
+            if not rk.get("approved") and rk.get("decision_status") not in REDO_NO_BLOCK_STATUSES:
+                blocked = "; ".join(str(x) for x in (rk.get("reasons") or [])) or str(rk.get("decision_status"))
+                break
+    if not blocked:
+        info["reason"] = "此研究沒有被錯誤或風控攔截"
+        return info
+    info["blocked_reason"] = blocked
+    orig_s = (ev.get("payload") or {}).get("original_received_utc") or ev.get("received_utc")
+    try:
+        orig_utc = settings.parse_utc(orig_s)
+    except Exception:
+        orig_utc = None
+    if orig_utc is None or now_utc - orig_utc > dt.timedelta(hours=REDO_MAX_TRIGGER_AGE_HOURS):
+        info["reason"] = f"原觸發已超過 {REDO_MAX_TRIGGER_AGE_HOURS} 小時，不可重新研究"
+        return info
+    snap = store.latest_holdings_snapshot()
+    if not snap or not str(snap.get("connection_status") or "").startswith("CONNECTED"):
+        info["reason"] = "IBKR paper 尚未連線；請先啟動並登入 IB Gateway"
+        return info
+    info["can_redo"] = True
+    return info
+
+
 def handle_request(
     *,
     method: str,
@@ -611,12 +675,32 @@ def handle_request(
         )
         return 200, {"count": len(items), "items": items}
 
+    if method == "POST" and path.startswith("/api/desk/decisions/") and path.endswith("/redo"):
+        rid = urllib.parse.unquote(path.removeprefix("/api/desk/decisions/").removesuffix("/redo")).strip("/")
+        detail = store.get_research_detail(rid) if rid else None
+        if detail is None:
+            return 404, {"detail": "decision not found"}
+        info = _redo_info(detail, store, now_utc)
+        if info["redo_event_id"]:
+            return 200, {"research_id": rid, "event_id": info["redo_event_id"], "inserted": False, "redo": info}
+        if not info["can_redo"]:
+            return 409, {"detail": info["reason"], "redo": info}
+        sess = calendar.session_info(now_utc)["session"]
+        inserted, ev_id = store.enqueue_redo_event(
+            original_event=detail["event"],
+            research_id=rid,
+            blocked_reason=info["blocked_reason"],
+            now_utc=now_utc,
+            market_session=sess,
+        )
+        return 201 if inserted else 200, {"research_id": rid, "event_id": ev_id, "inserted": inserted}
+
     if method == "GET" and path.startswith("/api/desk/decisions/"):
         rid = urllib.parse.unquote(path.removeprefix("/api/desk/decisions/")).strip("/")
         detail = store.get_research_detail(rid)
         if detail is None:
             return 404, {"detail": "decision not found"}
-        return 200, detail
+        return 200, {**detail, "redo": _redo_info(detail, store, now_utc)}
 
     if method == "GET" and path == "/api/desk/chart":
         q_first = lambda k, default="": (query.get(k) or [default])[0]  # noqa: E731

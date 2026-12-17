@@ -1,4 +1,4 @@
-// Watch write action (the only POST the desk UI makes).
+// Watch write action (see also decisionActions.js for the redo POST).
 
 function errorText(e) {
   const msg = e && typeof e === 'object' && 'message' in e ? e.message : e

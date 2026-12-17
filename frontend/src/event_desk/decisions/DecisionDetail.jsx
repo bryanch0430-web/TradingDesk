@@ -10,6 +10,7 @@ import SyncStatus from '../../components/SyncStatus.jsx'
 import Chip from '../../components/Chip.jsx'
 import TableScroll from '../../components/TableScroll.jsx'
 import ToolSnapshotSummary, { KvItems } from './ToolSnapshotSummary.jsx'
+import { redoResearch } from '../decisionActions.js'
 
 const LATENCY_FIELDS = [
   ['發布時間', 'published_utc'], ['收到時間', 'received_utc'], ['研究開始', 'research_started_utc'],
@@ -41,7 +42,7 @@ function ThoughtNode({ icon, tone, title, meta, badges, defaultOpen = false, mut
   )
 }
 
-function ExecutionConsequenceGate({ d }) {
+function ExecutionConsequenceGate({ d, onRedone, onSelectResearch }) {
   const orders = d.orders || []
   const risks = d.risk_checks || []
 
@@ -89,6 +90,43 @@ function ExecutionConsequenceGate({ d }) {
         <Chip tone="neutral">無外部送單</Chip>
       </div>
       <p className="gate-summary">{summaryText}</p>
+      <RedoControl d={d} onDone={onRedone} onSelectResearch={onSelectResearch} />
+    </div>
+  )
+}
+
+// "重新研究": shown only when the server says this run was blocked by an error (d.redo from the API).
+function RedoControl({ d, onDone, onSelectResearch }) {
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState(null)
+  const redo = d.redo
+  if (!redo) return null
+  if (redo.redo_event_id) {
+    return (
+      <p className="muted">
+        已排入重新研究（<code>{redo.redo_event_id}</code> · {show(redo.redo_event_status)}）
+        {redo.redo_research_id && onSelectResearch && (
+          <> — <button type="button" className="link-btn" onClick={() => onSelectResearch(redo.redo_research_id)}>查看新研究 {redo.redo_research_id}</button></>
+        )}
+      </p>
+    )
+  }
+  if (!redo.can_redo) {
+    return redo.blocked_reason ? <p className="muted">無法重新研究：{redo.reason}</p> : null
+  }
+  const onClick = async () => {
+    setBusy(true)
+    setMsg(null)
+    const res = await redoResearch(d.research_id)
+    setBusy(false)
+    setMsg(res.ok ? null : `重新研究失敗：${res.error}`)
+    if (res.ok) onDone?.()
+  }
+  return (
+    <div className="controls">
+      <button type="button" onClick={onClick} disabled={busy}>{busy ? '排入中…' : '重新研究'}</button>
+      <span className="muted">用最新報價重跑整個 AI 研究與風控；同一觸發最多只會下一張單。</span>
+      {msg && <span role="alert">{msg}</span>}
     </div>
   )
 }
@@ -100,7 +138,7 @@ function heroToneOf(status, action) {
   return 'hero-hold'
 }
 
-export default function DecisionDetail({ researchId, onLocateChart, autoRefresh = true }) {
+export default function DecisionDetail({ researchId, onLocateChart, onSelectResearch, autoRefresh = true }) {
   const detailUrl = researchId ? `/api/desk/decisions/${encodeURIComponent(researchId)}` : null
   const [pollMs, setPollMs] = useState(0)
   const detail = useFetch(detailUrl, { pollMs, enabled: Boolean(autoRefresh && detailUrl) })
@@ -224,7 +262,7 @@ export default function DecisionDetail({ researchId, onLocateChart, autoRefresh 
               )}
             </div>
 
-            <ExecutionConsequenceGate d={d} />
+            <ExecutionConsequenceGate d={d} onRedone={() => detail.reload()} onSelectResearch={onSelectResearch} />
 
             <div className="thought-chain-wrap">
               <h3 className="tc-section-title">完整稽核思維鏈 (ThoughtChain Audit Trail)</h3>

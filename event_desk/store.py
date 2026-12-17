@@ -668,6 +668,96 @@ class DeskStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
+    @staticmethod
+    def redo_dedupe_key(research_id: str) -> str:
+        return f"redo:{research_id}"
+
+    def find_event_by_dedupe(self, dedupe_key: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM events WHERE dedupe_key = ?", (dedupe_key,)).fetchone()
+            return self._row_to_event(row)
+
+    def latest_research_for_event(self, event_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT research_id, status FROM research_runs WHERE event_id = ? ORDER BY started_utc DESC LIMIT 1",
+                (event_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def enqueue_redo_event(
+        self,
+        *,
+        original_event: dict,
+        research_id: str,
+        blocked_reason: str,
+        now_utc: dt.datetime,
+        market_session: str,
+    ) -> tuple[bool, str]:
+        """Queue a fresh PENDING copy of `original_event` so the worker re-runs the whole research and risk gate.
+
+        Same event_type and source (model routing and the risk policy key on them). payload.parent_event_id keeps the
+        original root event, so risk.py builds the same intent_key and the UNIQUE orders.intent_key stops a second
+        order for the same trigger, however many redos are made. One redo per research (dedupe redo:{research_id})."""
+        dedupe = self.redo_dedupe_key(research_id)
+        event_id = f"ev_redo_{hashlib.sha1(dedupe.encode('utf-8')).hexdigest()[:12]}"
+        now_s = _iso(now_utc) or ""
+        orig_payload = dict(original_event.get("payload") or {})
+        root_event_id = str(orig_payload.get("parent_event_id") or original_event["event_id"])
+        orig_received = original_event.get("received_utc")
+        payload = {
+            **orig_payload,
+            "parent_event_id": root_event_id,
+            "parent_research_id": research_id,
+            "redo_of_event_id": original_event["event_id"],
+            "redo_of_research_id": research_id,
+            "redo_requested_utc": now_s,
+            "original_received_utc": orig_payload.get("original_received_utc") or orig_received,
+            "redo_note": (
+                f"MANUAL REDO requested by the user at {now_s}. The original trigger was received at "
+                f"{orig_payload.get('original_received_utc') or orig_received} "
+                f"and researched in {research_id}, but it was blocked by a system error: {blocked_reason[:200]}. "
+                "Prices have moved since the original trigger: re-check the setup with live tools before any trade, "
+                "and return HOLD if it no longer holds."
+            ),
+        }
+        headline = f"[REDO] {original_event.get('headline') or ''}"
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._conn.execute("SELECT event_id FROM events WHERE dedupe_key = ?", (dedupe,)).fetchone()
+                if existing:
+                    self._conn.execute("COMMIT")
+                    return False, existing["event_id"]
+                self._conn.execute(
+                    """
+                    INSERT INTO events (
+                        event_id, event_type, source, dedupe_key, published_utc, received_utc,
+                        market_session, symbols_json, headline, payload_json, status,
+                        deferred_until_utc, replay_mode, created_utc, updated_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, 0, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        str(original_event["event_type"]),
+                        str(original_event["source"]),
+                        dedupe,
+                        original_event.get("published_utc"),
+                        now_s,
+                        market_session,
+                        _jdump(original_event.get("symbols") or []),
+                        headline[:300],
+                        _jdump(payload),
+                        now_s,
+                        now_s,
+                    ),
+                )
+                self._conn.execute("COMMIT")
+                return True, event_id
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
     def ingest_exit_event(
         self,
         *,
