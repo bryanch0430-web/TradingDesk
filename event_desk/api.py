@@ -420,6 +420,12 @@ def _trades_context(store: store_mod.DeskStore, market_data: MarketDataService, 
     rows = trades_mod.build_trades(
         fills, marks, holdings=holdings, holdings_utc=holdings_utc, backfill=annotations
     )
+    # A downtime backfill still RUNNING may yet record a simulated exit for a held position: flag the open trades
+    # that were opened before that gap ended, so the UI shows them as being backfilled rather than plainly held.
+    running_ends = [g.get("gap_end_utc") for g in store.list_downtime_outages(("RUNNING",))]
+    for t in rows:
+        if t["status"] == "OPEN" and any(_opened_by(t["opened_utc"], end) for end in running_ends):
+            t["backfill_running"] = True
     closes: dict[str, dict[str, Decimal]] = {}
     for sym in {str(f["symbol"]) for f in fills}:
         closes[sym] = {b.d.isoformat(): b.c for b in market_data.get_daily_bars(sym)}
@@ -433,6 +439,14 @@ def _trades_context(store: store_mod.DeskStore, market_data: MarketDataService, 
         rows, days, today, baseline_nlv=baseline, extra_reasons=[trades_mod.BAD_FILL_TIME] if bad_times else []
     )
     return {"trades": rows, "days": days, "summary": summary}
+
+
+def _opened_by(opened_utc: object, gap_end_utc: object) -> bool:
+    """True if the trade opened at or before the gap end; an unreadable time counts as True (flag, never hide)."""
+    try:
+        return settings.parse_utc(str(opened_utc)) <= settings.parse_utc(str(gap_end_utc))
+    except Exception:
+        return True
 
 
 _TRADE_PAD = {"5m": dt.timedelta(minutes=30), "1h": dt.timedelta(hours=6), "1d": dt.timedelta(days=3)}

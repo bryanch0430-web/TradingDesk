@@ -1,13 +1,7 @@
 import { num, signed, pct, tone, show, formatTaipei, formatDuration, formatMonthDay } from '../../format.js'
-import { TRADE_STATUS, BACKFILL_LABEL, reasonText } from '../../labels.js'
+import { BACKFILL_LABEL, reasonText, tradeStatusView } from '../../labels.js'
 import Chip from '../../components/Chip.jsx'
 import TableScroll from '../../components/TableScroll.jsx'
-
-const STATUS_TONE = {
-  OPEN: 'waiting',
-  CLOSED: 'neutral',
-  INCOMPLETE: 'caution',
-}
 
 function formatQty(t) {
   if (t.status === 'OPEN') {
@@ -67,8 +61,8 @@ export default function TradesTable({ items, onOpenTrade }) {
                 </td>
                 <td><b>{show(t.symbol)}</b></td>
                 <td>
-                  <Chip tone={STATUS_TONE[t.status] || 'neutral'}>
-                    {TRADE_STATUS[t.status] || show(t.status)}
+                  <Chip tone={tradeStatusView(t).tone} role={tradeStatusView(t).running ? 'status' : undefined}>
+                    {tradeStatusView(t).label}
                   </Chip>
                   {t.backfill && <Chip tone="caution">{BACKFILL_LABEL}</Chip>}
                   {reasonSummary && <div className="muted">{reasonSummary}</div>}

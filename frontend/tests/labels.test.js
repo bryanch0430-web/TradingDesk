@@ -217,3 +217,16 @@ test('markerMeta draws backfill AI decisions, simulated and uncounted SELLs dist
   // the chart's kind filters stay the live kinds only
   assert.equal(Object.hasOwn(MARKER_META, 'AI_DECISION_BACKFILL'), false)
 })
+
+test('tradeStatusView: an open trade under a running downtime backfill reads AI 模擬補登中', async () => {
+  const { tradeStatusView, BACKFILL_RUNNING } = await import('../src/labels.js')
+  assert.equal(BACKFILL_RUNNING, 'AI 模擬補登中')
+  assert.deepEqual(tradeStatusView({ status: 'OPEN', backfill_running: true }), { label: 'AI 模擬補登中', tone: 'waiting', running: true })
+  assert.deepEqual(tradeStatusView({ status: 'OPEN' }), { label: '持倉中', tone: 'waiting', running: false })
+  assert.deepEqual(tradeStatusView({ status: 'OPEN', backfill_running: false }), { label: '持倉中', tone: 'waiting', running: false })
+  // only an open trade can still be backfilled: a closed one keeps its own status
+  assert.deepEqual(tradeStatusView({ status: 'CLOSED', backfill_running: true }), { label: '已平倉', tone: 'neutral', running: false })
+  assert.deepEqual(tradeStatusView({ status: 'INCOMPLETE' }), { label: '紀錄不完整', tone: 'caution', running: false })
+  assert.deepEqual(tradeStatusView({ status: 'WEIRD' }), { label: 'WEIRD', tone: 'neutral', running: false })
+  assert.deepEqual(tradeStatusView(null), { label: '—', tone: 'neutral', running: false })
+})

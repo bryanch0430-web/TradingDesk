@@ -185,3 +185,37 @@ def test_decision_detail_lists_watches_the_run_set_cancelled_or_was_triggered_by
     _run(store, "r9", [], event_id="e3")
     assert get("/api/desk/decisions/r9")[1]["kline_watches"] == []
     store.close()
+
+
+def test_open_trade_is_flagged_while_a_downtime_backfill_is_running(tmp_path, monkeypatch):
+    open_fills = [_fill("BUY", 100, "40.00", "2026-12-11T17:40:00+00:00", "r1", "o1", "a1")]
+    store, get = _setup(tmp_path, monkeypatch, fills=open_fills)
+    outage = {
+        "outage_id": "out1", "gap_start_utc": "2026-12-12T14:00:00+00:00", "gap_end_utc": "2026-12-12T20:00:00+00:00",
+        "detected_utc": "2026-12-12T20:00:00+00:00", "basis": "heartbeat", "status": "PENDING", "note": "",
+        "created_utc": "2026-12-12T20:00:00+00:00", "updated_utc": "2026-12-12T20:00:00+00:00",
+    }
+    states = [dict(outage)]
+    monkeypatch.setattr(
+        store, "list_downtime_outages",
+        lambda statuses=None: [o for o in states if statuses is None or o["status"] in statuses],
+    )
+    item = lambda: get("/api/desk/trades")[1]["items"][0]  # noqa: E731
+    assert item()["status"] == "OPEN" and "backfill_running" not in item()  # queued, not running yet
+    states[0]["status"] = "RUNNING"
+    assert item()["backfill_running"] is True
+    assert get(f"/api/desk/trades/{TID}")[1]["trade"]["backfill_running"] is True
+    states[0]["gap_end_utc"] = "2026-12-10T20:00:00+00:00"  # the gap ended before this trade opened
+    assert "backfill_running" not in item()
+    states[0].update(status="DONE", gap_end_utc="2026-12-12T20:00:00+00:00")
+    assert "backfill_running" not in item()
+    assert api._opened_by("bad", None) is True
+    store.close()
+
+
+def test_closed_trade_is_never_flagged_as_backfill_running(tmp_path, monkeypatch):
+    store, get = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(store, "list_downtime_outages", lambda statuses=None: [{"gap_end_utc": "2026-12-16T00:00:00+00:00"}])
+    t = get("/api/desk/trades")[1]["items"][0]
+    assert t["status"] == "CLOSED" and "backfill_running" not in t
+    store.close()
