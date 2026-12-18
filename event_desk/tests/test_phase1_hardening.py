@@ -675,7 +675,7 @@ def test_schema_v1_durability_downgrade_refusal_and_backup_restore_cli(tmp_path,
     with store_mod.DeskStore(db_path) as store:
         uv = int(store._conn.execute("PRAGMA user_version").fetchone()[0])
         sync = int(store._conn.execute("PRAGMA synchronous").fetchone()[0])
-        assert uv == store_mod.SCHEMA_VERSION == 3
+        assert uv == store_mod.SCHEMA_VERSION == 4
         assert sync == 2  # FULL
         cols_orders = {r["name"] for r in store._conn.execute("PRAGMA table_info(orders)").fetchall()}
         assert {"source_mode", "auth_id", "position_epoch", "snapshot_id", "quote_id", "config_hash"} <= cols_orders

@@ -18,7 +18,7 @@ from event_desk import authz, backup, exit_incident, lease, ledger, order_state,
 from event_desk import commission as commission_mod
 
 logger = logging.getLogger(__name__)
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # CANCEL_REQUESTED (schema v2) is active: a cancel in flight keeps its cash / share reservation until the broker
 # confirms a terminal state (order_state.py).
@@ -432,6 +432,27 @@ CREATE TABLE IF NOT EXISTS position_exit_incidents (
 )
 """
 
+# Schema v4 (user decision 2026-12-18): a plan update of a held position, accepted from an AI HOLD on an EOD_EXIT /
+# TIME_STOP review (event_desk/plan_update.py). Additive; the migration creates no row.
+_PLAN_UPDATES_DDL = """
+CREATE TABLE IF NOT EXISTS position_plan_updates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol TEXT NOT NULL,
+    entry_key TEXT NOT NULL,
+    epoch_id TEXT,
+    research_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    reason_code TEXT NOT NULL,
+    anchor_ny_date TEXT NOT NULL,
+    holding_days INTEGER,
+    stop_pct TEXT,
+    prev_holding_days INTEGER,
+    prev_stop_pct TEXT,
+    created_utc TEXT NOT NULL,
+    UNIQUE (research_id, symbol)
+)
+"""
+
 
 def snapshot_taken_if_fresh(snap: dict | None, now_utc: dt.datetime, max_age_seconds: float) -> dt.datetime | None:
     """taken_utc of a CONNECTED ibkr_paper holdings snapshot no older than max_age_seconds, else None (fail closed)."""
@@ -742,6 +763,12 @@ class DeskStore:
             if uv < 3:
                 self._backfill_epochs_from_fills()
                 self._conn.execute("PRAGMA user_version = 3")
+
+            # v4: plan updates of held positions from an AI HOLD on a time exit (additive; no row is created here)
+            self._conn.execute(_PLAN_UPDATES_DDL)
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_plan_updates_entry ON position_plan_updates(symbol, entry_key, id)")
+            if uv < 4:
+                self._conn.execute("PRAGMA user_version = 4")
             self._conn.execute("COMMIT")
         except Exception:
             if self._conn.in_transaction:
@@ -4928,3 +4955,161 @@ class DeskStore:
                 ),
             )
             self._conn.execute("COMMIT")
+
+    # ------------------------------------------------------------------ schema v4: plan updates of held positions
+
+    def last_flat_utc(self, symbol: str, as_of_utc: dt.datetime | None = None) -> dt.datetime | None:
+        """The last time `symbol` was known flat, at or before as_of_utc (None: now): the later of (a) the newest
+        closed_utc of the stored position_epochs (a broker-snapshot-corroborated close) and (b) the newest counted desk
+        SELL fill that took the desk's net quantity to zero (positions.derive_epochs over counted fills; deterministic,
+        it does not wait for snapshot corroboration). None when neither is known. Read-only."""
+        sym = str(symbol or "").upper()
+        times: list[dt.datetime] = []
+        for r in self.list_position_epochs(sym):
+            t = _parse_utc_or_none(r.get("closed_utc"))
+            if t is not None and (as_of_utc is None or t <= as_of_utc):
+                times.append(t)
+        derived = positions.derive_epochs(self.counted_fills(as_of_utc))
+        for e in derived["epochs"].get(sym, []):
+            t = _parse_utc_or_none(e.get("closed_utc"))
+            if t is not None:
+                times.append(t)
+        return max(times) if times else None
+
+    def epoch_id_at(self, symbol: str, as_of_utc: dt.datetime | None = None) -> str | None:
+        """The epoch_id of the position epoch of `symbol` open at as_of_utc (None: the current open epoch), else None."""
+        if as_of_utc is None:
+            cur = self.current_epoch(symbol)
+            return cur.get("epoch_id") if cur else None
+        best: dict | None = None
+        for r in self.list_position_epochs(symbol):
+            opened = _parse_utc_or_none(r.get("opened_utc"))
+            closed = _parse_utc_or_none(r.get("closed_utc"))
+            if opened is None or opened > as_of_utc or (r.get("closed_utc") and (closed is None or closed <= as_of_utc)):
+                continue
+            if best is None or int(r["n"]) > int(best["n"]):
+                best = r
+        return best.get("epoch_id") if best else None
+
+    def plan_update_overlay(self, symbol: str, entry_key: str, as_of_utc: dt.datetime | None = None) -> dict | None:
+        """The accepted plan updates that apply to the held position of one entry (symbol + entry_key), created at or
+        before `as_of_utc` (None: all), per field: "stop" = the newest row that set a stop, "time" = the newest row that
+        set a holding period (with its anchor), "latest" = the newest row, "count" = the number of applying rows; plus
+        "raw_count" / "raw_max_id" over EVERY row of the entry key (the write check of record_plan_update uses those).
+        None when no row applies. Read-only.
+
+        A row applies only when (R5): its epoch_id equals the position epoch open at as_of_utc (now: the current open
+        epoch) when both are known, and in every case it was created after the symbol was last flat (last_flat_utc:
+        the later of a stored epoch close and the last counted desk SELL fill that took the net quantity to zero). So an
+        update of an older entry_key, an older epoch, or a position the desk sold and that was re-bought by hand under
+        the same entry key never applies."""
+        sym = str(symbol or "").upper()
+        key = str(entry_key or "")
+        with self._lock:
+            rows = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM position_plan_updates WHERE symbol = ? AND entry_key = ? ORDER BY id ASC", (sym, key)
+                ).fetchall()
+            ]
+        if as_of_utc is not None:
+            rows = [r for r in rows if (t := _parse_utc_or_none(r.get("created_utc"))) is not None and t <= as_of_utc]
+        if not rows:
+            return None
+        raw_count, raw_max_id = len(rows), max(int(r["id"]) for r in rows)
+        cur_epoch = self.epoch_id_at(sym, as_of_utc)
+        flat = self.last_flat_utc(sym, as_of_utc)
+        applying = []
+        for r in rows:
+            created = _parse_utc_or_none(r.get("created_utc"))
+            if created is None or (flat is not None and created <= flat):
+                continue
+            if r.get("epoch_id") and cur_epoch and r["epoch_id"] != cur_epoch:
+                continue
+            applying.append(r)
+        if not applying:
+            return None
+        stop = next((r for r in reversed(applying) if r.get("stop_pct") not in (None, "")), None)
+        time_row = next((r for r in reversed(applying) if r.get("holding_days") is not None), None)
+        return {
+            "stop": stop,
+            "time": time_row,
+            "latest": applying[-1],
+            "count": len(applying),
+            "raw_count": raw_count,
+            "raw_max_id": raw_max_id,
+        }
+
+    def plan_update_write_basis(self, symbol: str, entry_key: str) -> tuple[int, int | None]:
+        """(number of rows, newest id) of every plan update row of symbol + entry_key: what record_plan_update checks
+        CAP and PLAN_CHANGED against (raw rows, so a stale row of an old epoch still counts toward the cap). Read-only."""
+        with self._lock:
+            agg = self._conn.execute(
+                "SELECT COUNT(*) AS n, MAX(id) AS last_id FROM position_plan_updates WHERE symbol = ? AND entry_key = ?",
+                (str(symbol or "").upper(), str(entry_key or "")),
+            ).fetchone()
+        return int(agg["n"] or 0), (int(agg["last_id"]) if agg["last_id"] is not None else None)
+
+    def list_plan_updates(self, symbol: str | None = None, limit: int = 200) -> list[dict]:
+        """Plan update rows, newest first (read-only view)."""
+        with self._lock:
+            if symbol:
+                cur = self._conn.execute(
+                    "SELECT * FROM position_plan_updates WHERE symbol = ? ORDER BY id DESC LIMIT ?", (str(symbol).upper(), int(limit))
+                )
+            else:
+                cur = self._conn.execute("SELECT * FROM position_plan_updates ORDER BY id DESC LIMIT ?", (int(limit),))
+            return [dict(r) for r in cur.fetchall()]
+
+    @_rollback_on_error
+    def record_plan_update(self, row: dict, *, max_updates: int, expected_latest_id: int | None) -> dict:
+        """Write one accepted plan update in one transaction. Nothing is written when research_id + symbol already has a
+        row (a retried run: DUPLICATE), when the entry already holds max_updates rows (CAP), or when another update of
+        the same entry was written after the caller read expected_latest_id, i.e. the caller checked the new stop against
+        an older plan (PLAN_CHANGED). Returns {"written": bool, "reason": str, "id": int | None}."""
+        sym = str(row["symbol"]).upper()
+        key = str(row["entry_key"])
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            if self._conn.execute(
+                "SELECT 1 FROM position_plan_updates WHERE research_id = ? AND symbol = ?", (str(row["research_id"]), sym)
+            ).fetchone():
+                self._conn.execute("COMMIT")
+                return {"written": False, "reason": "DUPLICATE", "id": None}
+            agg = self._conn.execute(
+                "SELECT COUNT(*) AS n, MAX(id) AS last_id FROM position_plan_updates WHERE symbol = ? AND entry_key = ?", (sym, key)
+            ).fetchone()
+            n = int(agg["n"] or 0)
+            last_id = int(agg["last_id"]) if agg["last_id"] is not None else None
+            if n >= int(max_updates):
+                self._conn.execute("COMMIT")
+                return {"written": False, "reason": "CAP", "id": None}
+            if last_id != expected_latest_id:
+                self._conn.execute("COMMIT")
+                return {"written": False, "reason": "PLAN_CHANGED", "id": None}
+            cur = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO position_plan_updates (
+                    symbol, entry_key, epoch_id, research_id, event_id, reason_code, anchor_ny_date,
+                    holding_days, stop_pct, prev_holding_days, prev_stop_pct, created_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sym,
+                    key,
+                    row.get("epoch_id"),
+                    str(row["research_id"]),
+                    str(row["event_id"]),
+                    str(row["reason_code"]),
+                    str(row["anchor_ny_date"]),
+                    row.get("holding_days"),
+                    None if row.get("stop_pct") is None else str(row["stop_pct"]),
+                    row.get("prev_holding_days"),
+                    None if row.get("prev_stop_pct") is None else str(row["prev_stop_pct"]),
+                    _iso(row["created_utc"]),
+                ),
+            )
+            self._conn.execute("COMMIT")
+            if not cur.rowcount:
+                return {"written": False, "reason": "DUPLICATE", "id": None}
+            return {"written": True, "reason": "WRITTEN", "id": int(cur.lastrowid)}

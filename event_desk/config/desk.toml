@@ -168,6 +168,20 @@ default_trailing_stop_pct = 6.0  # used when the entry has no decision stop or t
 default_take_profit_pct = 12.0 # 0 disables automatic take-profit exit trigger
 inverse_max_holding_days = 3   # short/inverse 3x ETFs decay rapidly; cap holding horizon
 eod_exit_minutes_before_close = 15  # last planned day: EOD_EXIT this many minutes before the XNYS close (0 = off; 5-120)
+# Plan update from an AI HOLD on an EOD_EXIT / TIME_STOP review (event_desk/plan_update.py, prompt v3.8; RISK_POLICY.md):
+# only the HOLD's explicit new_holding_days / new_stop_pct (never its holding_days / stop_pct; null = not requested; a
+# bad value refuses that field only). new_holding_days: 1..max_plan_extension_days trading days from the review's New
+# York date (day 1), accepted only when it moves the last planned day strictly later and the time reason is no longer
+# due afterwards; an inverse fund never goes past inverse_max_holding_days counted from its ENTRY. new_stop_pct: strictly
+# tighter than the current stop. Only for the open exit incident named by the event, of the current epoch, with no
+# STOP_LOSS / TRAILING_STOP / TAKE_PROFIT recorded today, the event newer than the last flat. At most max_plan_updates
+# rows per entry key. OFF SWITCH: max_plan_updates = 0 accepts no NEW plan update (the HOLD is counted; rows accepted
+# earlier keep applying). max_plan_extension_days must be a positive integer, max_plan_updates an integer >= 0; a bad value is
+# logged as an ERROR by settings.load and the default (3) is used. A plan update never sends,
+# sizes or cancels an order. Known limit: a LONG fund can be extended at most max_plan_updates x
+# max_plan_extension_days trading days beyond its plan.
+max_plan_extension_days = 3
+max_plan_updates = 3
 # Commission estimate: an ASSUMPTION, never a broker figure. Used only for estimated_net_trading_pnl (flagged ESTIMATED)
 # when the broker has not reported a fill's commission; reported commissions are always used as reported.
 # A fill's commission_status is REPORTED (broker value) or UNAVAILABLE (ib_async's blank 0.0 report = unknown, never 0).
@@ -242,7 +256,7 @@ noise_title_patterns = [
   "stocks that explain",
   "cathie wood",
 ]
-massive_tickers = ["SPY", "TLT", "NVDA", "AMD", "SMH", "XLF", "XBI", "IWM", "XLE", "GLD", "SLV", "IBIT", "ETHA"]
+massive_tickers = ["SPY", "TLT", "NVDA", "AMD", "SMH", "XLF", "XBI", "IWM", "XLE", "GLD", "SLV"]
 massive_limit = 15
 massive_tickers_per_poll = 3
 
@@ -255,9 +269,9 @@ poll_seconds = 90
 [news.finnhub]
 enabled = true
 poll_seconds = 60
-company_tickers = ["NVDA", "AMD", "AAPL", "MSFT", "JPM", "XOM", "GLD", "SLV", "COIN", "MSTR", "IBIT", "ETHA"]
+company_tickers = ["NVDA", "AMD", "AAPL", "MSFT", "JPM", "XOM", "GLD", "SLV"]
 # A query ticker is attached to an article without a `related` field only if the text names it or one of these aliases.
-ticker_aliases = { NVDA = ["nvidia"], AMD = ["advanced micro"], AAPL = ["apple"], MSFT = ["microsoft"], JPM = ["jpmorgan", "jp morgan"], XOM = ["exxon"], GLD = ["gold"], SLV = ["silver"], COIN = ["coinbase"], MSTR = ["microstrategy", "saylor"], IBIT = ["bitcoin", "btc"], ETHA = ["ether", "ethereum"] }
+ticker_aliases = { NVDA = ["nvidia"], AMD = ["advanced micro"], AAPL = ["apple"], MSFT = ["microsoft"], JPM = ["jpmorgan", "jp morgan"], XOM = ["exxon"], GLD = ["gold"], SLV = ["silver"] }
 tickers_per_poll = 2
 
 [[news.rss]]
@@ -365,16 +379,6 @@ keywords = ["silver price", "silver prices", "spot silver", "silver futures", "s
 theme = "Treasuries"
 tickers = ["TLT", "TMF", "TMV", "IEF", "SHY", "ZROZ", "EDV"]
 keywords = ["treasury", "treasuries", "treasury yield", "treasury yields", "bond yield", "bond yields", "10-year yield", "20-year", "30-year yield", "long bond", "treasury auction", "fomc", "federal reserve", "powell", "cpi", "pce", "inflation", "nonfarm", "payroll", "payrolls", "rate cut", "rate hike"]
-
-[[taxonomy]]
-theme = "Bitcoin"
-tickers = ["IBIT", "BITU", "SBIT", "FBTC", "BITB", "ARKB", "GBTC", "COIN", "MSTR"]
-keywords = ["bitcoin", "btc", "spot bitcoin", "bitcoin etf", "bitcoin etfs", "crypto etf", "cryptocurrency", "microstrategy", "coinbase"]
-
-[[taxonomy]]
-theme = "Ethereum"
-tickers = ["ETHA", "FETH", "ETHW", "ETHE"]
-keywords = ["ethereum", "ether", "eth", "spot ethereum", "spot ether", "eth etf", "ether etf", "crypto etf", "cryptocurrency"]
 
 # Universe: leveraged pairs. side = LONG (bull fund) or SHORT (inverse fund).
 [[etf]]
@@ -487,23 +491,3 @@ symbol = "TMV"
 leverage = 3
 side = "SHORT"
 theme = "Treasuries"
-[[etf]]
-symbol = "IBIT"
-leverage = 1
-side = "LONG"
-theme = "Bitcoin"
-[[etf]]
-symbol = "BITU"
-leverage = 2
-side = "LONG"
-theme = "Bitcoin"
-[[etf]]
-symbol = "SBIT"
-leverage = 2
-side = "SHORT"
-theme = "Bitcoin"
-[[etf]]
-symbol = "ETHA"
-leverage = 1
-side = "LONG"
-theme = "Ethereum"

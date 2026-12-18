@@ -402,6 +402,10 @@ class IncidentEvent:
     broker_qty: object = None  # EV_POSITION_CLOSED
     sell_active: object = None  # EV_CONDITION_CLEARED: a desk SELL or broker open SELL exists
     reasons_evaluated: object = None  # EV_CONDITION_CLEARED: the monitor could evaluate every reason (had a mark)
+    # EV_RESEARCH_HOLD: the HOLD carried an accepted holding-period update (event_desk/plan_update.py), so the time reason
+    # it answered is no longer true; such a HOLD is not counted in `holds` (it must not escalate the incident). Only True
+    # skips the count.
+    plan_updated: bool = False
 
 
 @dataclass(frozen=True)
@@ -546,10 +550,14 @@ def apply_event(incident: dict, event: IncidentEvent, now_utc: dt.datetime, cfg:
         note = f"{'re-drive' if event.redrive else 'new reason ' + ','.join(new)} #{inc['drive_seq']}"
 
     elif kind == EV_RESEARCH_HOLD:
-        inc["holds"] = _int0(inc.get("holds")) + 1
+        if event.plan_updated is True:
+            note_hold = "LLM HOLD with an accepted plan update (not counted)"
+        else:
+            inc["holds"] = _int0(inc.get("holds")) + 1
+            note_hold = f"LLM HOLD #{inc['holds']}"
         inc["next_review_utc"] = _iso(now + dt.timedelta(seconds=c.hold_review_seconds))
         inc["state"] = target
-        note = f"LLM HOLD #{inc['holds']}; review after {inc['next_review_utc']}"
+        note = f"{note_hold}; review after {inc['next_review_utc']}"
 
     elif kind == EV_ATTEMPT_FAILED:
         cause = str(event.cause or "").strip() or "UNSPECIFIED"

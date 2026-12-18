@@ -40,6 +40,7 @@ from event_desk import (
     mtf,
     news,
     order_state,
+    plan_update,
     risk,
     risk_review,
     settings,
@@ -742,6 +743,11 @@ class DeskWorker:
                 with self._snap_lock:
                     self._last_holdings_snap = None
 
+        try:  # a plan update from an AI HOLD on a time exit, read before the incident outcome; never fails the event
+            plan_res = self._apply_plan_update(event, research, is_replay=is_replay, no_submit=no_submit)
+            ctx["plan_update_holding_accepted"] = bool(plan_res and plan_res.get("holding_updated") is True)
+        except Exception:
+            logger.exception("plan update of %s not recorded", event_id)
         try:  # Phase 3: the incident outcome is recorded before the event leaves PROCESSING
             self._exit_incident_outcome(event, research, risk_out, snap, ctx)
         except Exception:
@@ -1004,10 +1010,221 @@ class DeskWorker:
             cause = self._non_counting_cause(snap) or exit_incident.CAUSE_RISK_REJECTED
             ev = exit_incident.IncidentEvent(exit_incident.EV_ATTEMPT_FAILED, cause=cause)
         elif "HOLD" in acts:
-            ev = exit_incident.IncidentEvent(exit_incident.EV_RESEARCH_HOLD)
+            # a HOLD that carried an accepted holding-period update is not counted in `holds` (the time reason it
+            # answered is no longer true; it must not escalate the incident)
+            ev = exit_incident.IncidentEvent(exit_incident.EV_RESEARCH_HOLD, plan_updated=ctx.get("plan_update_holding_accepted") is True)
         else:  # neither SELL nor HOLD for the symbol
             ev = exit_incident.IncidentEvent(exit_incident.EV_ATTEMPT_FAILED, cause=exit_incident.CAUSE_RESEARCH_FAILED)
         self._move_incident(iid, ev)
+
+    # ------------------------------------------------------------------ plan update from an AI HOLD on a time exit
+    def _plan_update_ignored(self, sym: str, event: dict, why: str) -> dict:
+        logger.info("plan update of %s from %s ignored (the HOLD itself stands): %s", sym, event.get("event_id"), why)
+        return {"accepted": False, "holding_updated": False, "ignored": why}
+
+    def _plan_update_binding(self, event: dict, sym: str) -> tuple[dict | None, str | None]:
+        """(incident, None) when a plan update may bind to the exit incident that triggered this review, else (None, why).
+        One fail-closed rule (W1): ALL of (a) the event payload names an incident_id (every monitor drive carries one; the
+        per-day fallback events and manual redos do not) and that incident can be read, for this symbol; (b) it is still
+        open (not RESOLVED); (c) its epoch_id is known and equals the symbol's current open epoch; (d) no price exit reason
+        (STOP_LOSS / TRAILING_STOP / TAKE_PROFIT) is in the event's own payload nor recorded on the incident for today's
+        New York date; (e) the event was created strictly after the symbol was last flat (store.last_flat_utc). There is
+        no fallback to another incident; any read error refuses."""
+        payload = event.get("payload") or {}
+        own = {str(c).upper() for c in [payload.get("reason_code"), *(payload.get("reason_codes") or [])] if c}
+        hit = sorted(own & plan_update.PRICE_REASONS)
+        if hit:
+            return None, f"a price exit reason is true in the event itself: {hit}"
+        iid = self._exit_incident_of(event)
+        if not iid:
+            return None, "the event names no exit incident (not a monitor drive)"
+        try:
+            inc = self.store.get_exit_incident(iid)
+        except Exception as exc:
+            return None, f"the exit incident {iid} cannot be read ({type(exc).__name__})"
+        if not isinstance(inc, dict) or str(inc.get("symbol") or "").upper() != sym:
+            return None, f"the exit incident {iid} cannot be read for {sym}"
+        if inc.get("state") not in exit_incident.OPEN_STATES:
+            return None, f"the exit incident {iid} is {inc.get('state')}, not open"
+        try:
+            cur = self.store.current_epoch(sym)
+        except Exception as exc:
+            return None, f"the open position epoch cannot be read ({type(exc).__name__})"
+        cur_id = (cur or {}).get("epoch_id")
+        if not inc.get("epoch_id") or inc.get("epoch_id") != cur_id:
+            return None, f"the exit incident's epoch {inc.get('epoch_id')} is not the open epoch {cur_id}"
+        today = self.clock().astimezone(settings.NY).date().isoformat()
+        recorded = (inc.get("reasons_by_date") or {}).get(today) or []
+        hit = sorted({str(r).upper() for r in recorded} & plan_update.PRICE_REASONS)
+        if hit:
+            return None, f"a price exit reason is recorded today ({today}) on the exit incident: {hit}"
+        try:
+            flat = self.store.last_flat_utc(sym)
+        except Exception as exc:
+            return None, f"the last flat time cannot be read ({type(exc).__name__})"
+        if flat is not None:
+            try:
+                created = settings.parse_utc(event.get("created_utc"))
+            except (TypeError, ValueError):
+                created = None
+            if created is None or created <= flat:
+                return None, f"the event ({event.get('created_utc')}) is not later than {sym} was last flat ({flat.isoformat()})"
+        return inc, None
+
+    def _apply_plan_update(self, event: dict, research: dict, *, is_replay: bool, no_submit: bool) -> dict | None:
+        """Read the explicit plan fields (new_holding_days / new_stop_pct; never holding_days / stop_pct) of an AI HOLD on a
+        time exit (user decision 2026-12-18; event_desk/plan_update.py). Bound to the exit incident that triggered the
+        review (_plan_update_binding: incident named in the payload, open, of the current epoch, no price reason today,
+        event newer than the last flat); a holding update must leave the time reason no longer due.
+
+        Only when ALL hold: a POSITION_EXIT event whose reason_code (and every reason_codes entry of a re-drive) is EOD_EXIT
+        or TIME_STOP; the research is OK and its final (validated, grounded, reviewed) decision for the event's own symbol
+        is a HOLD that was not a converted BUY (no blocked_reason / risk_review); not a replay, a downtime backfill, a
+        manual redo or a --no-submit step; this worker holds the lease; the latest stored holdings snapshot is a fresh
+        CONNECTED ibkr_paper one showing the symbol held; the entry is the one the trigger named. Then plan_update.evaluate
+        checks the bounds and the store writes the row in one transaction (UNIQUE research_id + symbol, so a retried
+        run writes once). Anything else is ignored and logged; it is never an error and the HOLD itself stands.
+
+        A plan update never creates, sizes, cancels or changes an order and never touches risk limits, the kill switch,
+        the reconciliation lock or the submit gate; it only changes when the exit monitor next asks (time rule) and how
+        tight the stop is (it can only tighten). Returns None when the HOLD carried no plan fields."""
+        if not isinstance(event, dict):
+            return None
+        decisions = [d for d in (research or {}).get("decisions") or [] if isinstance(d, dict)]
+        if event.get("event_type") != "POSITION_EXIT":
+            asked = sorted(
+                {
+                    str(d.get("symbol") or "").upper()
+                    for d in decisions
+                    if str(d.get("action") or "").upper() == "HOLD" and plan_update.requested_in(d)
+                }
+            )
+            if asked:
+                logger.info(
+                    "plan fields of HOLD %s in %s ignored: a plan update is read only on an EOD_EXIT / TIME_STOP review",
+                    ",".join(asked),
+                    event.get("event_id"),
+                )
+            return None
+        payload = event.get("payload") or {}
+        sym = str(payload.get("symbol") or (event.get("symbols") or [""])[0] or "").upper()
+        own = [d for d in decisions if str(d.get("symbol") or "").upper() == sym]
+        for d in decisions:
+            dsym = str(d.get("symbol") or "").upper()
+            if dsym != sym and str(d.get("action") or "").upper() == "HOLD" and plan_update.requested_in(d):
+                self._plan_update_ignored(dsym, event, f"a plan update is read only for the event's own symbol {sym}")
+        dec = own[0] if own else None
+        if dec is None or not plan_update.requested_in(dec):
+            return None  # a plain HOLD (no new_holding_days / new_stop_pct): its holding_days / stop_pct are never a plan
+        action = str(dec.get("action") or "").upper()
+        if action != "HOLD":
+            return self._plan_update_ignored(sym, event, f"the decision is {action}, not HOLD")
+        if dec.get("blocked_reason") or dec.get("risk_review"):
+            return self._plan_update_ignored(sym, event, "the HOLD is a blocked BUY, not an AI HOLD")
+        reason = str(payload.get("reason_code") or "").upper()
+        codes = [str(c).upper() for c in (payload.get("reason_codes") or [reason])]
+        if reason not in plan_update.TIME_REASONS or any(c not in plan_update.TIME_REASONS for c in codes):
+            return self._plan_update_ignored(sym, event, f"the trigger {codes} is not a time exit (EOD_EXIT / TIME_STOP) only")
+        if is_replay or event.get("replay_mode"):
+            return self._plan_update_ignored(sym, event, "replay")
+        if event.get("source") == store_mod.BACKFILL_TRIGGER_SOURCE or str(event.get("event_id") or "").startswith("ev_bf_"):
+            return self._plan_update_ignored(sym, event, "downtime backfill")
+        if payload.get("redo_of_event_id"):
+            return self._plan_update_ignored(sym, event, "manual redo")
+        if no_submit:
+            return self._plan_update_ignored(sym, event, "--no-submit step")
+        if research.get("status") != "OK":
+            return self._plan_update_ignored(sym, event, f"research status {research.get('status')}")
+        if not self._holds_lease():
+            return self._plan_update_ignored(sym, event, "this worker does not hold the lease")
+        inc, bind_why = self._plan_update_binding(event, sym)
+        if inc is None:  # W1 / R4: not bound to an open incident of this epoch, or a price exit is true; the HOLD is counted
+            return self._plan_update_ignored(sym, event, bind_why or "not bound to an exit incident")
+        etf = {e.symbol: e for e in self.cfg.get("etfs") or []}.get(sym)
+        if etf is None:
+            return self._plan_update_ignored(sym, event, "symbol outside the configured universe")
+        now = self.clock()
+        icfg = self._incident_cfg()
+        latest = self.store.latest_holdings_snapshot()
+        taken = store_mod.snapshot_taken_if_fresh(latest, now, icfg.snapshot_max_age_seconds)
+        held = (store_mod.snapshot_stk_quantities(latest) or {}).get(sym) if taken is not None else None
+        if not isinstance(held, Decimal) or held <= 0:
+            return self._plan_update_ignored(sym, event, "the latest fresh CONNECTED snapshot does not show the symbol held")
+        entry = exits._latest_entry_for_symbol(self.store, sym)
+        if (payload.get("entry_order_ref") or None) != ((entry or {}).get("order_ref") or None):
+            return self._plan_update_ignored(sym, event, "the position's entry changed since the trigger")
+        pos = next(
+            (
+                p
+                for p in (latest or {}).get("positions") or []
+                if str(p.get("symbol") or "").upper() == sym and p.get("sec_type") in (None, "", "STK")
+            ),
+            None,
+        )
+        avg_cost_raw = (pos or {}).get("avg_cost") or (entry["entry_price"] if entry else None)
+        avg_cost = Decimal(str(avg_cost_raw)) if avg_cost_raw is not None else Decimal("0")
+        limits, _errors = plan_update.load_limits(self.cfg.get("profitability"))
+        default_stop, _tp, inverse_cap = exits._exit_params(self.cfg)
+        eff = exits.effective_plan(
+            store=self.store, symbol=sym, entry=entry, avg_cost=avg_cost, default_stop=default_stop, side=etf.side, inverse_cap_days=inverse_cap
+        )
+        # the write check (CAP / PLAN_CHANGED) and the cap count run over every row of the entry key (raw), so a stale
+        # row of an older epoch still counts and never makes the expected id differ from what the store checks
+        raw_count, raw_max_id = self.store.plan_update_write_basis(sym, eff["entry_key"])
+        anchor = calendar.next_trading_day(now.astimezone(settings.NY).date(), inclusive=True)
+        decision = plan_update.evaluate(
+            reason_code=reason,
+            raw_holding_days=dec.get(plan_update.FIELD_HOLDING_DAYS),
+            raw_stop_pct=dec.get(plan_update.FIELD_STOP_PCT),
+            current_stop_pct=eff["stop_pct"],
+            accepted_so_far=raw_count,
+            limits=limits,
+            current_last_day=eff["last_day"],
+            # R2 / R3: the effective last planned day the new holding period gives, any earlier cap kept
+            last_day_for=lambda n: exits.time_rule(entry, etf.side, inverse_cap, anchor, n)[2],
+            anchor_day=anchor,
+        )
+        for why in decision.refusals:
+            logger.warning("plan update of %s from %s: %s", sym, research.get("research_id"), why)
+        if not decision.accepted:
+            return {"accepted": False, "holding_updated": False, "refusals": list(decision.refusals)}
+        row = {
+            "symbol": sym,
+            "entry_key": eff["entry_key"],
+            "epoch_id": inc["epoch_id"],  # the bound incident's epoch (= the open epoch, checked above)
+            "research_id": str(research.get("research_id") or ""),
+            "event_id": str(event.get("event_id") or ""),
+            "reason_code": reason,
+            "anchor_ny_date": anchor.isoformat(),
+            "holding_days": decision.holding_days,
+            "stop_pct": decision.stop_pct,
+            "prev_holding_days": eff["max_days"],
+            "prev_stop_pct": eff["stop_pct"],
+            "created_utc": now,
+        }
+        if not row["research_id"]:
+            return self._plan_update_ignored(sym, event, "research has no id")
+        res = self.store.record_plan_update(row, max_updates=limits.max_updates, expected_latest_id=raw_max_id)
+        if not res.get("written"):
+            return self._plan_update_ignored(sym, event, f"not written ({res.get('reason')})")
+        logger.warning(
+            "plan update of %s accepted from %s (%s): holding_days %s from %s, stop_pct %s (was %s / %s)",
+            sym,
+            row["research_id"],
+            reason,
+            decision.holding_days,
+            row["anchor_ny_date"],
+            decision.stop_pct,
+            eff["max_days"],
+            eff["stop_pct"],
+        )
+        return {
+            "accepted": True,
+            "holding_updated": decision.holding_days is not None,
+            "stop_updated": decision.stop_pct is not None,
+            "id": res.get("id"),
+            "refusals": list(decision.refusals),
+        }
 
     def _exit_incident_failed(self, event: dict, ctx: dict, exc: BaseException) -> None:
         if ctx.get("incident_outcome_done"):

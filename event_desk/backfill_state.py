@@ -128,6 +128,17 @@ def capture_outage_state(
         avg_cost = _dec(avg_cost_raw) if avg_cost_raw is not None else Decimal("0")
         side = etf_meta[sym].side
         entry_key = exits._watermark_key(entry, avg_cost)
+        # the entry plan overlaid by the plan updates created at or before the gap start (none: the entry plan)
+        eff = exits.effective_plan(
+            store=store,
+            symbol=sym,
+            entry=entry,
+            avg_cost=avg_cost,
+            default_stop=default_stop,
+            side=side,
+            inverse_cap_days=inverse_cap_days,
+            as_of_utc=gap_start,
+        )
         peak: Decimal | None = None
         wm = store.get_position_watermark_row(sym, entry_key)
         if wm is not None and wm[1] <= gap_start:
@@ -141,9 +152,11 @@ def capture_outage_state(
                 entry_order_ref=str(entry["order_ref"]) if entry else "",
                 entry_research_id=str(entry["research_id"]) if entry else "",
                 entry_utc=_entry_utc(entry, gap_start),
-                stop_pct=exits._effective_stop_pct(entry, default_stop),
-                holding_days=exits._max_holding_days(entry, side, inverse_cap_days),
+                stop_pct=eff["stop_pct"],
+                holding_days=eff["max_days"],
                 peak=peak,
+                time_anchor=eff["anchor"],
+                plan_update=exits.plan_update_summary(eff["overlay"]),
             )
         )
 

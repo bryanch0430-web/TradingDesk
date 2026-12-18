@@ -94,7 +94,8 @@ def test_crypto_funds_keep_the_old_number():
     cfg = tomllib.loads(settings.CONFIG.read_text(encoding="utf-8"))
     allowed = {e["symbol"]: analytics.forecast_allowed(e["theme"]) for e in cfg["etf"]}
     off = {s for s, ok in allowed.items() if not ok}
-    assert off == {"IBIT", "BITU", "SBIT", "ETHA"}
+    assert off == set()  # the crypto funds left the universe 2026-12-18
+    assert not analytics.forecast_allowed("Bitcoin") and not analytics.forecast_allowed("Ethereum")  # the guard stays
     assert analytics.forecast_allowed(None) and analytics.forecast_allowed("Semiconductors")
 
 

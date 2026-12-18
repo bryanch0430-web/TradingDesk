@@ -215,6 +215,49 @@ def _build_overview(
 EXIT_INCIDENT_RESOLVED_LOOKBACK_H = 72  # "recently resolved" incidents shown next to the open ones
 
 
+_EFFECTIVE_PLAN_KEYS = (
+    "stop_pct",
+    "stop_source",
+    "holding_days",
+    "trading_days_held",
+    "time_stop_due",
+    "last_planned_day",
+    "exit_by_utc",
+    "entry_research_id",
+)
+
+
+def _effective_plans_view(store: store_mod.DeskStore, cfg: dict, snap: dict | None, now_utc: dt.datetime) -> list[dict]:
+    """READ-ONLY: the effective exit plan (exits.position_plan, the plan the exit monitor applies) of every held broker
+    STK position the monitor watches, with its source: "entry" (the entry decision's plan) or "update" (an accepted plan
+    update from an AI HOLD on a time exit, with that update's research_id and created_utc). No price levels here."""
+    universe = {e.symbol for e in (cfg or {}).get("etfs") or []}
+    out: list[dict] = []
+    for p in (snap or {}).get("positions") or []:
+        sym = str(p.get("symbol") or "").upper()
+        if not sym or sym not in universe or release_guard.is_excluded(sym) or p.get("sec_type") not in (None, "", "STK"):
+            continue
+        try:
+            if Decimal(str(p.get("quantity") or 0)) <= 0:
+                continue
+            plan = exits.position_plan(symbol=sym, avg_cost=p.get("avg_cost"), store=store, cfg=cfg, now_utc=now_utc)
+        except Exception as exc:
+            out.append({"symbol": sym, "error": type(exc).__name__})
+            continue
+        upd = plan.get("plan_update") or None
+        out.append(
+            {
+                "symbol": sym,
+                **{k: plan.get(k) for k in _EFFECTIVE_PLAN_KEYS},
+                "plan_source": plan.get("plan_source") or exits.PLAN_SOURCE_ENTRY,
+                "plan_update_research_id": (upd or {}).get("research_id"),
+                "plan_update_created_utc": (upd or {}).get("created_utc"),
+                "plan_update": upd,
+            }
+        )
+    return out
+
+
 def _exit_incidents_view(store: store_mod.DeskStore, cfg: dict, now_utc: dt.datetime) -> dict:
     """READ-ONLY Phase 3 view (GET only; no write path exists for incidents): open exit incidents and those resolved
     in the last EXIT_INCIDENT_RESOLVED_LOOKBACK_H hours, the epoch of every held broker STK symbol, the exit monitor's
@@ -272,6 +315,7 @@ def _exit_incidents_view(store: store_mod.DeskStore, cfg: dict, now_utc: dt.date
             "checked_utc": now_utc.isoformat(timespec="seconds"),
             "read_only": True,
             "incidents": shown,
+            "effective_plans": _effective_plans_view(store, cfg, snap, now_utc),
             "open_count": sum(1 for i in shown if i.get("state") != "RESOLVED"),
             "escalated": [i["incident_id"] for i in shown if i.get("state") == "ESCALATED"],
             "resolved_lookback_hours": EXIT_INCIDENT_RESOLVED_LOOKBACK_H,
@@ -834,15 +878,51 @@ def _position_overlay(sym: str, store: store_mod.DeskStore, cfg: dict, now_utc: 
             plan = exits.position_plan(symbol=sym, avg_cost=p.get("avg_cost"), store=store, cfg=cfg, now_utc=now_utc)
         except Exception:
             return None
-        return {**plan, "quantity": str(p.get("quantity")), "snapshot_utc": snap.get("taken_utc")}
+        # plan_source: "update" when an accepted plan update applies (position_plan then also carries plan_update), else "entry"
+        return {
+            **plan,
+            "plan_source": plan.get("plan_source") or exits.PLAN_SOURCE_ENTRY,
+            "quantity": str(p.get("quantity")),
+            "snapshot_utc": snap.get("taken_utc"),
+        }
     return None
+
+
+def _open_trade_effective_stop(
+    sym: str, cost: Decimal, store: store_mod.DeskStore, cfg: dict, default_stop: float, inverse_cap: int, stop_pct: float, stop_source: str
+) -> tuple[float, str]:
+    """(stop_pct, source) of an OPEN trade as the exit monitor applies it: exits.effective_plan over the live entry
+    (exits._latest_entry_for_symbol) and the latest snapshot's avg_cost (else the trade's cost), like _position_overlay.
+    Read-only; when it cannot be read the entry-based values are returned unchanged."""
+    try:
+        etf = {e.symbol: e for e in (cfg or {}).get("etfs") or []}.get(sym)
+        snap = store.latest_holdings_snapshot() or {}
+        pos = next(
+            (p for p in snap.get("positions") or [] if str(p.get("symbol") or "").upper() == sym and p.get("sec_type") in (None, "", "STK")),
+            None,
+        )
+        avg_cost = (pos or {}).get("avg_cost") or cost
+        eff = exits.effective_plan(
+            store=store,
+            symbol=sym,
+            entry=exits._latest_entry_for_symbol(store, sym),
+            avg_cost=avg_cost,
+            default_stop=default_stop,
+            side=etf.side if etf else "",
+            inverse_cap_days=inverse_cap,
+        )
+        return float(eff["stop_pct"]), str(eff["stop_source"])
+    except Exception:  # noqa: BLE001 - a read-only view never fails on the plan overlay
+        return stop_pct, stop_source
 
 
 def _trade_levels(trade: dict, store: store_mod.DeskStore, cfg: dict) -> dict:
     """Stop, take-profit and exit price levels of one trade, for the chart's horizontal lines. Read-only.
 
     Same rules as exits.position_plan: the entry decision's stop_pct (else default_trailing_stop_pct) and
-    default_take_profit_pct, both on the trade's average cost. Exits are the SELL legs as filled (or simulated)."""
+    default_take_profit_pct, both on the trade's average cost. For an OPEN trade the stop is the EFFECTIVE stop the exit
+    monitor uses (exits.effective_plan: the live entry overlaid by an accepted plan update, source "update"), so the
+    chart's stop line matches the monitor. Exits are the SELL legs as filled (or simulated)."""
     sym = str(trade.get("symbol") or "").upper()
     legs = trade.get("legs") or []
     entry_leg = next((leg for leg in legs if leg.get("action") == "BUY"), None)
@@ -873,10 +953,13 @@ def _trade_levels(trade: dict, store: store_mod.DeskStore, cfg: dict) -> dict:
             if str(dec.get("symbol") or "").upper() == sym and dec.get("action") == "BUY":
                 entry = {"stop_pct": float(dec.get("stop_pct") or 0)}
                 break
-        default_stop, take_profit_pct, _ = exits._exit_params(cfg)
+        default_stop, take_profit_pct, inverse_cap = exits._exit_params(cfg)
         stop_pct = exits._effective_stop_pct(entry, default_stop)
+        stop_source = "decision" if (entry and entry.get("stop_pct")) else "default"
     except (ArithmeticError, TypeError, ValueError):
         return out
+    if str(trade.get("status") or "").upper() == "OPEN":
+        stop_pct, stop_source = _open_trade_effective_stop(sym, cost, store, cfg, default_stop, inverse_cap, stop_pct, stop_source)
     if not cost.is_finite() or cost <= 0:
         return out
     cent = Decimal("0.01")
@@ -885,7 +968,7 @@ def _trade_levels(trade: dict, store: store_mod.DeskStore, cfg: dict) -> dict:
         out["stop"] = {
             "price": str((cost * (Decimal(1) - Decimal(str(stop_pct)) / Decimal(100))).quantize(cent)),
             "pct": stop_pct,
-            "source": "decision" if (entry and entry.get("stop_pct")) else "default",
+            "source": stop_source,
         }
     if take_profit_pct > 0:
         out["take_profit"] = {

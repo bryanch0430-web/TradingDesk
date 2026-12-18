@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from event_desk import calendar, exit_incident, release_guard
+from event_desk import calendar, exit_incident, plan_update, release_guard
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,10 @@ def load(path: Path = CONFIG) -> dict:
         exit_incident.load_config(cfg.get(exit_incident.CONFIG_SECTION, {}), strict=True)
     except ValueError as exc:
         logger.error("config error in [%s] (defaults used at runtime): %s", exit_incident.CONFIG_SECTION, exc)
+    # plan update keys ([profitability] max_plan_extension_days / max_plan_updates): a bad value is logged and its default
+    # is used at runtime (plan_update.load_limits); the config still loads
+    for msg in plan_update.load_limits(cfg.get(plan_update.CONFIG_SECTION))[1]:
+        logger.error("config error (default used at runtime): %s", msg)
     try:
         new_position_cutoff_minutes(cfg)
     except ValueError as exc:
