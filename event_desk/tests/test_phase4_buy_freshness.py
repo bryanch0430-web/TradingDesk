@@ -570,7 +570,9 @@ def test_sell_outcomes_identical_to_baseline_ref_for_the_scenario_grid(tmp_path)
             assert k.split("|")[3] in ("mdt1", "primary_error_fallback_alpaca", "primary_unavailable_fallback_alpaca"), k
         if "alpaca" in k:  # an Alpaca-success BUY is identical to HEAD
             assert hb == nb, k
-    assert n_buy_diff > 0
+    # a baseline that already contains the freshness gate (e.g. main after this branch is merged) has no BUY difference
+    if not (head_root / "event_desk" / "data_freshness.py").exists():
+        assert n_buy_diff > 0
 
 
 if __name__ == "__main__":
