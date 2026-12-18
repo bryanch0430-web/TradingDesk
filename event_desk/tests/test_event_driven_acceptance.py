@@ -1233,27 +1233,24 @@ def test_expanded_sources_macro_regime_analytics_exits_and_agent_tools(tmp_path)
     cfg = settings.load()
     assert len(cfg["news"]["rss"]) >= 13
     assert "coindesk" in {r["name"] for r in cfg["news"]["rss"]}
-    assert set(cfg["news"]["massive_tickers"]) >= {"SPY", "NVDA", "AMD", "SMH", "XLF", "XBI", "IWM", "XLE", "IBIT", "ETHA"}
-    assert {"IBIT", "ETHA"} <= set(cfg["macro"]["symbols"])
+    assert set(cfg["news"]["massive_tickers"]) >= {"SPY", "NVDA", "AMD", "SMH", "XLF", "XBI", "IWM", "XLE"}
+    assert not {"IBIT", "ETHA"} & set(cfg["news"]["massive_tickers"])  # crypto funds left the universe 2026-12-18
+    assert {"IBIT", "ETHA"} <= set(cfg["macro"]["symbols"])  # still market context only
 
     # Taxonomy maps FDA/EIA/BLS/Crypto headlines cleanly
     assert set(taxonomy.match_news({"title": "FDA grants accelerated drug approval", "tickers": []}, cfg)[0]) == {"LABU", "LABD"}
     assert set(taxonomy.match_news({"title": "EIA reports drop in crude oil inventories", "tickers": []}, cfg)[0]) == {"ERX", "ERY"}
     assert set(taxonomy.match_news({"title": "BLS CPI inflation cools below forecast", "tickers": []}, cfg)[0]) == {"UPRO", "SPXU", "TMF", "TMV"}
     assert set(taxonomy.match_news({"title": "30-year long bond auction draws weak demand", "tickers": []}, cfg)[0]) == {"TMF", "TMV"}
-    assert set(taxonomy.match_news({"title": "BlackRock IBIT spot Bitcoin ETF inflows surge", "tickers": []}, cfg)[0]) == {"IBIT", "BITU", "SBIT"}
-    assert set(taxonomy.match_news({"title": "Spot Ethereum ETF ETHA sees institutional demand", "tickers": []}, cfg)[0]) == {"ETHA"}
-    assert set(taxonomy.match_news({"title": "SEC issues new cryptocurrency custody guidance", "tickers": []}, cfg)[0]) == {
-        "IBIT",
-        "BITU",
-        "SBIT",
-        "ETHA",
-    }
+    # crypto funds left the universe 2026-12-18: crypto headlines map to no fund
+    assert taxonomy.match_news({"title": "BlackRock IBIT spot Bitcoin ETF inflows surge", "tickers": []}, cfg)[0] == []
+    assert taxonomy.match_news({"title": "Spot Ethereum ETF ETHA sees institutional demand", "tickers": ["ETHA"]}, cfg)[0] == []
+    assert taxonomy.match_news({"title": "SEC issues new cryptocurrency custody guidance", "tickers": []}, cfg)[0] == []
     assert market_intel.resolve_underlying("TMF", cfg) == "TLT"
     assert market_intel.resolve_underlying("TMV", cfg) == "TLT"
-    assert market_intel.resolve_underlying("BITU", cfg) == "IBIT"
-    assert market_intel.resolve_underlying("SBIT", cfg) == "IBIT"
-    assert market_intel.resolve_underlying("ETHA", cfg) == "ETHA"
+    assert market_intel.resolve_underlying("AGQ", cfg) == "SLV"
+    assert market_intel.resolve_underlying("ZSL", cfg) == "SLV"
+    assert market_intel.resolve_underlying("BITU", cfg) == "BITU"  # outside the universe: returned unchanged
     assert news.SEC_ENTITY_TICKERS.get("coinbase global") == "COIN"
     assert news.SEC_ENTITY_TICKERS.get("microstrategy") == "MSTR"
 
@@ -2616,7 +2613,7 @@ def test_agent_intel_tools_and_regime_api(tmp_path, monkeypatch):
         )
         assert code == 200
         assert reg["sector_rs"]["available"] is True
-        assert len(reg["sector_rs"]["rankings"]) == len({e.theme for e in cfg["etfs"]}) == 12
+        assert len(reg["sector_rs"]["rankings"]) == len({e.theme for e in cfg["etfs"]}) == 10  # 12 before the crypto funds left (2026-12-18)
         assert reg["data_sources"]["extended_hours_enabled"] is True
         assert reg["data_sources"]["options_enabled"] is True
         assert reg["data_sources"]["cot_enabled"] is True

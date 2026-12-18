@@ -12,7 +12,7 @@ Phase 3 = exit incidents, position epochs and lots, BUY parameter rule, pre-clos
 
 ### Purpose
 
-`event_desk` is an LLM-driven desk that watches a universe of 26 ETFs (`config/desk.toml` `[[etf]]`) and trades them in
+`event_desk` is an LLM-driven desk that watches a universe of 22 ETFs (`config/desk.toml` `[[etf]]`; the four crypto funds IBIT, BITU, SBIT and ETHA were removed on 2026-12-18) and trades them in
 an IB Gateway **paper** account, with SQLite as the system of record. The safety baseline makes four things true:
 
 1. An order can only leave the process through one path, and every check on that path is repeated right before the
@@ -407,6 +407,39 @@ For each held STK position **whose symbol is in the configured universe** (`exit
 `EOD_EXIT` (inside the window before the close on the last planned day, see `exits._eod_exit_detail`). The mark is the live bid in RTH when fresh, else the daily close
 (`exits._mark_price`). A poll that raises is counted and logged and the loop goes on (`EXIT_MONITOR_HEALTH` in `desk_control`).
 
+### Plan updates (`plan_update.py`, `worker.DeskWorker._apply_plan_update`, `exits.effective_plan`, table `position_plan_updates`)
+
+- Request (R1): only the two explicit optional fields `new_holding_days` / `new_stop_pct` of a HOLD; a HOLD's ordinary `holding_days` / `stop_pct` are never read as a plan (the
+  template shows `"holding_days": 1`). `llm.validate` carries the two fields RAW for a HOLD (no coercion, no range check, never drops or alters the HOLD) and drops them silently on a
+  BUY / SELL. Absent or null = not requested. `plan_update.evaluate` refuses a bad value per field (bool, string, container, NaN, infinity, zero, negative; a fraction for days); the
+  other field can still apply and the HOLD always stands. The raw carry is bounded (W3, `llm._plan_field_raw`): None, a bool, an int, a finite float or a string of at most 40
+  characters is kept; anything else is stored as `"<invalid>"` (refused like any string), so a stored decision is always strict JSON.
+- Source: an AI HOLD for the event's own symbol on a `POSITION_EXIT` run whose reason codes are only `EOD_EXIT` / `TIME_STOP`, with the lease, research OK, not replay / backfill /
+  redo / `--no-submit`, a fresh CONNECTED `ibkr_paper` snapshot showing the symbol held, an AI HOLD (no `blocked_reason` / `risk_review`) and the entry the trigger named. W1 binding
+  (`_plan_update_binding`, fail closed, no fallback): the payload names an `incident_id` (stored by `store.record_exit_drive` on every incident drive; never on the per-day fallback
+  of `ingest_exit_event` nor on a manual redo) that reads back for this symbol, is in an open state, has a non-NULL `epoch_id` equal to the current open epoch, has no price reason
+  (`STOP_LOSS`, `TRAILING_STOP`, `TAKE_PROFIT`) recorded for today's New York date (R4; none in the event's own payload / reason list either), and the event's `created_utc` is
+  strictly later than `store.last_flat_utc`. A refused binding leaves the HOLD counted; the row stores the incident's `epoch_id`. Applied in `_process_event_impl` just before `_exit_incident_outcome`; a
+  failure is logged and never fails the event.
+- Bounds (R3): `new_holding_days` 1..`max_plan_extension_days` from the anchor (day 1), accepted only when the time reason is no longer due afterwards (W2): the effective last planned
+  day (after the inverse cap) becomes strictly later than the current one AND is on or after the anchor day (after it on an EOD_EXIT review). 1 on an EOD_EXIT = no update; 1 on a
+  TIME_STOP moves a passed day to today; a past day moved to another past day (inverse fund beyond its cap) is refused. `new_stop_pct` > 0 and strictly tighter than the current
+  effective stop; at most `max_plan_updates` rows per entry key (all rows of the key count); `max_plan_updates = 0` is the off switch (nothing is ever accepted).
+- Time rule (R2, `exits.time_rule`): effective last planned day = min(anchor-based day, any cap that applied before). For a SHORT fund the inverse cap counted from the ENTRY date
+  binds; when the anchor-based day is later, the entry rule with the cap is used (anchor None), exactly the pre-feature rule.
+- Which rows apply (R5, `store.plan_update_overlay`): same symbol and entry key (`_watermark_key`); epoch_id equal to the position epoch open now (backfill: at the gap start) when
+  both are known; and always created after `store.last_flat_utc` (the later of a stored epoch close and the last counted desk SELL fill that took the net quantity to zero). Written by
+  `store.record_plan_update` in one transaction (unique per research and symbol; cap and "no newer row since read" re-checked over all rows of the key; `plan_update_write_basis`).
+- Readers of `exits.effective_plan`: `_evaluate_positions`, `position_plan` (plan view, chart overlay, AI preload; `plan_source` / `plan_update` only when an update applies),
+  `api._effective_plans_view`, `api._trade_levels` for an OPEN trade (R6: the chart stop line is the monitor's effective stop, source `update`), `backfill_state.capture_outage_state`
+  (as of the gap start), `backfill_rules.find_triggers`, `backfill.exit_plan`. No row: every reader is unchanged; a read failure falls back to the entry plan (logged). After an
+  extension the after-close EOD follow-up warning names the new last planned day instead of the next-day TIME_STOP.
+- Incident: only a HOLD with an ACCEPTED holding update is applied as `EV_RESEARCH_HOLD` with `plan_updated=True` (not counted in `holds`); with a price reason present the HOLD is
+  always counted. It never creates, sizes or cancels an order and never touches limits, the kill switch, the lock or the gate.
+- Known limits: an add-on BUY changes the entry key, so an earlier tightened stop no longer applies; the plan row is written after a lease check but not inside a lease-fenced
+  transaction (same as incident moves); a LONG fund can be extended at most `max_plan_updates` x `max_plan_extension_days` trading days beyond its plan; a stale row of an older
+  epoch under the same entry key still counts toward the cap.
+
 ### Incidents (`exit_incident.py`, table `position_exit_incidents`)
 
 One incident per (symbol, epoch), opened by the first reason that fires; later reasons are appended.
@@ -419,7 +452,7 @@ States: `TRIGGERED`, `UNDER_REVIEW`, `ORDER_WORKING`, `PARTIALLY_FILLED`, `HOLD_
 | event claimed | `worker._exit_incident_claimed` | `UNDER_REVIEW` |
 | SELL order row created | `worker._exit_incident_outcome` | `ORDER_WORKING` |
 | partial fill, shares still held | `worker.sync_exit_incidents` | `PARTIALLY_FILLED` |
-| LLM HOLD | `_exit_incident_outcome` | `HOLD_REASSESS` until now + `hold_review_seconds` (1800), `holds + 1` |
+| LLM HOLD | `_exit_incident_outcome` | `HOLD_REASSESS` until now + `hold_review_seconds` (1800), `holds + 1` (not counted when the HOLD carried an ACCEPTED holding-period plan update and no price reason; always counted otherwise) |
 | research failed, risk rejected, SELL ended unfilled | `_exit_incident_outcome`, `sync_exit_incidents` | `TRIGGERED`, `attempts + 1`, except for causes kill switch, drawdown halt, disconnected snapshot, no lease (not counted; read when the outcome is applied) |
 | attempts >= 3, holds >= 3, age >= 3 days | `apply_event` after each move | `ESCALATED` |
 | fresh CONNECTED snapshot shows STK quantity <= 0, corroborated (`store.flat_basis`: two flat snapshots in a row, or one plus the fills of a `desk_fills` epoch netting to <= 0 with a SELL) | `exits.resolve_closed_incidents` | `RESOLVED` / `POSITION_CLOSED`, from any open state |
@@ -467,7 +500,7 @@ A SELL is never affected. A day that is not a trading session is outside the win
 
 ## 9. Schema versions, migration, restore, STOP_ORDERS
 
-### Versions (`store.SCHEMA_VERSION = 3`, `PRAGMA user_version`)
+### Versions (`store.SCHEMA_VERSION = 4`, `PRAGMA user_version`)
 
 | Version | Adds (`store.DeskStore._migrate_schema`) |
 |---|---|
@@ -475,17 +508,18 @@ A SELL is never affected. A day that is not a trading session is outside the win
 | 1 | `worker_lease`, `desk_control`, `trade_authorizations`; columns `orders.source_mode/auth_id/position_epoch/snapshot_id/quote_id/config_hash`, `events.claimed_by/lease_generation`, `downtime_exits.decision_utc/source_mode`; old rows get `source_mode` (`replay` or `live`) |
 | 2 | `order_fills.broker_exec_id/exec_revision/superseded/commission_status`, `orders.cancel_requested_utc/terminal_confirmed_utc/cancel_reason`, `reconcile_runs`, the unique index on `(broker_exec_id, exec_revision)`; derived `commission_status` for old fills |
 | 3 | `position_epochs`, `position_exit_incidents` (one open incident per symbol and epoch, a partial unique index), epochs backfilled from counted fills; no incident is created |
+| 4 | `position_plan_updates` (plan updates from an AI HOLD on a time exit, `UNIQUE (research_id, symbol)`, index on `(symbol, entry_key, id)`); no row is created |
 
 ### Migration procedure
 
 1. `DeskStore.__init__`: `executescript(_SCHEMA)` (`CREATE TABLE IF NOT EXISTS`, `journal_mode=WAL`, `foreign_keys`, `busy_timeout 5000`), `synchronous=FULL` verified by read-back
    (`sqlite_guard.apply_durability`), a startup warning if the SQLite runtime lacks the WAL-reset fix (`sqlite_guard.check_runtime`).
 2. `_migrate_schema` runs in one `BEGIN IMMEDIATE`. If `user_version` is **higher** than `SCHEMA_VERSION` it raises: the database is refused (fail closed).
-3. If `user_version < SCHEMA_VERSION` and any table has a row, `_backup_before_migration` writes an online backup to `data/desk/backups/pre-migration-v<N>-to-v3-<8 hex>/`. Any failure, or a
+3. If `user_version < SCHEMA_VERSION` and any table has a row, `_backup_before_migration` writes an online backup to `data/desk/backups/pre-migration-v<N>-to-v4-<8 hex>/`. Any failure, or a
    failed integrity check, refuses the open: no migration step runs without a verified copy. The same backup (label `exec-id-repair`) is taken before the repair of legacy execution ids when
    the version is already current but something is left to repair.
 4. Steps are additive and idempotent (`_add_missing_columns` tolerates a duplicate column when the API and the worker open the file at once). No existing value is rewritten, except
-   `source_mode` and `commission_status` on rows where they were NULL. `PRAGMA user_version` moves to 1, 2, 3 inside the same transaction; the transaction commits once, at the end.
+   `source_mode` and `commission_status` on rows where they were NULL. `PRAGMA user_version` moves to 1, 2, 3, 4 inside the same transaction; the transaction commits once, at the end.
 5. Execution-id repair (`_repair_legacy_exec_ids`, `_supersede_legacy_revisions`): fills stored before v2 get `broker_exec_id` / `exec_revision` by the same split as reconcile; a collision leaves the later row NULL; lower
    revisions of a correction pair stored before v2 are marked superseded. Stored order totals of affected orders are **not** recomputed (they were summed from both revisions by old code); they are named in a warning, and
    the reconcile position check is what flags any difference.
@@ -530,6 +564,7 @@ A SELL is never affected. A day that is not a trading session is outside the win
 - Code from **before Phase 1** (the commit before `078c42f`, which has no `user_version` anywhere in `store.py`) opens any database without checking its version. It has no lease, no
   authorisation binding, no lock, no epochs and no incidents. It would write fills without `broker_exec_id` (a correction would be counted as a new fill) and send orders without
   `auth_id` rows. Do not point it at a database that any later code has opened. If a rollback is needed, use `restore` of a pre-migration backup, not the old code on the new file.
+- Code with `SCHEMA_VERSION = 3` (Phase 3, before plan updates) refuses a version 4 database the same way; roll back with `restore` of the `pre-migration-v3-to-v4` backup, not by pointing that code at the v4 file.
 - Code of Phase 1 (`SCHEMA_VERSION = 1`) and Phase 2 (`SCHEMA_VERSION = 2`) refuse a version 3 database with a `RuntimeError` at open. They have already run `CREATE TABLE IF NOT EXISTS` of the base tables and set
   `journal_mode`/`synchronous`, which change nothing that matters. That refusal is the intended protection; do not remove or loosen it.
 - There is no downgrade. The only way back is `restore` from a backup taken before the migration; trades and fills recorded after that backup are not in it, and the restored database starts with the lock set.

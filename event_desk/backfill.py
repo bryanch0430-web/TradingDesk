@@ -253,6 +253,8 @@ def exit_plan(pos: PositionState, cfg: dict, at: dt.datetime, peak: Decimal | No
         "stop_source": "default" if stop_pct == default_stop else "decision",
         "take_profit_pct": tp_pct,
     }
+    if pos.plan_update and pos.plan_update.get("stop_pct") is not None:
+        plan["stop_source"] = exits.PLAN_SOURCE_UPDATE
     if cost > 0:
         s = Decimal(str(stop_pct)) / Decimal(100)
         plan["stop_level"] = _q2(cost * (Decimal(1) - s)) if stop_pct > 0 else None
@@ -262,7 +264,8 @@ def exit_plan(pos: PositionState, cfg: dict, at: dt.datetime, peak: Decimal | No
         plan["take_profit_level"] = _q2(cost * (Decimal(1) + tp)) if tp_pct > 0 else None
     if pos.entry_order_ref:  # like the monitor: time rules only with a known entry
         max_days = pos.holding_days
-        entry_day = pos.entry_utc.astimezone(settings.NY).date()
+        anchor = pos.time_anchor  # an accepted plan update: the time rule counts from its anchor (day 1)
+        entry_day = anchor if anchor is not None else pos.entry_utc.astimezone(settings.NY).date()
         elapsed = exits._trading_days_elapsed(entry_day, at.astimezone(settings.NY).date())
         plan.update(
             {
@@ -275,10 +278,13 @@ def exit_plan(pos: PositionState, cfg: dict, at: dt.datetime, peak: Decimal | No
         )
         lead = exits._eod_lead_minutes(cfg)
         if max_days > 0 and lead > 0:
-            last_day = exits._last_planned_day(pos.entry_utc, max_days)
+            last_day = exits._last_planned_day(pos.entry_utc, max_days) if anchor is None else exits._last_planned_day_from(anchor, max_days)
             start, _ = exits._eod_window(last_day, lead)
             plan["last_planned_day"] = last_day.isoformat()
             plan["exit_by_utc"] = start.isoformat(timespec="seconds") if pos.entry_utc < start else None
+    if pos.plan_update:  # only when a plan update applied as of the gap start: with none the plan is exactly as before
+        plan["plan_source"] = exits.PLAN_SOURCE_UPDATE
+        plan["plan_update"] = dict(pos.plan_update)
     if mark is not None and cost > 0:
         plan.update({"mark_price": _q2(mark), "mark_source": MARK_SOURCE, "unrealized_pct": _q2((mark / cost - Decimal(1)) * Decimal(100))})
     return plan

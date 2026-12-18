@@ -487,7 +487,7 @@ def test_real_desk_toml_universe_loads_and_missing_sections_are_named():
             assert isinstance(res, buy_caps.ConfigInvalid) and res.code == f"{code}_CONFIG_INVALID"
     full = {**cfg, **{k: v for k, v in _full_cfg().items() if k != "etf"}}
     pc = portfolio_limits.load_config(full)
-    assert isinstance(pc, portfolio_limits.PortfolioConfig) and len(pc.funds) == 26
+    assert isinstance(pc, portfolio_limits.PortfolioConfig) and len(pc.funds) == 22
     assert isinstance(risk_sizing.load_config(full), risk_sizing.RiskSizingConfig)
     assert isinstance(cash_check.load_config(full), cash_check.CashConfig)
 

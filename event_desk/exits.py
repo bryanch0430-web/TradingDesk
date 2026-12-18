@@ -95,6 +95,159 @@ def _last_planned_day(entry_utc: dt.datetime, max_days: int) -> dt.date:
     return day
 
 
+def _last_planned_day_from(anchor: dt.date, max_days: int) -> dt.date:
+    """The max_days-th trading day counting the plan-update anchor (a New York date) as day 1, the convention of
+    _last_planned_day for an entry (holding_days=1 -> the anchor day itself)."""
+    day = calendar.next_trading_day(anchor, inclusive=True)
+    for _ in range(max_days - 1):
+        day = calendar.next_trading_day(day)
+    return day
+
+
+PLAN_SOURCE_ENTRY = "entry"
+PLAN_SOURCE_UPDATE = "update"
+
+
+def _entry_utc_or_none(entry: dict | None) -> dt.datetime | None:
+    raw = (entry or {}).get("entry_utc")
+    if not raw:
+        return None
+    try:
+        return settings.parse_utc(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def time_rule(
+    entry: dict | None, side: str, inverse_cap_days: int, anchor: dt.date | None = None, holding_days: int | None = None
+) -> tuple[dt.date | None, int, dt.date | None]:
+    """(anchor, max_days, last planned day) of the time rule (TIME_STOP / EOD_EXIT) of a held position.
+
+    No plan update (anchor or holding_days None): exactly the entry rule (_max_holding_days from the entry date). With a
+    plan update: holding_days counted from the anchor (day 1). The effective last planned day is min(anchor-based day, any
+    cap that applied before) (R2): for a SHORT (inverse) fund the inverse cap counted from the ENTRY date
+    (inverse_max_holding_days) still binds; when the anchor-based day would be later, the entry rule with that cap is
+    returned (anchor None), exactly the pre-feature rule, so no update can hold an inverse fund one day longer. The last
+    planned day is None when the entry time is unknown or there is no time rule (max_days <= 0). Never raises: when a
+    day cannot be computed (e.g. the calendar fails) the entry rule is returned with no last planned day, so the price
+    exits evaluated after it are never stopped and no update can extend the plan."""
+    entry_utc = _entry_utc_or_none(entry)
+    entry_max = _max_holding_days(entry, side, inverse_cap_days)
+    try:
+        if anchor is None or holding_days is None or isinstance(holding_days, bool) or int(holding_days) <= 0:
+            last = _last_planned_day(entry_utc, entry_max) if (entry_utc is not None and entry_max > 0) else None
+            return None, entry_max, last
+        n = int(holding_days)
+        last = _last_planned_day_from(anchor, n) if entry_utc is not None else None
+        if side == "SHORT" and inverse_cap_days > 0:
+            if entry_utc is None:
+                return None, entry_max, None
+            cap_last = _last_planned_day(entry_utc, inverse_cap_days)
+            if last is None or last > cap_last:
+                return None, inverse_cap_days, cap_last
+        return anchor, n, last
+    except Exception as exc:  # noqa: BLE001 - a time-rule failure must never stop the price exits
+        logger.warning("time rule unavailable (%s); the entry rule is used without a last planned day", exc)
+        return None, entry_max, None
+
+
+def plan_overlay(store: store_mod.DeskStore, sym: str, entry: dict | None, avg_cost: object, as_of_utc: dt.datetime | None = None) -> dict | None:
+    """The accepted plan updates (store.plan_update_overlay) of the held position's entry: keyed by the entry key
+    _watermark_key gives (the entry's order_ref, else cost:{avg_cost}), so an update of an older entry never applies to a
+    newer position of the same symbol. With as_of_utc only updates created at or before it. None when there is none or
+    when it cannot be read (logged; the entry plan then applies, as before plan updates existed)."""
+    reader = getattr(store, "plan_update_overlay", None)
+    if reader is None:
+        return None
+    try:
+        return reader(sym, _watermark_key(entry, avg_cost), as_of_utc=as_of_utc)
+    except Exception:
+        logger.exception("plan update of %s could not be read; the entry plan is used", sym)
+        return None
+
+
+def effective_plan(
+    *,
+    store: store_mod.DeskStore,
+    symbol: str,
+    entry: dict | None,
+    avg_cost: object,
+    default_stop: float,
+    side: str,
+    inverse_cap_days: int,
+    as_of_utc: dt.datetime | None = None,
+) -> dict:
+    """The EFFECTIVE exit plan of a held position: the Phase 2 entry (entry_params, unchanged) overlaid by the newest
+    accepted plan update of the same entry key, per field. The live exit monitor, the plan view (position_plan, so the
+    API and the AI's preload) and the downtime backfill (with as_of_utc) all read it.
+
+    stop_pct: the newest update that set a stop, else _effective_stop_pct (the entry's stop, else the default). An update
+    can only have tightened the stop; as a second guard the smaller of the two is used when the entry stop is on.
+    Time rule (time_rule): with an update that set holding_days, TIME_STOP and the EOD_EXIT last planned day count from
+    that update's anchor_ny_date (day 1) with its holding_days, but never later than any cap that applied before (the
+    inverse cap counted from the entry date); else from the entry date with the entry's holding_days. No update: exactly
+    the entry plan. "last_day" is the effective last planned day (None: no time rule / entry time unknown)."""
+    sym = str(symbol or "").upper()
+    ov = plan_overlay(store, sym, entry, avg_cost, as_of_utc)
+    stop_row = (ov or {}).get("stop")
+    time_row = (ov or {}).get("time")
+    entry_stop = _effective_stop_pct(entry, default_stop)
+    stop_pct = entry_stop
+    stop_source = _stop_source(entry, default_stop)
+    if stop_row is not None:
+        try:
+            upd = float(Decimal(str(stop_row["stop_pct"])))
+        except (InvalidOperation, TypeError, ValueError):
+            upd = None
+        if upd is not None and upd > 0:
+            stop_pct = min(upd, entry_stop) if entry_stop > 0 else upd
+            stop_source = PLAN_SOURCE_UPDATE
+    upd_anchor: dt.date | None = None
+    upd_days: int | None = None
+    if time_row is not None:
+        try:
+            upd_anchor = dt.date.fromisoformat(str(time_row["anchor_ny_date"]))
+            upd_days = int(time_row["holding_days"])
+            if upd_days <= 0:
+                raise ValueError("holding_days <= 0")
+        except (TypeError, ValueError):
+            logger.error("plan update %s of %s has an unusable anchor / holding_days; the entry time rule is used", time_row.get("id"), sym)
+            upd_anchor, upd_days = None, None
+    anchor, max_days, last_day = time_rule(entry, side, inverse_cap_days, upd_anchor, upd_days)
+    return {
+        "entry_key": _watermark_key(entry, avg_cost),
+        "stop_pct": stop_pct,
+        "stop_source": stop_source,
+        "anchor": anchor,
+        "max_days": max_days,
+        "last_day": last_day,
+        "overlay": ov,
+        "plan_source": PLAN_SOURCE_UPDATE if ov else PLAN_SOURCE_ENTRY,
+    }
+
+
+def plan_update_summary(ov: dict | None) -> dict | None:
+    """Read-only summary of a plan_overlay for the plan view, the AI's preload and the API."""
+    if not ov:
+        return None
+    latest = ov.get("latest") or {}
+    stop = ov.get("stop")
+    time_row = ov.get("time")
+    return {
+        "research_id": latest.get("research_id"),
+        "created_utc": latest.get("created_utc"),
+        "reason_code": latest.get("reason_code"),
+        "updates_count": ov.get("count"),
+        "holding_days": time_row.get("holding_days") if time_row else None,
+        "anchor_ny_date": time_row.get("anchor_ny_date") if time_row else None,
+        "holding_set_by_research_id": time_row.get("research_id") if time_row else None,
+        "stop_pct": stop.get("stop_pct") if stop else None,
+        "stop_set_by_research_id": stop.get("research_id") if stop else None,
+        "prev_holding_days": latest.get("prev_holding_days"),
+        "prev_stop_pct": latest.get("prev_stop_pct"),
+    }
+
+
 def _eod_window(day: dt.date, lead_min: int) -> tuple[dt.datetime, dt.datetime]:
     """(start, end) UTC of the pre-close exit window on trading day `day`, from the real XNYS close (early closes too)."""
     _, close_utc = calendar.session_bounds_utc(day)
@@ -129,16 +282,18 @@ def _eod_exit_detail(
     session: str,
     holdings_snapshot: dict,
     store: store_mod.DeskStore,
+    anchor: dt.date | None = None,
 ) -> tuple[str | None, str | None]:
     """(EOD_EXIT detail, None) when the pre-close exit should fire now; (None, why it was held back) when a check
-    stopped it; (None, None) when it simply does not apply now."""
+    stopped it; (None, None) when it simply does not apply now. With an accepted plan update (anchor), the last planned
+    day counts from the anchor; the "entry inside today's window" check still uses the entry time."""
     lead = _eod_lead_minutes(cfg)
     if lead <= 0 or max_days <= 0 or session != "RTH" or not entry.get("entry_utc"):
         return None, None
     if not calendar.is_trading_day(ny_date):
         return None, None
     entry_utc = settings.parse_utc(entry["entry_utc"])
-    last_day = _last_planned_day(entry_utc, max_days)
+    last_day = _last_planned_day(entry_utc, max_days) if anchor is None else _last_planned_day_from(anchor, max_days)
     if ny_date < last_day:
         return None, None
     start, end = _eod_window(ny_date, lead)
@@ -154,11 +309,17 @@ def _eod_exit_detail(
         return None, "a SELL order is already working"
     close_ny = (end + dt.timedelta(minutes=EOD_EXIT_LAST_MINUTES)).astimezone(settings.NY).strftime("%H:%M")
     over = "（已超過計畫）" if ny_date > last_day else ""
+    if anchor is not None:
+        return f"新計畫自 {anchor.isoformat()} 起持有 {max_days} 個交易日，今天是最後一天{over}：收盤 {close_ny}（紐約）前出場，避免持倉過夜", None
     return f"計畫持有 {max_days} 個交易日，今天是最後一天{over}：收盤 {close_ny}（紐約）前出場，避免持倉過夜", None
 
 
-def _eod_followup(*, sym: str, qty: Decimal, ny_date: dt.date, now_utc: dt.datetime, store: store_mod.DeskStore) -> None:
-    """After today's close: warn once when a position that was asked to exit before the close is still held."""
+def _eod_followup(
+    *, sym: str, qty: Decimal, ny_date: dt.date, now_utc: dt.datetime, store: store_mod.DeskStore, last_day: dt.date | None = None
+) -> None:
+    """After today's close: warn once when a position that was asked to exit before the close is still held. When an
+    accepted plan update moved the last planned day past today (last_day), the next-day TIME_STOP does not ask again:
+    the warning names the new last planned day instead."""
     if not calendar.is_trading_day(ny_date):
         return
     _, close_utc = calendar.session_bounds_utc(ny_date)
@@ -169,7 +330,12 @@ def _eod_followup(*, sym: str, qty: Decimal, ny_date: dt.date, now_utc: dt.datet
         _log_once(
             sym,
             ny_date,
-            f"still holding {qty} after the close (EOD_EXIT event status {ev.get('status')}); the next-day TIME_STOP asks again",
+            (
+                f"still holding {qty} after the close (EOD_EXIT event status {ev.get('status')}); a plan update extended the "
+                f"position to {last_day.isoformat()}, whose EOD_EXIT / TIME_STOP asks again"
+                if isinstance(last_day, dt.date) and last_day > ny_date
+                else f"still holding {qty} after the close (EOD_EXIT event status {ev.get('status')}); the next-day TIME_STOP asks again"
+            ),
             logging.WARNING,
         )
 
@@ -364,7 +530,12 @@ def _drive_incident(
             inherit_reasons_by_date=decision.inherit_reasons_by_date,
             **common,
         )
-        return [{"event_id": eid, "symbol": sym, "reason_code": code, "detail": detail} for eid, code, detail in out["inserted"]]
+        # the stored payload of every drive carries the incident_id (store.record_exit_drive); the per-day fallback below
+        # (ingest_exit_event, used only when this drive raised) never does, so a plan update cannot bind to it
+        return [
+            {"event_id": eid, "symbol": sym, "reason_code": code, "detail": detail, "incident_id": out["incident_id"]}
+            for eid, code, detail in out["inserted"]
+        ]
     if decision.action == exit_incident.REDRIVE and lease_held and triggered:
         code, _ = triggered[0]
         detail = " ｜ ".join(d for _, d in triggered)
@@ -570,7 +741,17 @@ def _evaluate_positions(
 
         mark_px, mark_src = _mark_price(sym, market_data, now_utc, sess["session"], ny_date, is_replay)
 
-        stop_pct = _effective_stop_pct(entry, default_stop)
+        # the entry plan overlaid by an accepted plan update of the same entry (none: exactly the entry plan)
+        eff = effective_plan(
+            store=store,
+            symbol=sym,
+            entry=entry,
+            avg_cost=avg_cost,
+            default_stop=default_stop,
+            side=etf_meta[sym].side,
+            inverse_cap_days=inverse_cap_days,
+        )
+        stop_pct = eff["stop_pct"]
         triggered: list[tuple[str, str]] = []
         peak_px: Decimal | None = None
 
@@ -613,14 +794,17 @@ def _evaluate_positions(
                     )
 
         if entry and entry.get("entry_utc"):
+            anchor = eff["anchor"]
             entry_ny_date = settings.parse_utc(entry["entry_utc"]).astimezone(settings.NY).date()
-            elapsed = _trading_days_elapsed(entry_ny_date, ny_date)
-            max_days = _max_holding_days(entry, etf_meta[sym].side, inverse_cap_days)
+            elapsed = _trading_days_elapsed(anchor if anchor is not None else entry_ny_date, ny_date)
+            max_days = eff["max_days"]
             if max_days > 0 and elapsed >= max_days:
                 triggered.append(
                     (
                         "TIME_STOP",
-                        f"已持有 {elapsed} 交易日 (上限 {max_days} 日)，觸發時間停損以避免槓桿耗損",
+                        f"已持有 {elapsed} 交易日 (上限 {max_days} 日)，觸發時間停損以避免槓桿耗損"
+                        if anchor is None
+                        else f"新計畫自 {anchor.isoformat()} 起已 {elapsed} 交易日 (上限 {max_days} 日)，觸發時間停損以避免槓桿耗損",
                     )
                 )
             if not is_replay:
@@ -635,12 +819,13 @@ def _evaluate_positions(
                         session=sess["session"],
                         holdings_snapshot=holdings_snapshot,
                         store=store,
+                        anchor=anchor,
                     )
                     if eod:
                         triggered.append(("EOD_EXIT", eod))
                     elif held_back:
                         _log_once(sym, ny_date, held_back)
-                    _eod_followup(sym=sym, qty=qty, ny_date=ny_date, now_utc=now_utc, store=store)
+                    _eod_followup(sym=sym, qty=qty, ny_date=ny_date, now_utc=now_utc, store=store, last_day=eff["last_day"] if anchor else None)
                 except Exception as exc:
                     logger.warning("EOD exit check for %s failed: %s", sym, exc)
 
@@ -768,7 +953,16 @@ def position_plan(
         cost = Decimal(str(raw)) if raw is not None else Decimal("0")
     except InvalidOperation:
         cost = Decimal("0")
-    stop_pct = _effective_stop_pct(entry, default_stop)
+    eff = effective_plan(
+        store=store,
+        symbol=sym,
+        entry=entry,
+        avg_cost=cost,
+        default_stop=default_stop,
+        side=etf.side if etf else "",
+        inverse_cap_days=inverse_cap_days,
+    )
+    stop_pct = eff["stop_pct"]
 
     def q2(v: Decimal | None) -> str | None:
         return str(v.quantize(_CENT)) if v is not None else None
@@ -777,7 +971,7 @@ def position_plan(
         "symbol": sym,
         "avg_cost": q2(cost) if cost > 0 else None,
         "stop_pct": stop_pct,
-        "stop_source": _stop_source(entry, default_stop),
+        "stop_source": eff["stop_source"],
         "take_profit_pct": take_profit_pct,
     }
     if cost > 0:
@@ -791,8 +985,10 @@ def position_plan(
         out["take_profit_level"] = q2(cost * (Decimal(1) + tp)) if take_profit_pct > 0 else None
     ny_date = now_utc.astimezone(settings.NY).date()
     if entry and entry.get("entry_utc"):  # the monitor applies a time stop only when it knows the entry
-        max_days = _max_holding_days(entry, etf.side if etf else "", inverse_cap_days)
-        elapsed = _trading_days_elapsed(settings.parse_utc(entry["entry_utc"]).astimezone(settings.NY).date(), ny_date)
+        max_days = eff["max_days"]
+        anchor = eff["anchor"]
+        start_day = anchor if anchor is not None else settings.parse_utc(entry["entry_utc"]).astimezone(settings.NY).date()
+        elapsed = _trading_days_elapsed(start_day, ny_date)
         out.update(
             {
                 "entry_utc": entry["entry_utc"],
@@ -807,13 +1003,16 @@ def position_plan(
         if max_days > 0 and lead > 0:
             try:
                 entry_utc = settings.parse_utc(entry["entry_utc"])
-                last_day = _last_planned_day(entry_utc, max_days)
+                last_day = _last_planned_day(entry_utc, max_days) if anchor is None else _last_planned_day_from(anchor, max_days)
                 start, _ = _eod_window(last_day, lead)
                 out["last_planned_day"] = last_day.isoformat()
                 # None: bought inside that window, so the monitor skips EOD_EXIT and the next-day TIME_STOP applies
                 out["exit_by_utc"] = start.isoformat(timespec="seconds") if entry_utc < start else None
             except Exception as exc:
                 logger.info("EOD exit plan for %s unavailable: %s", sym, exc)
+    if eff["overlay"]:  # only when an accepted plan update applies: with none the plan view is exactly as before
+        out["plan_source"] = PLAN_SOURCE_UPDATE
+        out["plan_update"] = plan_update_summary(eff["overlay"])
     if market_data is not None and cost > 0:
         mark, src = _mark_price(sym, market_data, now_utc, calendar.session_info(now_utc)["session"], ny_date, False)
         if mark is not None:

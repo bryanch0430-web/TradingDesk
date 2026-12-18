@@ -128,9 +128,15 @@ def find_triggers(
                 pk = b.h
         return pk
 
-    entry_day = pos.entry_utc.astimezone(settings.NY).date()
+    anchor = pos.time_anchor  # an accepted plan update: the time rule counts from its anchor (day 1)
+    entry_day = anchor if anchor is not None else pos.entry_utc.astimezone(settings.NY).date()
     lead = exits._eod_lead_minutes(cfg)
-    last_day = exits._last_planned_day(pos.entry_utc, max_days) if max_days > 0 else None
+    if max_days <= 0:
+        last_day = None
+    elif anchor is not None:
+        last_day = exits._last_planned_day_from(anchor, max_days)
+    else:
+        last_day = exits._last_planned_day(pos.entry_utc, max_days)
     day = gap_start.astimezone(settings.NY).date()
     last_gap_day = gap_end.astimezone(settings.NY).date()
     while day <= last_gap_day:

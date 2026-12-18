@@ -224,7 +224,7 @@ def _cols(st, table):
 def test_i1_migration_backs_up_first_then_adds_v2_without_rewriting(tmp_path, version):
     path = _legacy_db_with_fills(tmp_path, version=version)
     with store_mod.DeskStore(path) as st:
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 3
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 4
         bk = st.pre_migration_backup
         assert bk is not None and bk.parent.parent == path.parent / "backups" and backup.verify_backup(bk)
         assert {"broker_exec_id", "exec_revision", "superseded", "commission_status"} <= _cols(st, "order_fills")
@@ -241,13 +241,13 @@ def test_i1_migration_backs_up_first_then_adds_v2_without_rewriting(tmp_path, ve
     before = sorted(p.name for p in (path.parent / "backups").iterdir())
     with store_mod.DeskStore(path) as st:
         assert st.pre_migration_backup is None
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 3
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 4
     assert sorted(p.name for p in (path.parent / "backups").iterdir()) == before
 
 
 def test_i1_empty_database_migrates_without_backup(tmp_path):
     with _db(tmp_path) as st:
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 3
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 4
         assert st.pre_migration_backup is None
     assert not (tmp_path / "backups").exists()
 
@@ -262,7 +262,7 @@ def test_i1_half_applied_migration_completes_and_keeps_existing_values(tmp_path)
     with store_mod.DeskStore(path) as st:
         got = {r["fill_id"]: (r["commission"], r["commission_status"]) for r in st.list_fills_raw()}
         assert got == {"f1": ("1.25", "REPORTED"), "f2": ("0", "REPORTED"), "f3": (None, "UNAVAILABLE")}
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 3
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 4
 
 
 def test_i1_backup_failure_refuses_the_open_and_migrates_nothing(tmp_path, monkeypatch):
@@ -283,7 +283,7 @@ def test_i1_backup_failure_refuses_the_open_and_migrates_nothing(tmp_path, monke
 def test_i1_too_new_version_is_refused_without_backup(tmp_path):
     path = _legacy_db_with_fills(tmp_path)
     conn = sqlite3.connect(path)
-    conn.execute("PRAGMA user_version = 4")
+    conn.execute("PRAGMA user_version = 5")
     conn.commit()
     conn.close()
     with pytest.raises(RuntimeError, match="newer than supported"):

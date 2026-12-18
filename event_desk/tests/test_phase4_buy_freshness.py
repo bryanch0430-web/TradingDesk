@@ -1,11 +1,11 @@
-"""Phase 4 item 5: a BUY needs a LIVE-tagged quote; SELL is unchanged against HEAD 0b4a181.
+"""Phase 4 item 5: a BUY needs a LIVE-tagged quote; SELL is unchanged against the baseline ref (default `main`).
 
 Chain under test: fake IB ticker -> PaperExecutor.fetch_quote -> MarketDataService -> risk.evaluate_and_reserve ->
 PaperExecutor.submit_order into a mock IB. Offline only: mock IB, temporary SQLite, no network, no ports.
 
 This file doubles as the differential scenario runner: `python test_phase4_buy_freshness.py <out.json> [full]` with
 PYTHONPATH pointing at a tree writes that tree's outcomes; the differential test runs it against a `git archive` of
-HEAD 0b4a181 and against this tree, then compares every SELL outcome.
+the baseline ref (`main`, or env DESK_DIFF_BASELINE) and against this tree, then compares every SELL outcome.
 """
 
 from __future__ import annotations
@@ -28,15 +28,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from event_desk import alpaca, data_freshness, ibkr, llm, risk, settings
+from event_desk import alpaca, ibkr, llm, risk, settings
 from event_desk import store as store_mod
 from event_desk.data import Bar
 from event_desk.market_data import MarketDataService, Quote
 
+try:
+    from event_desk import data_freshness
+except ImportError:  # runner mode on a baseline tree that predates phase 4 (e.g. `main`); the tests need it
+    data_freshness = None
+
 D = Decimal
 UTC = dt.timezone.utc
 SELL_SYM = "SOXL"
-HEAD_REF = "0b4a181"
+BASELINE_REF = os.environ.get("DESK_DIFF_BASELINE") or "main"
 TREE = Path(__file__).resolve().parents[2]
 
 TIMES = {
@@ -489,7 +494,7 @@ def test_mixed_batch_buy_refused_for_freshness_sell_reserved_and_sent_as_with_a_
     assert mixed["submit"]["SELL"]["row"]["status"] not in ("PENDING_SEND", "BLOCKED", "REJECTED")
 
 
-# ------------------------------------------------------------------------------------ (c) differential against HEAD
+# ------------------------------------------------------------------------- (c) differential against the baseline ref
 
 
 def _clean_env(pythonpath: Path) -> dict:
@@ -498,14 +503,21 @@ def _clean_env(pythonpath: Path) -> dict:
     return env
 
 
-def test_sell_outcomes_identical_to_head_0b4a181_for_the_scenario_grid(tmp_path):
+def test_sell_outcomes_identical_to_baseline_ref_for_the_scenario_grid(tmp_path):
+    """Baseline = `main` (override: env DESK_DIFF_BASELINE). The ONLY difference ignored is the additive
+    `quote_snapshot["freshness"]` key (stripped in run_one, kept separately as row["freshness"] and dropped by sell_view);
+    every other SELL field (risk row, order, intent, submit result, placed order) must be identical."""
     git = shutil.which("git")
     if git is None:
         pytest.skip("git not available")
-    probe = subprocess.run([git, "-C", str(TREE), "cat-file", "-e", f"{HEAD_REF}^{{commit}}"], capture_output=True)
-    if probe.returncode != 0:
-        pytest.skip(f"commit {HEAD_REF} not in this clone")
-    arch = subprocess.run([git, "-C", str(TREE), "archive", "--format=tar", HEAD_REF, "event_desk"], capture_output=True, check=True)
+    rev = subprocess.run([git, "-C", str(TREE), "rev-parse", "--verify", "--quiet", f"{BASELINE_REF}^{{commit}}"],
+                         capture_output=True, text=True)
+    if rev.returncode != 0 or not rev.stdout.strip():
+        pytest.skip(f"baseline ref {BASELINE_REF!r} not resolvable in this clone")
+    base_sha = rev.stdout.strip()
+    arch = subprocess.run([git, "-C", str(TREE), "archive", "--format=tar", base_sha, "event_desk"], capture_output=True)
+    if arch.returncode != 0:
+        pytest.skip(f"git archive of {base_sha} failed")
     head_root = tmp_path / "head"
     head_root.mkdir()
     with tarfile.open(fileobj=BytesIO(arch.stdout)) as tf:
@@ -531,7 +543,7 @@ def test_sell_outcomes_identical_to_head_0b4a181_for_the_scenario_grid(tmp_path)
     head, new = outs["head"], outs["new"]
     assert head.keys() == new.keys() and len(head) == len(grid(False))
     sell_diffs = [k for k in head if sell_view(head[k]) != sell_view(new[k])]
-    assert sell_diffs == []
+    assert sell_diffs == [], (base_sha, sell_diffs[:5])
     assert not any("exception" in r for r in [*head.values(), *new.values()])
     # every SELL quote snapshot gains only the additive key
     assert all(x["freshness"] is not None for r in new.values() for x in r["risk"].get("SELL", []) if x["quote_snapshot"] is not None)

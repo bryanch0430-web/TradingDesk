@@ -503,8 +503,8 @@ def _real_cfg(opposite_pairs=None):
 
 REAL_DERIVED = {
     ("SPXU", "UPRO"), ("SOXL", "SOXS"), ("TECL", "TECS"), ("FAS", "FAZ"), ("LABD", "LABU"), ("TNA", "TZA"), ("ERX", "ERY"),
-    ("GLD", "GLL"), ("GLL", "UGL"), ("AGQ", "ZSL"), ("SLV", "ZSL"), ("TMF", "TMV"), ("IBIT", "SBIT"), ("BITU", "SBIT"),
-}  # fmt: skip
+    ("GLD", "GLL"), ("GLL", "UGL"), ("AGQ", "ZSL"), ("SLV", "ZSL"), ("TMF", "TMV"),
+}  # fmt: skip  (22-fund desk.toml after main 087aec4 removed IBIT/BITU/SBIT/ETHA)
 
 
 def test_opposite_pairs_derived_from_real_universe():
@@ -512,7 +512,7 @@ def test_opposite_pairs_derived_from_real_universe():
     assert {tuple(sorted(p)) for p in pc.opposite_pairs} == REAL_DERIVED
 
 
-@pytest.mark.parametrize("held_sym, cand", [("SOXS", "SOXL"), ("SOXL", "SOXS"), ("GLL", "UGL"), ("SBIT", "BITU")])
+@pytest.mark.parametrize("held_sym, cand", [("SOXS", "SOXL"), ("SOXL", "SOXS"), ("GLL", "UGL"), ("ZSL", "AGQ")])
 def test_real_universe_conflict_with_empty_configured_pairs(held_sym, cand):
     pc = _real_cfg()
     held = [HeldLine(held_sym, D("5"), D("30"), D("30"))]

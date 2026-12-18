@@ -28,6 +28,23 @@ ACTIONS = ("BUY", "SELL", "HOLD")
 PLAYBOOKS = ("NEWS_MOMENTUM", "TREND_PULLBACK", "WATCH_CONFIRM", "NONE")  # entry playbook tag (prompt v3.1); a label only
 OUTCOMES = ("OK", "HOLD", "INSUFFICIENT_DATA", "STALE_DATA")
 MAX_TOTAL_BUY_PCT = 100  # an account cannot allocate more than it has
+PLAN_FIELDS = ("new_holding_days", "new_stop_pct")  # = plan_update.PLAN_FIELDS (llm.py imports no desk module)
+PLAN_FIELD_INVALID = "<invalid>"  # what a raw plan field that is not a small JSON scalar is stored as
+PLAN_FIELD_MAX_CHARS = 40
+
+
+def _plan_field_raw(value: object) -> object:
+    """A raw new_holding_days / new_stop_pct kept as sent when it is None, a bool, an int, a finite float or a str of at
+    most PLAN_FIELD_MAX_CHARS characters; anything else (NaN, infinity, a container, a longer string, another type) is
+    replaced by PLAN_FIELD_INVALID. plan_update still refuses that field (a str is never a valid value); nothing
+    unbounded or non-JSON is stored."""
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else PLAN_FIELD_INVALID
+    if isinstance(value, str) and len(value) <= PLAN_FIELD_MAX_CHARS:
+        return value
+    return PLAN_FIELD_INVALID
 _SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)", re.I)
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _QUOTA_ERR_RE = re.compile(
@@ -189,6 +206,14 @@ def validate(obj: dict, universe: set[str], held: set[str], max_pct: int) -> tup
         }
         if prop_qty is not None:
             item["proposed_qty"] = prop_qty
+        if act == "HOLD":
+            # plan update request (prompt v3.8, event_desk/plan_update.py): carried through RAW (no coercion, no range
+            # check, never a reason to drop or alter the HOLD) but bounded: only a small JSON scalar is kept, anything else
+            # becomes "<invalid>" (_plan_field_raw); plan_update.evaluate's per-field rules decide. On a BUY / SELL the two
+            # fields are dropped silently.
+            for key in PLAN_FIELDS:
+                if key in d:
+                    item[key] = _plan_field_raw(d[key])
         clean["decisions"].append(item)
     return clean, errors
 

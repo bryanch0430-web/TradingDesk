@@ -20,6 +20,10 @@ class PositionState:
     stop_pct: float
     holding_days: int
     peak: Decimal | None  # None means "derive from bars"
+    # accepted plan update (exits.effective_plan as of the gap start): TIME_STOP / EOD_EXIT count from this New York
+    # date (day 1) instead of the entry date. None: the entry plan, exactly as before plan updates existed.
+    time_anchor: dt.date | None = None
+    plan_update: dict | None = field(default=None, compare=False)  # exits.plan_update_summary, for the exit plan view
 
 
 @dataclass(frozen=True)
