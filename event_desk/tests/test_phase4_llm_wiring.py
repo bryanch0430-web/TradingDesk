@@ -68,10 +68,14 @@ def test_worker_backfill_caller_factory_is_failover(monkeypatch):
     w.llm_caller = w._default_caller
     seen = _recorder(monkeypatch, "caller")
     assert w._bf_caller_factory("some-model") == "caller"
-    assert seen == [{"model_override": "some-model", "failover_classes": RESEARCH_FAILOVER}]
+    assert seen == [{"model_override": "some-model", "retry_model": None, "failover_classes": RESEARCH_FAILOVER}]
+    seen.clear()
+    assert w._bf_caller_factory("some-model", "retry-model") == "caller"
+    assert seen == [{"model_override": "some-model", "retry_model": "retry-model", "failover_classes": RESEARCH_FAILOVER}]
+    seen.clear()
     w._default_caller = None  # an injected caller is used for every model and make_caller is not called
     w.llm_caller = "injected"
-    assert w._bf_caller_factory("x") == "injected" and len(seen) == 1
+    assert w._bf_caller_factory("x") == "injected" and seen == []
 
 
 def test_backfill_cli_caller_factory_is_failover(tmp_path, monkeypatch):
@@ -93,13 +97,17 @@ def test_backfill_cli_caller_factory_is_failover(tmp_path, monkeypatch):
     rc = backfill.backfill_cmd(["--from=2026-12-15T18:10:53Z", "--to=2026-12-16T04:54:07Z"], out=lambda s: None)
     assert rc == 0 and "caller_factory" in captured
     assert captured["caller_factory"]("m") == "caller"
-    assert seen == [{"model_override": "m", "failover_classes": RESEARCH_FAILOVER}]
+    assert seen == [{"model_override": "m", "retry_model": None, "failover_classes": RESEARCH_FAILOVER}]
+    seen.clear()
+    assert captured["caller_factory"]("m", "r") == "caller"
+    assert seen == [{"model_override": "m", "retry_model": "r", "failover_classes": RESEARCH_FAILOVER}]
 
 
 def test_review_caller_is_built_without_failover_classes(monkeypatch):
     seen = _recorder(monkeypatch, "caller")
     assert risk_review.make_review_caller({"llm": {}}, timeout_seconds=20) == "caller"
     assert len(seen) == 1 and "failover_classes" not in seen[0]
+    assert seen == [{"model_override": None}], "the reviewer gets neither a retry model nor failover classes"
 
 
 # ------------------------------------------------------------------ (b) end to end at caller level, as the sites build it
@@ -162,3 +170,97 @@ def test_worker_with_every_node_dead_ends_research_failed_and_sends_no_order(tmp
     assert status == "FAILED", res
     assert not detail or not detail["decisions"]
     assert all(len(n.calls) == 1 for k, n in nodes.items() if k != "claude_cli"), "every configured node was tried once"
+
+
+# ------------------------------------------------------------------ (e) retry_model + failover_classes together
+
+RETRY_SYSTEM = "sys"
+
+
+def _script(nodes, log, name, errors):
+    """Node `name` raises errors[i] on its i-th call and answers afterwards; every call of every node goes to `log`."""
+    node = nodes[name]
+
+    def run(_timeout):
+        log.append((name, node.calls[-1][0]))
+        i = len(node.calls) - 1
+        if i < len(errors):
+            raise errors[i]
+        return {"text": "{}", "models": [node.calls[-1][0]]}
+
+    node.behaviour = run
+
+
+def _log_all(nodes, log, skip=()):
+    for name in nodes:
+        if name in skip or name == "claude_cli":
+            continue
+        _script(nodes, log, name, [])
+
+
+@pytest.mark.parametrize(
+    "first_error",
+    [
+        pytest.param(lambda: _http_err(500, "server error"), id="500"),
+        pytest.param(lambda: _transport_err(TimeoutError("timed out")), id="timeout"),
+    ],
+)
+def test_chain_mode_retry_model_answers_after_the_primary_fails_and_no_fallback_is_called(monkeypatch, first_error):
+    cfg, nodes = _setup(monkeypatch)
+    log: list = []
+    _log_all(nodes, log, skip=("deepseek_api",))
+    _script(nodes, log, "deepseek_api", [first_error()])
+    caller = llm.make_caller(cfg, model_override="model-a", retry_model="model-b", clock=Clock(), failover_classes=RESEARCH_FAILOVER)
+    reply = caller(RETRY_SYSTEM, "user")
+    assert reply["models"] == ["model-b"]
+    assert log == [("deepseek_api", "model-a"), ("deepseek_api", "model-b")]
+    assert nodes["qwen_api"].calls == [] and nodes["poe_api"].calls == []
+
+
+def test_chain_mode_retry_failing_with_401_moves_on_to_the_next_node(monkeypatch):
+    cfg, nodes = _setup(monkeypatch)
+    log: list = []
+    _log_all(nodes, log, skip=("deepseek_api",))
+    _script(nodes, log, "deepseek_api", [_http_err(500, "server error"), _http_err(401, "invalid api key")])
+    caller = llm.make_caller(cfg, model_override="model-a", retry_model="model-b", clock=Clock(), failover_classes=RESEARCH_FAILOVER)
+    reply = caller(RETRY_SYSTEM, "user")
+    assert reply["node"] == "qwen_api"
+    assert log == [("deepseek_api", "model-a"), ("deepseek_api", "model-b"), ("qwen_api", llm.DEFAULT_QWEN_MODEL)]
+    assert nodes["poe_api"].calls == []
+
+
+@pytest.mark.parametrize("variant", ["retry_equals_override", "global_model_pinned", "empty_retry"])
+def test_chain_mode_without_a_distinct_retry_model_calls_the_primary_once_then_the_chain(monkeypatch, variant):
+    extra = {"model": "pinned-model"} if variant == "global_model_pinned" else {}
+    cfg, nodes = _setup(monkeypatch, **extra)
+    log: list = []
+    _log_all(nodes, log, skip=("deepseek_api",))
+    _script(nodes, log, "deepseek_api", [_http_err(401, "invalid api key")] * 2)
+    retry = {"retry_equals_override": "model-a", "global_model_pinned": "model-b", "empty_retry": ""}[variant]
+    caller = llm.make_caller(cfg, model_override="model-a", retry_model=retry, clock=Clock(), failover_classes=RESEARCH_FAILOVER)
+    assert caller(RETRY_SYSTEM, "user")["node"] == "qwen_api"
+    assert log == [("deepseek_api", "model-a"), ("qwen_api", llm.DEFAULT_QWEN_MODEL)]
+
+
+def test_default_mode_with_retry_model_has_no_chain_and_no_fallback_on_a_non_quota_error(monkeypatch):
+    """No failover_classes: as on main, one same-provider retry, then the error propagates (no node chain)."""
+    cfg, nodes = _setup(monkeypatch)
+    log: list = []
+    _log_all(nodes, log, skip=("deepseek_api",))
+    _script(nodes, log, "deepseek_api", [_http_err(500, "server error"), _http_err(401, "invalid api key")])
+    caller = llm.make_caller(cfg, model_override="model-a", retry_model="model-b", clock=Clock())
+    with pytest.raises(RuntimeError):
+        caller(RETRY_SYSTEM, "user")
+    assert log == [("deepseek_api", "model-a"), ("deepseek_api", "model-b")]
+
+
+@pytest.mark.parametrize("failure", [lambda: _http_err(500, "server error"), lambda: _http_err(401, "invalid api key")], ids=["500", "401"])
+def test_real_reviewer_caller_gets_no_retry_and_no_failover(monkeypatch, failure):
+    cfg, nodes = _setup(monkeypatch)
+    log: list = []
+    _log_all(nodes, log, skip=("deepseek_api",))
+    _script(nodes, log, "deepseek_api", [failure()] * 3)
+    caller = risk_review.make_review_caller(cfg, model_override="model-a", timeout_seconds=20)
+    with pytest.raises(RuntimeError):
+        caller(RETRY_SYSTEM, "user")
+    assert log == [("deepseek_api", "model-a")], "one call: no same-provider retry, no fallback node"

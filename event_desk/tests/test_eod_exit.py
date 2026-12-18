@@ -78,13 +78,13 @@ def _run(store, now, *, cfg=None, snap=None, is_replay=False, sym="UPRO") -> lis
     return [e["reason_code"] for e in res]
 
 
-def test_window_is_15_to_2_minutes_before_the_real_close(tmp_path, entry):
+def test_window_is_30_to_2_minutes_before_the_real_close(tmp_path, entry):
     with store_mod.DeskStore(tmp_path / "t.db") as st:
-        assert _run(st, FRI_CLOSE - dt.timedelta(minutes=15, seconds=1)) == []
+        assert _run(st, FRI_CLOSE - dt.timedelta(minutes=30, seconds=1)) == []
         assert _run(st, FRI_CLOSE - dt.timedelta(minutes=2, seconds=1)) == ["EOD_EXIT"]
     with store_mod.DeskStore(tmp_path / "t2.db") as st:
         assert _run(st, FRI_CLOSE - dt.timedelta(minutes=2)) == []  # last 2 minutes: too late, TIME_STOP backstop
-        assert _run(st, FRI_CLOSE - dt.timedelta(minutes=15)) == ["EOD_EXIT"]
+        assert _run(st, FRI_CLOSE - dt.timedelta(minutes=30)) == ["EOD_EXIT"]
         assert _run(st, FRI_CLOSE - dt.timedelta(minutes=10)) == []  # once a day (dedupe key exit:UPRO:EOD_EXIT:date)
         ev = st.get_event("ev_exit_UPRO_EOD_EXIT_2026-12-11")
         assert ev["event_type"] == "POSITION_EXIT" and "今天是最後一天" in ev["headline"] and "16:00" in ev["headline"]
@@ -94,7 +94,7 @@ def test_early_close_day_uses_the_1pm_close(tmp_path, entry):
     entry["entry"] = _entry(entry_utc="2026-12-24T14:40:00+00:00")
     with store_mod.DeskStore(tmp_path / "t.db") as st:
         assert _run(st, dt.datetime(2026, 12, 24, 20, 50, tzinfo=UTC)) == []  # after the 13:00 close: not RTH
-        assert _run(st, XMAS_EVE_CLOSE - dt.timedelta(minutes=16)) == []
+        assert _run(st, XMAS_EVE_CLOSE - dt.timedelta(minutes=31)) == []
         assert _run(st, XMAS_EVE_CLOSE - dt.timedelta(minutes=10)) == ["EOD_EXIT"]
 
 
@@ -171,7 +171,7 @@ def test_replay_and_switched_off_and_bad_config(tmp_path, entry):
         cfg = {**base, "profitability": {**base["profitability"], "eod_exit_minutes_before_close": bad}}
         assert exits._eod_lead_minutes(cfg) == exits.DEFAULT_EOD_EXIT_MINUTES
     missing = {**base, "profitability": {k: v for k, v in base["profitability"].items() if k != "eod_exit_minutes_before_close"}}
-    assert exits._eod_lead_minutes(missing) == 15 and exits._eod_lead_minutes(base) == 15
+    assert exits._eod_lead_minutes(missing) == 15 and exits._eod_lead_minutes(base) == 30  # code default 15, shipped 30
 
 
 def test_eod_failure_never_blocks_the_price_exits(tmp_path, entry, monkeypatch, caplog):
@@ -208,11 +208,25 @@ def test_plan_exit_by_matches_the_monitor_window(tmp_path, entry):
     cfg = settings.load()
     with store_mod.DeskStore(tmp_path / "t.db") as st:
         plan = exits.position_plan(symbol="UPRO", avg_cost="110.94", store=st, cfg=cfg, now_utc=FRI_CLOSE - dt.timedelta(hours=3))
-        assert plan["last_planned_day"] == "2026-12-11" and plan["exit_by_utc"] == "2026-12-11T20:45:00+00:00"
+        assert plan["last_planned_day"] == "2026-12-11" and plan["exit_by_utc"] == "2026-12-11T20:30:00+00:00"
         exit_by = settings.parse_utc(plan["exit_by_utc"])
         assert _run(st, exit_by - dt.timedelta(seconds=1)) == [] and _run(st, exit_by) == ["EOD_EXIT"]
         off = {**cfg, "profitability": {**cfg["profitability"], "eod_exit_minutes_before_close": 0}}
         assert "exit_by_utc" not in exits.position_plan(symbol="UPRO", avg_cost="110.94", store=st, cfg=off, now_utc=FRI_CLOSE)
+
+
+def test_shipped_config_eod_window_starts_30_minutes_before_the_close():
+    cfg = settings.load()
+    assert cfg["profitability"]["eod_exit_minutes_before_close"] == 30 and exits._eod_lead_minutes(cfg) == 30
+    lead = exits._eod_lead_minutes(cfg)
+    assert exits._eod_window(FRI_CLOSE.date(), lead) == (
+        dt.datetime(2026, 12, 11, 20, 30, tzinfo=UTC),
+        dt.datetime(2026, 12, 11, 20, 58, tzinfo=UTC),
+    )
+    assert exits._eod_window(XMAS_EVE_CLOSE.date(), lead) == (
+        dt.datetime(2026, 12, 24, 17, 30, tzinfo=UTC),
+        dt.datetime(2026, 12, 24, 17, 58, tzinfo=UTC),
+    )
 
 
 # ---- holdings table: the exit monitor's live mark -------------------------------------------------------------------

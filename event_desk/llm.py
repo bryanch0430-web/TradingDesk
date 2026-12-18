@@ -490,14 +490,30 @@ def call_qwen_api(
     )
 
 
+TIME_EXIT_REASONS = ("EOD_EXIT", "TIME_STOP")
+
+
+def exit_reason_of(event: dict | None) -> str:
+    """The event's OWN payload.reason_code (upper case) for model routing; "" when absent. reason_codes is not read."""
+    payload = (event or {}).get("payload") if isinstance(event, dict) else None
+    if not isinstance(payload, dict):
+        return ""
+    return str(payload.get("reason_code") or "").strip().upper()
+
+
 def select_model(
     cfg: dict | None = None,
     *,
     trigger_type: str = "",
     market_session: str = "",
     trigger_source: str = "",
+    exit_reason: str = "",
 ) -> str:
-    """Route routine media news to fast_model (Haiku) and MTF/K-line/exits/official macro to Sonnet."""
+    """Route routine media news to fast_model (Haiku) and MTF/K-line/exits/official macro to Sonnet.
+
+    A POSITION_EXIT whose own reason_code (`exit_reason`) is EOD_EXIT or TIME_STOP uses time_exit_model (claude_cli) or
+    anthropic_time_exit_model (anthropic_api) when that key is non-empty; other providers and every other trigger are
+    unchanged. A non-empty [llm] model still wins over everything."""
     lcfg = (cfg or {}).get("llm", {})
     explicit = str(lcfg.get("model") or "").strip()
     if explicit:
@@ -514,8 +530,11 @@ def select_model(
     is_high_impact_news = trig in ("NEWS", "REVALIDATE_RTH") and src in high_impact
     is_fast_task = trig in ("NEWS", "REVALIDATE_RTH") and not is_high_impact_news
     is_intraday = trig in ("MTF_SETUP", "KLINE_WATCH") or is_high_impact_news or (trig in ("NEWS", "REVALIDATE_RTH") and sess == "RTH")
+    is_time_exit = trig == "POSITION_EXIT" and str(exit_reason or "").strip().upper() in TIME_EXIT_REASONS
 
     if eff == "anthropic_api":
+        if is_time_exit and str(lcfg.get("anthropic_time_exit_model") or "").strip():
+            return str(lcfg["anthropic_time_exit_model"]).strip()
         if is_fast_task and str(lcfg.get("anthropic_fast_model") or "").strip():
             return str(lcfg["anthropic_fast_model"]).strip()
         key = "anthropic_intraday_model" if is_intraday else "anthropic_postclose_model"
@@ -533,6 +552,8 @@ def select_model(
         if is_fast_task and str(lcfg.get("qwen_fast_model") or "").strip():
             return str(lcfg["qwen_fast_model"]).strip()
         return str(lcfg.get("qwen_model") or DEFAULT_QWEN_MODEL)
+    if eff == "claude_cli" and is_time_exit and str(lcfg.get("time_exit_model") or "").strip():
+        return str(lcfg["time_exit_model"]).strip()
     if is_fast_task and str(lcfg.get("fast_model") or "").strip():
         return str(lcfg["fast_model"]).strip()
     key = "intraday_model" if is_intraday else "postclose_model"
@@ -671,11 +692,33 @@ def _build_single_caller(provider: str, cfg: dict, timeout: int, *, model_overri
     raise ValueError(f"unknown llm.provider {provider!r}")
 
 
-def make_caller(cfg: dict, *, model_override: str | None = None, clock=time.monotonic, failover_classes=None):
+def _with_model_retry(first_fn, second_fn, provider: str, first_model: str, second_model: str):
+    """Call `first_fn`; on ANY exception call `second_fn` (same provider, another model) once. Its error is the result."""
+
+    def call(system: str, user: str) -> dict:
+        try:
+            return first_fn(system, user)
+        except Exception as exc:  # noqa: BLE001 - every failure of the time-exit model gets the one retry
+            logger.warning(
+                "LLM provider %s model %s failed (%s); retrying once with model %s", provider, first_model, type(exc).__name__, second_model
+            )
+        return second_fn(system, user)
+
+    return call
+
+
+def make_caller(
+    cfg: dict, *, model_override: str | None = None, clock=time.monotonic, retry_model: str | None = None, failover_classes=None
+):
     """Build the stateless `(system, user) -> dict` caller with automatic quota/rate-limit fallbacks.
 
+    `retry_model` (time exits only): when it is non-empty and differs from `model_override`, a failure of the primary
+    call (any exception) is retried ONCE on the same provider with `retry_model` before anything else, without a
+    cooldown; only the retry's own error goes on to the cooldown / fallback chain or propagates. Otherwise unchanged.
+
     `failover_classes=None` (or `{QUOTA}`) keeps the `main` behaviour (the risk reviewer relies on it). A wider set,
-    e.g. `llm_health.RESEARCH_FAILOVER`, routes through `llm_health.run_chain` (node health, budget, LLMUnavailable)."""
+    e.g. `llm_health.RESEARCH_FAILOVER`, routes through `llm_health.run_chain` (node health, budget, LLMUnavailable);
+    the same-provider `retry_model` retry still runs first, inside the primary node of that chain."""
     info = active_provider_info(cfg)
     lcfg = (cfg or {}).get("llm", {})
     timeout = int(lcfg.get("timeout_seconds", 120))
@@ -688,10 +731,15 @@ def make_caller(cfg: dict, *, model_override: str | None = None, clock=time.mono
         )
 
     primary_fn = _build_single_caller(eff, cfg, timeout, model_override=override)
+    retry = (retry_model or "").strip()
+    use_retry = bool(retry and retry != override and not str(lcfg.get("model") or "").strip())
+    if use_retry:
+        retry_fn = _build_single_caller(eff, cfg, timeout, model_override=retry)
+        primary_fn = _with_model_retry(primary_fn, retry_fn, eff, override or "default", retry)
     fallbacks = list(info.get("configured_fallbacks") or [])
     fc = None if failover_classes is None else llm_health.validate_failover_classes(failover_classes)
     if fc is not None and fc != llm_health.MAIN_FAILOVER:
-        return _make_chain_caller(cfg, eff, fallbacks, override, fc, clock)
+        return _make_chain_caller(cfg, eff, fallbacks, override, fc, clock, retry=retry if use_retry else "")
     if not fallbacks:
         return primary_fn
 
@@ -733,14 +781,22 @@ def make_caller(cfg: dict, *, model_override: str | None = None, clock=time.mono
     return resilient_caller
 
 
-def _make_chain_caller(cfg: dict, eff: str, fallbacks: list[str], override: str, failover_classes: frozenset, clock):
+def _make_chain_caller(cfg: dict, eff: str, fallbacks: list[str], override: str, failover_classes: frozenset, clock, *, retry: str = ""):
     """Research-mode caller: each node is rebuilt per attempt with the budget-clipped timeout (see llm_health)."""
     ccfg = llm_health.load_config((cfg or {}).get("llm", {}))
 
     def node(name: str, mdl: str) -> llm_health.ChainNode:
         return llm_health.ChainNode(name, mdl, lambda t: _build_single_caller(name, cfg, t, model_override=mdl), available=_provider_available(name))
 
-    nodes = [node(eff, override)] + [node(fb, "") for fb in fallbacks]
+    def primary_build(t):
+        # the time-exit model's one same-provider retry runs first; only the retry's own error reaches the chain
+        first = _build_single_caller(eff, cfg, t, model_override=override)
+        if not retry:
+            return first
+        return _with_model_retry(first, _build_single_caller(eff, cfg, t, model_override=retry), eff, override or "default", retry)
+
+    primary = llm_health.ChainNode(eff, override, primary_build, available=_provider_available(eff))
+    nodes = [primary] + [node(fb, "") for fb in fallbacks]
 
     def chain_caller(system: str, user: str) -> dict:
         return llm_health.run_chain(

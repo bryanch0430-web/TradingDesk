@@ -376,7 +376,7 @@ def test_eod_exit_not_on_the_old_last_day_but_on_the_new_one(tmp_path, monkeypat
         assert _codes(out) == ["EOD_EXIT"] and "新計畫自 2026-12-11 起持有 2 個交易日" in out[0]["detail"]
         assert _codes(_upro_poll(st, dt.datetime(2026, 12, 15, 14, 35, tzinfo=UTC))) == ["TIME_STOP"]
         plan = exits.position_plan(symbol="UPRO", avg_cost="110.94", store=st, cfg=settings.load(), now_utc=FRI_CLOSE)
-        assert plan["last_planned_day"] == "2026-12-14" and plan["exit_by_utc"] == "2026-12-14T20:45:00+00:00"
+        assert plan["last_planned_day"] == "2026-12-14" and plan["exit_by_utc"] == "2026-12-14T20:30:00+00:00"
 
 
 def test_tightened_stop_fires_stop_loss_at_the_new_level(tmp_path, entry):

@@ -127,6 +127,7 @@ def _cfg(enabled=True):
     cfg["execution"]["port"] = ibkr.PAPER_PORT
     cfg["downtime_backfill"] = {"enabled": enabled, "min_gap_minutes": 10}
     cfg["llm"]["risk_review"] = {"enabled": False}  # the scripted model answers research only
+    cfg["profitability"]["eod_exit_minutes_before_close"] = 15  # these fixtures are built on a 20:45Z EOD_EXIT trigger
     return cfg
 
 
@@ -180,7 +181,7 @@ class _Model:
         self.models: list[str] = []
         self.steps: dict[str, int] = {}
 
-    def factory(self, model):
+    def factory(self, model, retry_model=None):  # retry_model: time exits (llm.make_caller), not scripted here
         self.models.append(model)
         return self
 
@@ -291,8 +292,9 @@ def test_1215_eod_sell_applied(env):
     assert detail["is_replay"] and detail["trigger_source"] == store_mod.BACKFILL_TRIGGER_SOURCE
     assert detail["event_id"] == f"ev_bf_{state.outage_id}_FAZ_EOD_EXIT_2026-12-15"
     assert settings.parse_utc(detail["as_of_utc"]) == T_EOD
-    # routed like a live POSITION_EXIT from the exit monitor
-    assert model.models == [llm.select_model(cfg, trigger_type="POSITION_EXIT", market_session="RTH", trigger_source="exit_monitor")]
+    # routed like a live POSITION_EXIT from the exit monitor, with the event's own reason (EOD_EXIT: [llm] time_exit_model)
+    route = {"trigger_type": "POSITION_EXIT", "market_session": "RTH", "trigger_source": "exit_monitor"}
+    assert model.models == [llm.select_model(cfg, **route, exit_reason="EOD_EXIT")]
 
 
 def test_hold_spends_reason(env):
@@ -864,7 +866,7 @@ def test_caller_build_failure_fails_outage_without_rows(env):
     _seed_bars(st, "FAZ")
     state = _state(st, cfg)
 
-    def factory(model):
+    def factory(model, **_kw):
         raise RuntimeError("no LLM key")
 
     res = backfill.run_backfill(store=st, cfg=cfg, market_data=_md(st, cfg), caller_factory=factory, state=state)

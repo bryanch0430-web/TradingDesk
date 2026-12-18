@@ -407,7 +407,7 @@ def run_backfill(
     store: store_mod.DeskStore,
     cfg: dict,
     market_data: MarketDataService,
-    caller_factory: Callable[[str], Callable],
+    caller_factory: Callable[..., Callable],
     state: OutageState,
     clock: Callable[[], dt.datetime] = settings.utcnow,
     dry_run: bool = False,
@@ -669,7 +669,9 @@ class _Backfill:
                 continue
             planned.append((t, "WOULD_RESEARCH"))
             sess = calendar.session_info(t.trigger_utc)["session"]
-            model = llm.select_model(self.cfg, trigger_type="POSITION_EXIT", market_session=sess, trigger_source="exit_monitor")
+            model = llm.select_model(
+                self.cfg, trigger_type="POSITION_EXIT", market_session=sess, trigger_source="exit_monitor", exit_reason=t.reason
+            )
             self.out(f"  {t.trigger_utc.isoformat()} {t.symbol} {t.reason} ({t.ny_date}): would research (model {model or 'default'})")
         rows = [
             {"symbol": r["symbol"], "reason": r["reason_code"], "status": r["status"], "decision": None, "fill_price": None, "fill_basis": None}
@@ -848,10 +850,17 @@ class _Backfill:
 
     def _research(self, trig: Trigger, pos: PositionState, fixture: dict, ctx: BackfillContext) -> _Run:
         event = _event(self.oid, trig, pos)
-        model = llm.select_model(self.cfg, trigger_type="POSITION_EXIT", market_session=event["market_session"], trigger_source="exit_monitor")
+        route_args = {"trigger_type": "POSITION_EXIT", "market_session": event["market_session"], "trigger_source": "exit_monitor"}
+        model = llm.select_model(self.cfg, **route_args, exit_reason=llm.exit_reason_of(event))
+        review_model = llm.select_model(self.cfg, **route_args)  # routing without the time-exit key
         # Outside the try: a caller that cannot be built (no key, provider down) fails the whole outage without writing
         # NO_DECISION rows, so a later run retries these triggers.
-        caller = self.caller_factory(model)
+        # A time exit whose model differs from the routing without the time-exit key passes that model for the one
+        # same-provider retry (llm.make_caller retry_model); every other trigger calls the factory exactly as before.
+        caller = self.caller_factory(model) if review_model == model else self.caller_factory(model, retry_model=review_model)
+        # A BUY risk review reuses the research caller (as before) unless the time-exit key moved the research to another
+        # model: then the review gets a caller on the model it would have had, so it never runs on the time-exit model.
+        review_factory = None if review_model == model else (lambda _timeout_s, _m=review_model: self.caller_factory(_m))
         t0 = time.monotonic()
         try:
             res = agent.run_research(
@@ -864,6 +873,7 @@ class _Backfill:
                 clock=_ReplayClock(trig.trigger_utc),
                 is_replay=True,
                 backfill=ctx,
+                review_caller_factory=review_factory,
             )
         except Exception as exc:  # noqa: BLE001 - run_research marks its own row FAILED, then re-raises
             logger.warning("downtime backfill %s: research for %s %s failed: %s", self.oid, trig.symbol, trig.reason, exc)
@@ -1061,8 +1071,8 @@ def backfill_cmd(argv: list[str], out=print) -> int:
         state = capture_outage_state(store, cfg, gap_start=gap_start, gap_end=gap_end, basis="manual")
         market_data = MarketDataService(store=store)  # no fetcher: cached 5m bars and daily bar files only
 
-        def caller_factory(model: str):
-            return llm.make_caller(cfg, model_override=model or None, failover_classes=llm.RESEARCH_FAILOVER)
+        def caller_factory(model: str, retry_model: str | None = None):
+            return llm.make_caller(cfg, model_override=model or None, retry_model=retry_model or None, failover_classes=llm.RESEARCH_FAILOVER)
 
         res = run_backfill(
             store=store, cfg=cfg, market_data=market_data, caller_factory=caller_factory, state=state, dry_run=dry, out=out if dry else None

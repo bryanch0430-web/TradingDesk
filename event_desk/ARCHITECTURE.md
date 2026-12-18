@@ -60,6 +60,15 @@ at the same files.
   The guards in `llm.py` can only turn a BUY into a smaller BUY or a HOLD; they never touch SELL or HOLD.
 - Exits are not automatic. The exit monitor only enqueues a `POSITION_EXIT` event; the model decides SELL or HOLD
   (section 11).
+- Model routing (`llm.select_model`, `[llm]` in `desk.toml`): routine media NEWS / REVALIDATE_RTH -> `fast_model`
+  (Haiku); MTF_SETUP, KLINE_WATCH and official high-impact news -> `intraday_model`; KLINE_ALERT and price
+  POSITION_EXITs -> `postclose_model` (Sonnet); a POSITION_EXIT whose own `payload.reason_code` is `EOD_EXIT` /
+  `TIME_STOP` -> `time_exit_model` (claude_cli) / `anthropic_time_exit_model` (anthropic_api), Claude Opus 5.5 since
+  2026-12-18 (empty = `postclose_model`). A non-empty `[llm] model` overrides all of it; Poe / DeepSeek / Qwen have
+  their own models. A token / rate limit on the primary runs `fallback_providers` (each with its own model); any other
+  error fails the run. A time exit first retries any failure of its model ONCE on the same provider with the model
+  routed without the time-exit key (no cooldown if that answers; its own error then follows the rule above). The BUY risk review uses the model routed without the time-exit key. Opus trades cost and
+  latency for a deeper hold / sell review; the EOD window is 30 minutes before the close.
 
 ## 2. Processes and the worker lease
 
