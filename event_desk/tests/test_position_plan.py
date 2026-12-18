@@ -167,4 +167,8 @@ def test_prompt_v32_has_held_position_and_exit_guidance():
     assert "POSITION_EXIT trigger" in p and "a 0-tool SELL is rejected" in p
     assert "ENTRY PLAYBOOKS" in p  # v3.1 entry rules are kept
     assert "same-day by default" not in p and "nothing closes it" not in p  # v3.2 draft wording, replaced by EOD_EXIT
-    assert "EOD_EXIT trigger shortly before the close" in p and "EOD_EXIT means the planned holding period ends" in p
+    assert "EOD_EXIT trigger shortly before the close" in p
+    # v3.7: a time exit is a review point decided by the AI; a price exit keeps the sell-unless-new-reason rule
+    assert "EOD_EXIT and TIME_STOP mean the planned holding period is over" in p and "not an order to sell" in p
+    assert "For a price exit (STOP_LOSS, TRAILING_STOP, TAKE_PROFIT) SELL the position unless" in p
+    assert "EOD_EXIT means the planned holding period ends" not in p

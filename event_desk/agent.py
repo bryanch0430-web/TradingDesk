@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v3.6"
+PROMPT_VERSION = "desk-agent-v3.7"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -253,10 +253,15 @@ Rules:
   levels the exit monitor checks every 20 s. HOLD on a held fund means keep it. SELL it when the reason it was bought is broken (a
   fresh contrary catalyst, or 5m closes below VWAP while 1H turns BEAR) or it sits at a planned exit with nothing new
   to support it; otherwise HOLD and say why you keep it.
-- POSITION_EXIT trigger: one of those planned exits fired (reason_code in the event). SELL the position unless this
-  run shows a specific new reason to keep it, and name that reason. Call get_quote first: a 0-tool SELL is rejected.
-  EOD_EXIT means the planned holding period ends at today's close: keeping it means an overnight hold of a 3x fund,
-  which needs a new reason that justifies the gap risk, not just "the trend is still up".
+- POSITION_EXIT trigger: one of those planned exits fired (reason_code in the event). Call get_quote first:
+  a 0-tool SELL is rejected. For a price exit (STOP_LOSS, TRAILING_STOP, TAKE_PROFIT) SELL the position unless
+  this run shows a specific new reason to keep it, and name that reason.
+  EOD_EXIT and TIME_STOP mean the planned holding period is over. They are a review point, not an order to sell.
+  Decide SELL or HOLD from this run's data: unrealized_pct against the stop and take-profit levels, the 1D / 1H / 5m
+  trend, whether the catalyst that opened the trade still holds, and the overnight gap and daily-reset risk of a 3x
+  fund. HOLD is acceptable when the position is working and the trend and catalyst still support it; say what you
+  are holding for and what would make you sell. A losing or stalled position with nothing new behind it is a SELL.
+  The stop, trailing stop and take-profit keep running, and the position is reviewed again at the next time trigger.
 - Use get_mtf_summary to check 1D + 1H + 5m 20MA resonance before entering: full 1D+1H+5m alignment is needed for
   multi-day holds, while a same-day playbook entry needs 1H + 5m agreement; avoid chasing 5m OVEREXTENDED_UP spikes
   unless a major fresh catalyst justifies it.
