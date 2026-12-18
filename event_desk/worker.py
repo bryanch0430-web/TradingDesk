@@ -646,15 +646,18 @@ class DeskWorker:
         if self.llm_caller is not self._default_caller:
             caller = self.llm_caller
         else:
-            routed_model = llm.select_model(
-                self.cfg,
-                trigger_type=str(event.get("event_type") or ""),
-                market_session=str(event.get("market_session") or ""),
-                trigger_source=str(event.get("source") or ""),
-            )
-            caller = llm.make_caller(self.cfg, model_override=routed_model or None)
+            route_args = {
+                "trigger_type": str(event.get("event_type") or ""),
+                "market_session": str(event.get("market_session") or ""),
+                "trigger_source": str(event.get("source") or ""),
+            }
+            routed_model = llm.select_model(self.cfg, **route_args, exit_reason=llm.exit_reason_of(event))
+            # the BUY risk review keeps the model routed without the time-exit key (a time exit never moves it to Opus)
+            review_model = llm.select_model(self.cfg, **route_args)
+            # a failing time-exit model is retried once with that same model on the same provider (no-op when equal)
+            caller = llm.make_caller(self.cfg, model_override=routed_model or None, retry_model=review_model or None)
 
-            def review_factory(timeout_s: int, _model=routed_model):
+            def review_factory(timeout_s: int, _model=review_model):
                 return risk_review.make_review_caller(self.cfg, model_override=_model or None, timeout_seconds=timeout_s)
 
         research = agent.run_research(
@@ -1519,10 +1522,10 @@ class DeskWorker:
         if pool is not None:
             pool.shutdown(wait=False, cancel_futures=True)
 
-    def _bf_caller_factory(self, model: str):
+    def _bf_caller_factory(self, model: str, retry_model: str | None = None):
         if self._default_caller is None:  # a caller was injected (tests, offline): use it for every model
             return self.llm_caller
-        return llm.make_caller(self.cfg, model_override=model or None)
+        return llm.make_caller(self.cfg, model_override=model or None, retry_model=retry_model or None)
 
     def _bf_run_job(self, state) -> dict | None:
         """Background body: run_backfill with the worker's own market-data client; never raises."""

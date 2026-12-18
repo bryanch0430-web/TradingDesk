@@ -16,12 +16,20 @@ provider = "claude_cli"       # "claude_cli" (use local Claude CLI first), "api"
 model = ""                    # non-empty overrides fast/intraday/postclose routing below
 fast_model = "claude-haiku-5-5"               # fast screening for routine media NEWS & REVALIDATE_RTH
 intraday_model = "claude-sonnet-5-5"          # MTF_SETUP & official high-impact news (Fed/BLS/SEC 8-K/FDA/EIA)
-postclose_model = "claude-sonnet-5-5"         # KLINE_ALERT & POSITION_EXIT deep review
+postclose_model = "claude-sonnet-5-5"         # KLINE_ALERT & POSITION_EXIT deep review (price exits)
+# Time-exit review model (user decision 2026-12-18): a POSITION_EXIT whose own payload.reason_code is EOD_EXIT or
+# TIME_STOP uses time_exit_model (provider claude_cli) / anthropic_time_exit_model (anthropic_api). "" or missing =
+# routed like every other POSITION_EXIT (postclose_model). A non-empty `model` above still wins. Poe, DeepSeek and Qwen
+# routing is not changed: they keep their own models, also as fallback_providers for a time exit. Opus costs more and
+# answers more slowly than Sonnet; timeout_seconds / research_timeout_seconds are the same for every model. Any failure
+# of the time-exit model is retried once on the same provider with the model above (postclose_model), no cooldown.
+time_exit_model = "claude-opus-5-5"
 high_impact_sources = ["fed_press", "bls_news", "sec_press", "sec_edgar_8k", "fda_press", "eia_today"]
 anthropic_model = "claude-sonnet-5-5"
 anthropic_fast_model = "claude-haiku-5-5"
 anthropic_intraday_model = "claude-sonnet-5-5"
 anthropic_postclose_model = "claude-sonnet-5-5"
+anthropic_time_exit_model = "claude-opus-5-5"   # EOD_EXIT / TIME_STOP review under anthropic_api (see time_exit_model)
 poe_model = "Claude-Sonnet-4.5"
 fallback_providers = ["deepseek_api", "qwen_api", "poe_api"]  # auto-fallback when primary hits token/rate limits
 fallback_cooldown_seconds = 300
@@ -167,7 +175,7 @@ default_trailing_stop_pct = 6.0  # used when the entry has no decision stop or t
                                  # are a derived view for epochs, exit incidents and display, never for exit parameters
 default_take_profit_pct = 12.0 # 0 disables automatic take-profit exit trigger
 inverse_max_holding_days = 3   # short/inverse 3x ETFs decay rapidly; cap holding horizon
-eod_exit_minutes_before_close = 15  # last planned day: EOD_EXIT this many minutes before the XNYS close (0 = off; 5-120)
+eod_exit_minutes_before_close = 30  # last planned day: EOD_EXIT window [close - 30 min, close - 2 min) (0 = off; 5-120; 30 since 2026-12-18, was 15)
 # Plan update from an AI HOLD on an EOD_EXIT / TIME_STOP review (event_desk/plan_update.py, prompt v3.8; RISK_POLICY.md):
 # only the HOLD's explicit new_holding_days / new_stop_pct (never its holding_days / stop_pct; null = not requested; a
 # bad value refuses that field only). new_holding_days: 1..max_plan_extension_days trading days from the review's New

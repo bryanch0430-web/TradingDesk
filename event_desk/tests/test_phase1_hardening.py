@@ -458,7 +458,7 @@ def test_backfill_time_travel_guard_and_source_mode_persisted(tmp_path):
         )
         md = MarketDataService(store=store, daily_bars_override={e.symbol: _bars() for e in cfg["etfs"]})
 
-        def fake_caller(_model):
+        def fake_caller(_model, **_kw):
             reply = json.dumps(
                 {
                     "final": {

@@ -331,7 +331,7 @@ def test_worker_builds_the_real_review_caller_with_a_bounded_timeout(tmp_path, m
     fake = w.llm_caller
     store.close()
     built: list[dict] = []
-    monkeypatch.setattr(llm, "make_caller", lambda cfg, model_override=None: fake)
+    monkeypatch.setattr(llm, "make_caller", lambda cfg, model_override=None, **_kw: fake)
 
     def fake_review_caller(cfg, *, model_override=None, timeout_seconds=None):
         built.append({"model": model_override, "timeout": timeout_seconds})
