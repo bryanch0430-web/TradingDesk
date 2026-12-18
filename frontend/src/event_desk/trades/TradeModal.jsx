@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import useFetch from '../../useFetch.js'
 import { num, signed, pct, tone, show, formatTaipei, formatDuration, formatMonthDay } from '../../format.js'
-import { TRADE_STATUS, MARKER_META, reasonText, markerMeta } from '../../labels.js'
+import { MARKER_META, reasonText, markerMeta, tradeStatusView } from '../../labels.js'
 import { placeMarkers } from '../../chartLogic.js'
 import StateBlock from '../../components/StateBlock.jsx'
 import Chip from '../../components/Chip.jsx'
@@ -14,12 +14,6 @@ import { buildTimeline } from './timeline.js'
 
 const EMPTY_ARRAY = []
 const EMPTY_SET = new Set()
-
-const STATUS_TONE = {
-  OPEN: 'waiting',
-  CLOSED: 'neutral',
-  INCOMPLETE: 'caution',
-}
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -266,8 +260,8 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
               <>
                 <span>{show(trade.symbol)}</span>
                 <span className="muted" aria-hidden="true">·</span>
-                <Chip tone={STATUS_TONE[trade.status] || 'neutral'}>
-                  {TRADE_STATUS[trade.status] || show(trade.status)}
+                <Chip tone={tradeStatusView(trade).tone} role={tradeStatusView(trade).running ? 'status' : undefined}>
+                  {tradeStatusView(trade).label}
                 </Chip>
                 <span className="muted" aria-hidden="true">·</span>
                 <span className={`num ${tone(trade.pnl_usd)}`}>

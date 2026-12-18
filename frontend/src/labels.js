@@ -258,6 +258,20 @@ export const TRADE_STATUS = {
   INCOMPLETE: '紀錄不完整',
 }
 
+export const BACKFILL_RUNNING = 'AI 模擬補登中'
+
+/** { label, tone } of a trade's status chip. An open trade a running downtime backfill may still close reads 補登中. */
+export function tradeStatusView(t) {
+  if (t?.status === 'OPEN' && t.backfill_running === true) return { label: BACKFILL_RUNNING, tone: 'waiting', running: true }
+  const tones = { OPEN: 'waiting', CLOSED: 'neutral', INCOMPLETE: 'caution' }
+  const s = t?.status
+  return {
+    label: Object.hasOwn(TRADE_STATUS, s) ? TRADE_STATUS[s] : (s == null || s === '' ? '—' : String(s)),
+    tone: Object.hasOwn(tones, s) ? tones[s] : 'neutral',
+    running: false,
+  }
+}
+
 export const LEG_ROLE = {
   entry: '進場',
   add: '加碼',
