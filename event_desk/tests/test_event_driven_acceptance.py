@@ -531,6 +531,7 @@ def test_scenario3_competing_budget_stale_quote_bad_account_and_post_approval_ki
             "readonly_only": False,
             "taken_utc": clock().isoformat(timespec="seconds"),
             "values": {"NetLiquidation": D("100000"), "AvailableFunds": D("30000"), "TotalCashValue": D("30000")},
+            "currency_info": {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
             "positions": [{"symbol": "LABU", "sec_type": "STK", "quantity": D("10")}],
             "open_orders": [],
         }
@@ -1120,7 +1121,8 @@ def test_extra_kline_moo_timeout_insufficient_data_and_readonly_321(tmp_path, mo
                 "port": 4002,
                 "readonly_only": False,
                 "taken_utc": clock().isoformat(timespec="seconds"),
-                "values": {"NetLiquidation": "100000", "AvailableFunds": "50000"},
+                "values": {"NetLiquidation": "100000", "AvailableFunds": "50000", "TotalCashValue": "50000"},
+                "currency_info": {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
                 "positions": [],
                 "open_orders": [],
             },

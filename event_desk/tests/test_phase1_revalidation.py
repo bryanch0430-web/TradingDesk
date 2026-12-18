@@ -55,6 +55,7 @@ def _snap(now: dt.datetime, positions=()):
         "connection_status": "CONNECTED",
         "readonly_only": False,
         "values": {"NetLiquidation": "100000", "AvailableFunds": "50000", "TotalCashValue": "50000"},
+        "currency_info": {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
         "positions": [{"symbol": s, "sec_type": "STK", "quantity": str(q), "avg_cost": "40.00"} for s, q in positions],
         "open_orders": [],
     }

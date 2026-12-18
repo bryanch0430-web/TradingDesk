@@ -296,9 +296,9 @@ def test_migration_v3_to_v4_backs_up_first_and_creates_no_row(tmp_path):
     conn.commit()
     conn.close()
     with store_mod.DeskStore(path) as st:
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == store_mod.SCHEMA_VERSION == 4
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == store_mod.SCHEMA_VERSION == 5
         bk = st.pre_migration_backup
-        assert bk is not None and "v3-to-v4" in bk.parent.name
+        assert bk is not None and "v3-to-v5" in bk.parent.name
         assert st._conn.execute("SELECT COUNT(*) FROM position_plan_updates").fetchone()[0] == 0
         assert [tuple(r) for r in st._conn.execute("SELECT * FROM position_epochs")] == epochs
         assert len(st.list_fills_raw()) == 1

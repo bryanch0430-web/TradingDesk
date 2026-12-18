@@ -491,3 +491,62 @@ symbol = "TMV"
 leverage = 3
 side = "SHORT"
 theme = "Treasuries"
+
+# ======================================================================================================================
+# Phase 4 BUY caps: portfolio limits, risk budget, cash check, pending corporate actions (ARCHITECTURE.md section 12).
+# Until these sections are uncommented and filled, every BUY is refused; SELL is unaffected.
+# There is no default in code and no on/off switch: a missing section, a missing key, an unknown key or a value out of
+# range refuses every BUY (PORTFOLIO_CONFIG_INVALID / RISK_SIZING_CONFIG_INVALID / CASH_CONFIG_INVALID). These keys are
+# NOT part of the config hash, so editing them never refuses an in-flight SELL.
+# The numbers below are PROPOSED PLACEHOLDERS, not chosen values (user decision). To enable, remove the leading "# " of
+# each line between the BEGIN / END markers; lines starting with "##" are explanations and stay comments.
+# BEGIN PHASE4 BUY CAPS TEMPLATE
+# [portfolio_limits]
+# max_gross_x = 1.5               # leverage-adjusted gross (sum of qty x price x |leverage|; inverse funds ADD) / NLV; 0 < x <= 10
+# max_group_gross_x = 1.0         # the same for the funds grouped with the BUY candidate; 0 < x <= 10
+# corr_threshold = 0.8            # |Spearman rho| of daily returns at or above this = same group; an unknown pair = same group; 0 < x <= 1
+# corr_lookback_returns = 60      # last N daily returns of each fund (the 60-day window); integer 20..252
+# corr_min_returns = 40           # fewer overlapping returns = pair unknown (grouped); the candidate itself needs this many,
+#                                 # else the BUY is refused (PORTFOLIO_INPUT_INVALID); integer 10..corr_lookback_returns
+# unknown_leverage = 3            # leverage assumed for a held symbol outside [[etf]] or priced from its avg cost; integer 1..5
+#
+# [portfolio_limits.groups]       # static gross groups, name = ["SYM", ...] (may stay empty); symbols must be in [[etf]]
+# us_equity_bull = ["UPRO", "SOXL", "TECL", "TNA"]
+#
+# [portfolio_limits.opposite_pairs]  # EXTRA opposite pairs, name = ["A", "B"] (may stay empty). Funds with the same [[etf]]
+#                                    # theme and opposite side are ALWAYS opposite: a BUY is refused while the other is held
+#                                    # or has an active BUY (OPPOSITE_DIRECTION_CONFLICT)
+#
+# [risk_sizing]
+# risk_budget_pct = 0.5           # planned loss to the stop of the WHOLE position (held + new) <= this % of NLV; 0 < x <= 5
+# min_stop_pct = 1.0              # sizing uses a stop of at least this %, so a tiny AI stop cannot enlarge a BUY; 0 < x <= 50
+#
+# [cash_check]
+# binding_tags = ["TotalCashValue"]  # broker cash tags (USD-verified); the smallest binds. "SettledCash" is allowed but NOT
+#                                    # fetched today (ibkr.SUMMARY_TAGS), so listing it refuses every BUY (CASH_INPUT_MISSING)
+# safety_buffer_pct = 0.5         # % of cash never spent (absorbs commissions of reserved BUYs and slippage); 0 <= x < 50
+# commission_per_share = 0.005    # USD per share for the commission estimate (placeholder); 0 <= x <= 1
+# commission_min_per_order = 1.0  # USD minimum commission per order (placeholder); 0 <= x <= 100
+#
+## One [[corporate_actions]] row per split. A row whose effective_date is on or before today refuses every BUY of that
+## symbol (CORPORATE_ACTION_PENDING) until the row is removed: there is no "applied" record yet (audit table pending).
+## Bars, stops and held quantities are NOT adjusted. Uncommenting the 2026-07-15 rows below blocks SOXS / TECS / TZA BUYs.
+# [[corporate_actions]]
+# symbol = "SOXS"                 # upper-case symbol
+# effective_date = 2026-07-15     # first trading day at the NEW basis (TOML date or "YYYY-MM-DD")
+# new_shares = 1                  # 1-for-10 reverse split: new 1, old 10 (positive integers, not 1:1)
+# old_shares = 10
+# kind = "REVERSE_SPLIT"          # REVERSE_SPLIT (old > new) or FORWARD_SPLIT (new > old)
+# [[corporate_actions]]
+# symbol = "TECS"
+# effective_date = 2026-07-15
+# new_shares = 1
+# old_shares = 10
+# kind = "REVERSE_SPLIT"
+# [[corporate_actions]]
+# symbol = "TZA"
+# effective_date = 2026-07-15
+# new_shares = 1
+# old_shares = 10
+# kind = "REVERSE_SPLIT"
+# END PHASE4 BUY CAPS TEMPLATE

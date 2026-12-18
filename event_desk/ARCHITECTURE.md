@@ -500,7 +500,7 @@ A SELL is never affected. A day that is not a trading session is outside the win
 
 ## 9. Schema versions, migration, restore, STOP_ORDERS
 
-### Versions (`store.SCHEMA_VERSION = 4`, `PRAGMA user_version`)
+### Versions (`store.SCHEMA_VERSION = 5`, `PRAGMA user_version`)
 
 | Version | Adds (`store.DeskStore._migrate_schema`) |
 |---|---|
@@ -509,17 +509,18 @@ A SELL is never affected. A day that is not a trading session is outside the win
 | 2 | `order_fills.broker_exec_id/exec_revision/superseded/commission_status`, `orders.cancel_requested_utc/terminal_confirmed_utc/cancel_reason`, `reconcile_runs`, the unique index on `(broker_exec_id, exec_revision)`; derived `commission_status` for old fills |
 | 3 | `position_epochs`, `position_exit_incidents` (one open incident per symbol and epoch, a partial unique index), epochs backfilled from counted fills; no incident is created |
 | 4 | `position_plan_updates` (plan updates from an AI HOLD on a time exit, `UNIQUE (research_id, symbol)`, index on `(symbol, entry_key, id)`); no row is created |
+| 5 | `buy_cap_records` (one row per BUY risk check that reached the caps: `risk_id` key, `order_ref`, `symbol`, `binding_constraint`, `initial_risk_usd`, `position_risk_usd`, `final_qty`, `record_json`, `created_utc`; index on `order_ref`); all value columns of an old order read as not recorded; no row is created |
 
 ### Migration procedure
 
 1. `DeskStore.__init__`: `executescript(_SCHEMA)` (`CREATE TABLE IF NOT EXISTS`, `journal_mode=WAL`, `foreign_keys`, `busy_timeout 5000`), `synchronous=FULL` verified by read-back
    (`sqlite_guard.apply_durability`), a startup warning if the SQLite runtime lacks the WAL-reset fix (`sqlite_guard.check_runtime`).
 2. `_migrate_schema` runs in one `BEGIN IMMEDIATE`. If `user_version` is **higher** than `SCHEMA_VERSION` it raises: the database is refused (fail closed).
-3. If `user_version < SCHEMA_VERSION` and any table has a row, `_backup_before_migration` writes an online backup to `data/desk/backups/pre-migration-v<N>-to-v4-<8 hex>/`. Any failure, or a
+3. If `user_version < SCHEMA_VERSION` and any table has a row, `_backup_before_migration` writes an online backup to `data/desk/backups/pre-migration-v<N>-to-v5-<8 hex>/`. Any failure, or a
    failed integrity check, refuses the open: no migration step runs without a verified copy. The same backup (label `exec-id-repair`) is taken before the repair of legacy execution ids when
    the version is already current but something is left to repair.
 4. Steps are additive and idempotent (`_add_missing_columns` tolerates a duplicate column when the API and the worker open the file at once). No existing value is rewritten, except
-   `source_mode` and `commission_status` on rows where they were NULL. `PRAGMA user_version` moves to 1, 2, 3, 4 inside the same transaction; the transaction commits once, at the end.
+   `source_mode` and `commission_status` on rows where they were NULL. `PRAGMA user_version` moves to 1, 2, 3, 4, 5 inside the same transaction; the transaction commits once, at the end.
 5. Execution-id repair (`_repair_legacy_exec_ids`, `_supersede_legacy_revisions`): fills stored before v2 get `broker_exec_id` / `exec_revision` by the same split as reconcile; a collision leaves the later row NULL; lower
    revisions of a correction pair stored before v2 are marked superseded. Stored order totals of affected orders are **not** recomputed (they were summed from both revisions by old code); they are named in a warning, and
    the reconcile position check is what flags any difference.
@@ -628,6 +629,8 @@ Behaviour that is by design but easy to misread:
 
 ## 12. Phase 4 wave 1: pure modules (items 4 and 5 wired, the rest not yet)
 
+> **Wave 2 update:** items 1, 2, 3 and the corporate-action cap are now ENFORCED for BUY, the schema is v5 and `desk.toml` has a commented template. Where this section says "not wired", "no schema change" or "to be added in wave 2" for those items, section 13 is current.
+
 Wave 1 adds new modules and three advisory fixes. **Two items are wired and enforced: item 5 (the BUY quote must be LIVE, in `risk.py`) and item 4 (research callers pass `RESEARCH_FAILOVER`, in `worker.py` and `backfill.py`).** Items 1, 2, 3, 6 and 8 are not called from the order path; `store.py`, `exits.py`, `authz.py`, `agent.py` and `config/desk.toml` are unchanged. There is no schema change (`SCHEMA_VERSION` is still 3). Any limit described below for those items is code that exists and is tested; it is not a limit the desk enforces today. The `desk.toml` sections named here are to be added in wave 2; they are not in the file now.
 
 ### 12.1 Status of the eight Phase 4 items
@@ -717,3 +720,30 @@ No limit has a default in code and none has an on/off switch. A missing section,
 - The date from which CFTC COT data is published twice weekly.
 - Whether the night after a Monday holiday has an overnight session (the code treats it as OVERNIGHT; this is an open decision).
 - Whether IBKR rescales average cost on the morning of a split.
+
+## 13. Phase 4 wave 2: the BUY caps are enforced (`buy_caps_wiring.py`, schema v5)
+
+### 13.1 Where and how
+
+- `risk.evaluate_and_reserve`, BUY only: `buy_caps_wiring.build_hook(cfg, holdings_snapshot, market_data, decision, symbol, now_utc)` loads `[portfolio_limits]`, `[risk_sizing]`, `[cash_check]` and `[[corporate_actions]]`, reads the cash tags, builds the held lines, reads daily bars (candidate, universe, held STK symbols) and the correlation groups, and returns a `BuyCapsHook` or a list of refusals. A refusal list or any exception rejects that BUY before the store is called (`record_reject`). A SELL never builds a hook, and its `reserve_and_create_order` call has exactly the arguments it has on `main`.
+- `store.reserve_and_create_order(..., buy_caps_hook=...)`, BUY branch, inside the existing `BEGIN IMMEDIATE`: after the existing quantity is computed and only when it is at least 1 with no earlier reason, `buy_caps_wiring.evaluate_in_tx` builds the `TxView` (by-symbol reservation map over all active BUY rows and unmanaged broker BUY orders, `reserved_buy_total` = the exact sum of that map, the existing caps as base candidates), runs `buy_caps.evaluate`, stores the record and returns `CapsOutcome(qty, refusals, binding)`. `qty = min(qty, caps.qty)`; refusals join the reject reasons. The reservation (`qty * sizing_price`) and the authorization are computed afterwards, from the final quantity. No new I/O runs in the transaction (bars and account values were read before it). `evaluate_in_tx` never raises (`BUY_CAPS_ERROR: <type>`).
+- A store BUY call without a hook keeps the old behaviour; only `risk.py` calls the store for an order, and it always passes a hook for a BUY.
+
+### 13.2 Inputs and their rules
+
+- Reservation map: a DB BUY row contributes `reserved_notional * remaining_qty / quantity`; an unmanaged broker BUY its limit price, else its own last close, else the highest known price. Each amount is rounded UP to the cent, then summed, so the map sums exactly to the total (the store's 28-digit Decimal accumulation of non-terminating ratios is not used for the caps).
+- Snapshot freshness (`BUY_SNAPSHOT_STALE`): the BUY is refused when any fill (`order_fills.fill_utc`, `orders.first_fill_utc`), or the end (`completed_utc`, `terminal_confirmed_utc`) of an order with a filled quantity, is at or after the snapshot's `taken_utc`, or when a time cannot be read. An order that ended unfilled does not make the snapshot stale.
+- Cash: tags are used only when `currency_info.base_currency` is `USD`, or the tag has a native USD value with a positive FX rate; otherwise `CASH_CURRENCY_UNVERIFIED`. Limit: a per-currency (non-BASE) cash row is not read. `SettledCash` is still not fetched (`ibkr.SUMMARY_TAGS` unchanged), so configuring it refuses every BUY with `CASH_INPUT_MISSING`.
+- Held lines: STK positions by symbol; other security types are keyed `SYMBOL:secType` and priced from average cost at `unknown_leverage`. A held close is used only if its bar is at most `HELD_CLOSE_MAX_AGE_DAYS` (10) calendar days old; otherwise the line is flagged stale and priced from average cost. A held symbol without bars is still counted.
+- Correlation: the candidate needs `corr_min_returns` daily returns, else `PORTFOLIO_INPUT_INVALID`. Excluded symbols are not read.
+- Stop for the risk budget: the decision's `stop_pct` (floored at `min_stop_pct`). Reads of a held position's stop or time rule elsewhere still go through `exits.effective_plan`.
+- Corporate actions: an action is pending for the candidate symbol when its effective date is on or before today's New York date. There is no applied record yet, so a past row blocks that symbol until removed.
+
+### 13.3 Record (`buy_cap_records`, v5) and config
+
+- One row per BUY that reached `evaluate_in_tx` (approved or refused), keyed by `risk_id`; `store.get_buy_caps_record(order_ref=... | risk_id=...)` returns it with `record` decoded, or `None` ("not recorded") for older orders. The record is kept out of `risk_checks.account_snapshot`, so the SELL risk row and the BUY row's existing columns are unchanged.
+- `config/desk.toml` ends with a commented template (`BEGIN/END PHASE4 BUY CAPS TEMPLATE`, placeholder numbers, `[[corporate_actions]]` rows for SOXS / TECS / TZA 1:10 on 2026-07-15). Until it is uncommented and filled, every BUY is refused; SELL is unaffected. The sections are not in `authz.DEFAULT_CONFIG_SECTIONS`, so the config hash does not change.
+
+### 13.4 Not done in wave 2
+
+- `adjust_bars` is not hooked into `market_data.get_daily_bars`; `SettledCash` is not fetched; no `volume_basis` for RTH ADV; no split reconcile-unlock.

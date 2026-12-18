@@ -579,7 +579,7 @@ def test_v2_database_migrates_epochs_from_fills_without_incidents_and_reopen_cha
     conn.commit()
     conn.close()
     with store_mod.DeskStore(path) as st:
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 4
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 5
         assert st.pre_migration_backup is not None
         eps = st.list_position_epochs(SYM)
         assert [(e["epoch_id"], e["closed_utc"] is not None, e["source"]) for e in eps] == [

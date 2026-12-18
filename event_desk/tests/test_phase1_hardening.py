@@ -142,6 +142,7 @@ def _snap(now: dt.datetime, *, nlv="100000", avail="50000", positions=()):
         "connection_status": "CONNECTED",
         "readonly_only": False,
         "values": {"NetLiquidation": nlv, "AvailableFunds": avail, "TotalCashValue": avail},
+        "currency_info": {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
         "positions": [
             {"symbol": s, "sec_type": "STK", "quantity": str(q), "avg_cost": "40.00"} for s, q in positions
         ],
@@ -676,7 +677,7 @@ def test_schema_v1_durability_downgrade_refusal_and_backup_restore_cli(tmp_path,
     with store_mod.DeskStore(db_path) as store:
         uv = int(store._conn.execute("PRAGMA user_version").fetchone()[0])
         sync = int(store._conn.execute("PRAGMA synchronous").fetchone()[0])
-        assert uv == store_mod.SCHEMA_VERSION == 4
+        assert uv == store_mod.SCHEMA_VERSION == 5
         assert sync == 2  # FULL
         cols_orders = {r["name"] for r in store._conn.execute("PRAGMA table_info(orders)").fetchall()}
         assert {"source_mode", "auth_id", "position_epoch", "snapshot_id", "quote_id", "config_hash"} <= cols_orders

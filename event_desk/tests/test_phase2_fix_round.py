@@ -288,7 +288,7 @@ def test_f2_two_legacy_rows_splitting_to_the_same_id_do_not_fail_the_migration(t
         rows = sorted(st.list_fills_raw(), key=lambda r: r["fill_id"])
         assert [(r["fill_id"], r["broker_exec_id"]) for r in rows] == [(LEGACY_ID, BASE), (LEGACY_ID + " ", None)]
         assert st.exec_id_repair == {"repaired": 1, "collisions": 1}
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 4
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 5
 
 
 def test_f2_database_migrated_by_the_old_v2_step_is_repaired_on_open_idempotently(tmp_path):

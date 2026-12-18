@@ -626,7 +626,9 @@ def _summarize_tool_result(name: str, res: object) -> str:
         cot = res.get("cftc_cot") or {}
         g_pct = ((cot.get("gold") or {}).get("percentile_52w"))
         s_pct = ((cot.get("silver") or {}).get("percentile_52w"))
-        return f"{rs.get('summary_zh') or 'sector_rs'} | COT Gold={g_pct}% Silver={s_pct}%"
+        g_txt = "n/a" if g_pct is None else f"{g_pct}%"
+        s_txt = "n/a" if s_pct is None else f"{s_pct}%"
+        return f"{rs.get('summary_zh') or 'sector_rs'} | COT Gold={g_txt} Silver={s_txt}"
     if name == "set_kline_watch" and isinstance(res, dict):
         return f"watch {res.get('watch_id')}: {watches.describe_watch(res)} ({res.get('status')})"
     if name == "list_kline_watches" and isinstance(res, dict):
@@ -1444,6 +1446,13 @@ def run_research(
                 break
 
             models_used.update(reply.get("models") or [])
+            try:  # Phase 4 item 4: record which chain node answered (telemetry only; never fails the research)
+                if reply.get("node"):
+                    latency.setdefault("llm_nodes", []).append(str(reply["node"])[:80])
+                    fo = list(reply.get("failover") or [])[:10]  # (node, error class) pairs tried before it
+                    latency["llm_failover"] = [":".join(map(str, x)) if isinstance(x, (tuple, list)) else str(x) for x in fo]
+            except Exception:
+                logger.warning("could not record the answering LLM node")
             reply_text = str(reply.get("text") or "").strip()
             transcript.append(f"[you, step {step_idx}] {reply_text[:4000]}")
 

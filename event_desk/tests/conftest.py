@@ -16,6 +16,7 @@ import socket
 import pytest
 
 from event_desk import analytics, book, ibkr, llm, news, settings, store
+from event_desk.tests import phase4_fixture
 
 _KEY_TUPLES = (
     *llm.ANTHROPIC_KEY_ENVS,
@@ -99,6 +100,10 @@ def _hermetic_desk(monkeypatch, tmp_path_factory):
 
     # real broker
     monkeypatch.setattr(ibkr, "_default_factory", _real_broker_disabled)
+
+    # Phase 4 wave 2: loose BUY caps sections for every test that loads desk.toml (the file holds only a commented
+    # template, which refuses every BUY); see tests/phase4_fixture.py
+    monkeypatch.setattr(settings, "load", phase4_fixture.loading_with_loose_buy_caps(phase4_fixture.REAL_SETTINGS_LOAD))
 
     # network
     real_connect = socket.socket.connect

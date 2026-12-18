@@ -14,11 +14,11 @@ from collections.abc import Callable, Mapping
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
-from event_desk import authz, backup, exit_incident, lease, ledger, order_state, positions, release_guard, settings, sqlite_guard
+from event_desk import authz, backup, buy_caps_wiring, exit_incident, lease, ledger, order_state, positions, release_guard, settings, sqlite_guard
 from event_desk import commission as commission_mod
 
 logger = logging.getLogger(__name__)
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # CANCEL_REQUESTED (schema v2) is active: a cancel in flight keeps its cash / share reservation until the broker
 # confirms a terminal state (order_state.py).
@@ -769,6 +769,12 @@ class DeskStore:
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_plan_updates_entry ON position_plan_updates(symbol, entry_key, id)")
             if uv < 4:
                 self._conn.execute("PRAGMA user_version = 4")
+
+            # v5: the BUY caps record per risk check / order (Phase 4 wave 2; additive, no row is created here)
+            self._conn.execute(buy_caps_wiring.BUY_CAP_RECORDS_DDL)
+            self._conn.execute(buy_caps_wiring.BUY_CAP_RECORDS_INDEX)
+            if uv < 5:
+                self._conn.execute("PRAGMA user_version = 5")
             self._conn.execute("COMMIT")
         except Exception:
             if self._conn.in_transaction:
@@ -2561,8 +2567,10 @@ class DeskStore:
         is_replay: bool = False,
         source_mode: str | None = None,
         issue_auth_fn: Callable[[int, Decimal, dict], authz.AuthorizedTradeIntent] | None = None,
+        buy_caps_hook: object | None = None,
     ) -> dict:
-        """Atomically evaluate active reservations and reserve BUY cash or SELL qty."""
+        """Atomically evaluate active reservations and reserve BUY cash or SELL qty. A BUY with `buy_caps_hook` (built by
+        risk.py, buy_caps_wiring.build_hook) is also capped by the Phase 4 caps; a SELL never passes one."""
         now_s = _iso(now_utc) or ""
         placeholders = ",".join("?" for _ in ACTIVE_ORDER_STATUSES)
         with self._lock:
@@ -2641,6 +2649,26 @@ class DeskStore:
                         reject_reasons.append("定價價格無效 (<= 0)")
                     else:
                         qty = int((notional / sizing_price).to_integral_value(rounding=ROUND_DOWN))
+                    if buy_caps_hook is not None and qty >= 1 and not reject_reasons:  # Phase 4 BUY caps (never raises)
+                        caps = buy_caps_wiring.evaluate_in_tx(
+                            self._conn,
+                            buy_caps_hook,
+                            risk_id=str(risk_row["risk_id"]),
+                            order_ref=order_ref,
+                            symbol=symbol,
+                            sizing_price=sizing_price,
+                            nlv=nlv,
+                            held_qty=held_qty,
+                            requested_size_pct=requested_size_pct,
+                            proposed_qty=proposed_qty,
+                            avail_budget=avail_budget,
+                            sym_room=sym_room,
+                            active_rows=active_rows,
+                            broker_open_orders=broker_open_orders,
+                            now_utc=now_utc,
+                        )
+                        qty = min(qty, caps.qty)  # reserved_notional and the authorization below use this final qty
+                        reject_reasons.extend(caps.refusals)
                     if qty < 1 and not reject_reasons:
                         reject_reasons.append(
                             f"可用資金或單檔 25% 上限不足 (剩餘預算 USD {avail_budget.quantize(Decimal('0.01'))}, "
@@ -3146,6 +3174,22 @@ class DeskStore:
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+
+    def get_buy_caps_record(self, *, order_ref: str | None = None, risk_id: str | None = None) -> dict | None:
+        """The v5 BUY caps record of an order (joined on orders.risk_id) or of a risk check; None = not recorded (an order
+        or check from before v5, a SELL, or a BUY refused before the caps ran). Never a zero in place of a missing value."""
+        with self._lock:
+            if risk_id is not None:
+                row = self._conn.execute("SELECT * FROM buy_cap_records WHERE risk_id = ?", (risk_id,)).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT b.* FROM buy_cap_records b JOIN orders o ON o.risk_id = b.risk_id WHERE o.order_ref = ?", (order_ref,)
+                ).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        out["record"] = json.loads(out.pop("record_json"))
+        return out
 
     def get_order(self, order_ref: str) -> dict | None:
         with self._lock:

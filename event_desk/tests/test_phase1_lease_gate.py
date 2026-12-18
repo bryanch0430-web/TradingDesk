@@ -117,6 +117,7 @@ def _snap(now: dt.datetime, *, nlv="100000", avail="50000"):
         "connection_status": "CONNECTED",
         "readonly_only": False,
         "values": {"NetLiquidation": nlv, "AvailableFunds": avail, "TotalCashValue": avail},
+        "currency_info": {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
         "positions": [],
         "open_orders": [],
         "fx_rates": {},

@@ -38,7 +38,7 @@ import datetime as dt
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from pathlib import Path
 
-from event_desk import authz, calendar, data_freshness, exits, ibkr, llm, release_guard, settings
+from event_desk import authz, buy_caps_wiring, calendar, data_freshness, exits, ibkr, llm, release_guard, settings
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
 
@@ -680,6 +680,21 @@ def evaluate_and_reserve(
             # (exits are never blocked by the lock; the desk-implied position is not part of the cap)
             lock_note = [f"RECONCILIATION_REQUIRED: SELL capped at broker position {held_qty} less other active sells"]
 
+        buy_caps_hook = None  # a SELL never has one (the store call below is then exactly main's)
+        if act == "BUY":
+            # Phase 4 wave 2: BUY caps inputs, built BEFORE the reservation transaction; any problem refuses THIS BUY only
+            try:
+                built = buy_caps_wiring.build_hook(
+                    cfg=cfg, holdings_snapshot=holdings_snapshot, market_data=market_data, decision=d, symbol=sym, now_utc=now_utc
+                )
+            except Exception as exc:
+                built = [f"BUY_CAPS_ERROR: {type(exc).__name__} while building the BUY caps inputs"]
+            if not isinstance(built, buy_caps_wiring.BuyCapsHook):
+                reasons = [str(x) for x in built] if isinstance(built, list) and built else ["BUY_CAPS_ERROR: no BUY caps inputs"]
+                record_reject(sym, act, policy, "REJECTED", reasons, quote_snap, acct_snap)
+                continue
+            buy_caps_hook = built
+
         intent_key = f"{root_event_id}:{sym}:{act}"
         order_ref = f"desk:{research_id}:{sym}:{act}"
         risk_row = {
@@ -761,6 +776,7 @@ def evaluate_and_reserve(
             is_replay=is_replay,
             source_mode=effective_source,
             issue_auth_fn=_issue_auth,
+            **({"buy_caps_hook": buy_caps_hook} if buy_caps_hook is not None else {}),  # BUY only: a SELL call is main's
         )
         results["risk_checks"].append(res["risk"])
         if res["approved"] and res["order"] is not None:

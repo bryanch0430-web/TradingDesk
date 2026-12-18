@@ -94,6 +94,7 @@ def test_worker_holdings_cache_reduces_ibkr_calls_and_refreshes_on_buy(tmp_path)
                 "connection_status": "CONNECTED",
                 "readonly_only": False,
                 "values": {"NetLiquidation": "100000", "AvailableFunds": "50000", "TotalCashValue": "50000"},
+                "currency_info": {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
                 "positions": [],
                 "open_orders": [],
             }

@@ -146,7 +146,11 @@ def _cfg(ext: bool):
     cfg["execution"]["extended_hours_enabled"] = ext
     cfg["llm"]["require_tool_before_trade"] = False
     cfg["llm"]["risk_review"] = {"enabled": False}
-    return cfg
+    try:  # script mode has no conftest: add the shared loose BUY caps sections (absent on a baseline tree such as main)
+        from event_desk.tests.phase4_fixture import add_loose_buy_caps
+    except ImportError:
+        return cfg
+    return add_loose_buy_caps(cfg)
 
 
 def _snap(now):
@@ -159,6 +163,7 @@ def _snap(now):
         "connection_status": "CONNECTED",
         "readonly_only": False,
         "values": {"NetLiquidation": "100000", "AvailableFunds": "50000", "TotalCashValue": "50000"},
+        "currency_info": {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
         "positions": [{"symbol": SELL_SYM, "sec_type": "STK", "quantity": "100", "avg_cost": "40"}],
         "open_orders": [],
         "fx_rates": {},

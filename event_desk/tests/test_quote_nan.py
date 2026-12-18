@@ -40,6 +40,7 @@ def _sample_holdings() -> dict:
         "connection_status": "CONNECTED",
         "readonly_only": False,
         "values": {"NetLiquidation": "100000", "AvailableFunds": "50000", "TotalCashValue": "50000"},
+        "currency_info": {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
         "positions": [],
         "open_orders": [],
     }

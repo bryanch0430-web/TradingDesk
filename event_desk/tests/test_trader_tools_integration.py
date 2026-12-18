@@ -170,6 +170,7 @@ def _worker_with_reviewer(tmp_path, review_reply):
                 "source": "ibkr_paper", "account": "DU****567", "account_exact": "DU1234567", "port": 4002,
                 "taken_utc": now.isoformat(timespec="seconds"), "connection_status": "CONNECTED", "readonly_only": False,
                 "values": {"NetLiquidation": "100000", "AvailableFunds": "50000", "TotalCashValue": "50000"},
+                "currency_info": {"base_currency": "USD", "fx_base_per_usd": "1", "native_values": {}},
                 "positions": [], "open_orders": [],
             }  # fmt: skip
 

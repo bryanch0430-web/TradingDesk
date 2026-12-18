@@ -111,9 +111,11 @@ Ground rule: an exit is never later, smaller or refused compared with Phase 2. E
 - **Inactive broker orders (section G, withdrawn)**: Inactive broker orders are not counted as working (same as Phase 2). Reconcile and the lock-time SELL cap read only `reqAllOpenOrders`, then `openTrades()`, which drops `Inactive` orders; nothing reads `ib.trades()` (which also holds the session's completed orders) to decide what is working. A desk order the broker holds only as Inactive is therefore not listed and is ended by the normal not-listed rule. Whether IB can revive an Inactive order is unverified; that is an accepted, documented risk.
 - **Schema v3 (`PRAGMA user_version = 3`)**: additive (tables `position_epochs`, `position_exit_incidents`), in the same migration transaction and backup-first path as v2, idempotent. Epochs are backfilled from counted fills only; no incident is created by the migration.
 
-## 2D. Phase 4 wave 1 (items 4 and 5 enforced; the BUY-side caps built, not enforced)
+## 2D. Phase 4 (wave 1: items 4 and 5 enforced; wave 2: items 1, 2, 3 and the corporate-action cap ENFORCED for BUY)
 
-Sections 1 to 2C above still describe everything the desk enforces today. Phase 4 wave 1 enforces two things and adds code for more BUY-side limits that is **not called from the order path**.
+**Wave 2 status (schema v5) supersedes the "not enforced" wording of the wave-1 text below for items 1, 2, 3 and the corporate-action cap; see "Wave 2" at the end of this section.**
+
+Wave 1 text: sections 1 to 2C above still describe everything the desk enforced at wave 1. Phase 4 wave 1 enforces two things and adds code for more BUY-side limits that is **not called from the order path**.
 
 - **Enforced: live quote for a BUY (item 5).** On the intraday / extended-hours limit path a BUY is refused with `QUOTE_NOT_LIVE` unless the quote's `freshness` is `LIVE` (IB `marketDataType`; a successful Alpaca quote counts as `LIVE`). SELL and exit marks are unchanged. Known limit: an IB quote whose type callback never arrived can still read `LIVE`, because ib_async defaults the type to 1.
 - **Enforced for research only: LLM fallback chain (item 4).** The research callers pass `RESEARCH_FAILOVER`. The BUY reviewer is unchanged and fails closed. When every node fails the research ends FAILED and creates no order.
@@ -134,6 +136,16 @@ Sections 1 to 2C above still describe everything the desk enforces today. Phase 
 - **Numeric limits are not chosen yet.** They are a user decision, so no figure is written in this policy. The `desk.toml` sections (`[portfolio_limits]`, `[risk_sizing]`, `[cash_check]`) are to be added in wave 2.
 - **Advisory changes already in effect** (they feed the AI's research context only and do not gate any order): the CFTC COT figures use a 365-day window (`market_intel.py`); error objects in `llm.py` carry a status tag with unchanged type and text. The 23/5 session rule and corporate-action adjustment exist as unused modules.
 - Details, module names, config keys and the unverified facts are in `ARCHITECTURE.md` section 12.
+
+**Wave 2: ENFORCED for every BUY (items 1, 2, 3 and the corporate-action cap).**
+
+- Every BUY goes through `buy_caps.evaluate` inside `store.reserve_and_create_order` (same `BEGIN IMMEDIATE` transaction that reads the reservations). The final quantity is the minimum of the existing caps (requested size, proposed qty, available funds, symbol cap) and `PORTFOLIO_GROSS`, `PORTFOLIO_GROUP`, `OPPOSITE_DIRECTION_CONFLICT`, `RISK_BUDGET`, `CASH`, `CORPORATE_ACTION_PENDING`. The reservation and the authorization are computed from that final quantity.
+- **Consequence: no BUY passes until `[portfolio_limits]`, `[risk_sizing]` and `[cash_check]` are uncommented and filled in `config/desk.toml`.** A missing or invalid section refuses the BUY with `PORTFOLIO_CONFIG_INVALID`, `RISK_SIZING_CONFIG_INVALID`, `CASH_CONFIG_INVALID` or `CORPORATE_ACTION_CONFIG_INVALID`. The file holds a commented template with placeholder numbers only; the numbers are a user decision. The sections are not in the config hash.
+- A pending `[[corporate_actions]]` row (effective date on or before today, New York date) refuses every BUY of that symbol until the row is removed; nothing records an action as applied yet. Bars, stops and held quantities are not adjusted.
+- Fail closed, BUY only: any error while building the inputs or evaluating the caps is a refusal (`BUY_CAPS_ERROR`), never an exception, and nothing is reserved or sent. Also refused: cash not verifiably in USD (`CASH_CURRENCY_UNVERIFIED`), a configured cash tag absent (`CASH_INPUT_MISSING`; `SettledCash` is still not fetched), too few daily returns for the candidate (`PORTFOLIO_INPUT_INVALID`), and a holdings snapshot older than the last fill (`BUY_SNAPSHOT_STALE`: a fill, or the end of an order with a filled quantity, at or after the snapshot time).
+- SELL is unchanged: a SELL never builds the caps inputs and its store call is the one on `main`. A differential test compares every SELL outcome (risk row, order, authorization incl. config hash, submit, placed order, a repeated evaluate) with the merge base over 480 scenarios and finds none different.
+- Each BUY risk check that reaches the caps stores one row in `buy_cap_records` (schema v5): binding constraint, initial risk in USD at the final quantity, whole-position risk, final quantity and the full record. Orders created before v5 have no row and read as "not recorded".
+- A new BUY's stop for the risk budget is the decision's `stop_pct` (floored at `min_stop_pct`). Details in `ARCHITECTURE.md` section 13.
 
 ## 3. Event-Driven Execution Policies
 
