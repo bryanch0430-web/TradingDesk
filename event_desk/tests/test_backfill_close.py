@@ -14,6 +14,7 @@ import pytest
 
 from event_desk import ibkr, worker
 from event_desk import store as store_mod
+from event_desk.data_freshness import Freshness
 from event_desk.market_data import MarketDataService, Quote
 
 UTC = dt.timezone.utc
@@ -69,7 +70,9 @@ def _setup(tmp_path, *, now=IN_RTH):
     ex = _NeverSubmitExecutor()
     md = MarketDataService(
         store=store,
-        quote_fetcher=lambda s: Quote(s, Decimal("39.98"), Decimal("40.00"), Decimal("39.99"), now, "ibkr_paper", False, True),
+        quote_fetcher=lambda s: Quote(
+            s, Decimal("39.98"), Decimal("40.00"), Decimal("39.99"), now, "ibkr_paper", False, True, freshness=Freshness.LIVE
+        ),
         daily_bars_override={},
     )
     w = worker.DeskWorker(

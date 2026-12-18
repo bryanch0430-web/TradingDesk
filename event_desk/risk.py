@@ -38,7 +38,7 @@ import datetime as dt
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from pathlib import Path
 
-from event_desk import authz, calendar, exits, ibkr, llm, release_guard, settings
+from event_desk import authz, calendar, data_freshness, exits, ibkr, llm, release_guard, settings
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
 
@@ -572,6 +572,21 @@ def evaluate_and_reserve(
                     policy,
                     "REJECTED",
                     [q.unavailable_reason or "無有效即時報價，禁止送單（不以昨收代替）"],
+                    quote_snap=quote_snap,
+                    acct_snap=acct_snap,
+                )
+                continue
+            # Phase 4 item 5: a BUY needs a LIVE-tagged quote (FROZEN / DELAYED / UNKNOWN / untagged refused). BUY only:
+            # SELL keeps exactly the checks above.
+            q_fresh = getattr(q, "freshness", None)
+            if act == "BUY" and not data_freshness.is_live_for_buy(q_fresh):
+                fresh_txt = getattr(q_fresh, "value", None) or "UNKNOWN"
+                record_reject(
+                    sym,
+                    act,
+                    policy,
+                    "REJECTED",
+                    [f"QUOTE_NOT_LIVE: BUY 需要 LIVE 即時報價，{getattr(q, 'source', '?')} 報價為 {fresh_txt}，拒絕（不以延遲/凍結報價代替）"],
                     quote_snap=quote_snap,
                     acct_snap=acct_snap,
                 )

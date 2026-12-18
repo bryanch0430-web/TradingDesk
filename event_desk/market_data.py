@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Callable
 
-from event_desk import calendar, data, kline, release_guard, settings
+from event_desk import calendar, data, data_freshness, kline, release_guard, settings
 
 _TF_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60}
 
@@ -78,8 +78,13 @@ class Quote:
     # changes `available` / `unavailable_reason`, which gate orders.
     bid_size: Decimal | None = None
     ask_size: Decimal | None = None
+    # Phase 4 item 5: feed freshness, read only by the BUY gate in risk.py. Default UNKNOWN, so a producer that does not
+    # set it is never live for a BUY. `is_delayed` / `available` keep their meaning (SELL pricing and exit marks).
+    freshness: data_freshness.Freshness = data_freshness.Freshness.UNKNOWN
 
     def __post_init__(self) -> None:
+        if not isinstance(self.freshness, data_freshness.Freshness):  # anything else fails closed
+            object.__setattr__(self, "freshness", data_freshness.Freshness.UNKNOWN)
         bid, bid_bad = _sanitize_decimal(self.bid)
         ask, ask_bad = _sanitize_decimal(self.ask)
         last, _ = _sanitize_decimal(self.last)
@@ -158,6 +163,7 @@ class Quote:
             "unavailable_reason": self.unavailable_reason,
             "bid_size": str(self.bid_size) if self.bid_size is not None else None,
             "ask_size": str(self.ask_size) if self.ask_size is not None else None,
+            "freshness": self.freshness.value,
         }
 
 

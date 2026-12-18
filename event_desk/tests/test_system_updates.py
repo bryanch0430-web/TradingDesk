@@ -9,6 +9,7 @@ from decimal import Decimal
 from event_desk import agent, api, exits, macro_calendar, mtf, news, settings, worker
 from event_desk import store as store_mod
 from event_desk.data import Bar
+from event_desk.data_freshness import Freshness
 from event_desk.market_data import MarketDataService, Quote
 
 UTC = dt.timezone.utc
@@ -75,6 +76,7 @@ def test_worker_holdings_cache_reduces_ibkr_calls_and_refreshes_on_buy(tmp_path)
             source="ibkr_paper",
             is_delayed=False,
             available=True,
+            freshness=Freshness.LIVE,
         ),
     )
 
@@ -271,6 +273,7 @@ def test_trailing_stop_high_watermark_and_take_profit(tmp_path):
             source="ibkr_paper",
             is_delayed=False,
             available=True,
+            freshness=Freshness.LIVE,
         ),
     )
 

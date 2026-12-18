@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from decimal import Decimal
 
-from event_desk import release_guard, settings
+from event_desk import data_freshness, release_guard, settings
 from event_desk.market_data import IntradayBarsResult, Quote
 
 DATA_BASE_URL = "https://data.alpaca.markets/v2/stocks"
@@ -155,6 +155,7 @@ def fetch_quote(
         is_delayed=False,
         available=True,
         unavailable_reason="",
+        freshness=data_freshness.Freshness.LIVE,  # success only: exchange timestamp, still age-checked in risk.py
     )
 
 

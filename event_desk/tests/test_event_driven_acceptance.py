@@ -39,6 +39,7 @@ from event_desk import (
 )
 from event_desk import store as store_mod
 from event_desk.data import Bar
+from event_desk.data_freshness import Freshness
 from event_desk.market_data import IntradayBarsResult, MarketDataService, Quote
 
 D = Decimal
@@ -519,7 +520,7 @@ def test_scenario3_competing_budget_stale_quote_bad_account_and_post_approval_ki
         # First gets 25,000 reserved; second can only use remaining 5,000!
         md_live = MarketDataService(
             store=store,
-            quote_fetcher=lambda s: Quote(s, D("49.98"), D("50.00"), D("50.00"), clock(), "ibkr_paper", False, True),
+            quote_fetcher=lambda s: Quote(s, D("49.98"), D("50.00"), D("50.00"), clock(), "ibkr_paper", False, True, freshness=Freshness.LIVE),
             daily_bars_override=bars_map,
         )
         snap = {
@@ -594,7 +595,7 @@ def test_scenario3_competing_budget_stale_quote_bad_account_and_post_approval_ki
         stale_t = clock() - dt.timedelta(seconds=60)
         md_stale = MarketDataService(
             store=store,
-            quote_fetcher=lambda s: Quote(s, D("49.98"), D("50.00"), D("50.00"), stale_t, "ibkr_paper", False, True),
+            quote_fetcher=lambda s: Quote(s, D("49.98"), D("50.00"), D("50.00"), stale_t, "ibkr_paper", False, True, freshness=Freshness.LIVE),
             daily_bars_override=bars_map,
         )
         out_stale = risk.evaluate_and_reserve(
@@ -2719,16 +2720,25 @@ def test_market_data_alpaca_quote_fallback_works_with_risk_and_replay_guard(tmp_
             lease_checker=lambda _now: None,  # explicit lease fence (no worker lease in this test)
         )
         fb_calls = {"n": 0}
-        fresh_q = Quote(
-            symbol="SOXL",
-            bid=D("39.98"),
-            ask=D("40.00"),
-            last=D("39.99"),
-            quote_utc=clock() - dt.timedelta(seconds=3),
-            source="alpaca_iex",
-            is_delayed=False,
-            available=True,
-        )
+
+        def _alpaca_quote(ts: dt.datetime) -> Quote:
+            # the real producer (alpaca.fetch_quote) on a canned IEX snapshot; no network
+            body = json.dumps(
+                {"latestQuote": {"bp": 39.98, "ap": 40.00, "t": ts.isoformat()}, "latestTrade": {"p": 39.99, "t": ts.isoformat()}}
+            ).encode("utf-8")
+
+            class _Resp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def read(self, _n=-1):
+                    return body
+
+            return alpaca.fetch_quote("SOXL", key_id="k", secret_key="s", opener=lambda req, timeout=8: _Resp())
+        fresh_q = _alpaca_quote(clock() - dt.timedelta(seconds=3))
 
         def _fb_quote(sym: str) -> Quote:
             fb_calls["n"] += 1
@@ -2797,16 +2807,7 @@ def test_market_data_alpaca_quote_fallback_works_with_risk_and_replay_guard(tmp_
         assert (ib.placed[0][1].orderType, ib.placed[0][1].tif) == ("LMT", "DAY")
 
         # Stale Alpaca quote (30s > max_quote_age_seconds=15) must be rejected by risk engine
-        fresh_q = Quote(
-            symbol="SOXL",
-            bid=D("39.98"),
-            ask=D("40.00"),
-            last=D("39.99"),
-            quote_utc=clock() - dt.timedelta(seconds=30),
-            source="alpaca_iex",
-            is_delayed=False,
-            available=True,
-        )
+        fresh_q = _alpaca_quote(clock() - dt.timedelta(seconds=30))
         w.llm_caller = _scripted_llm(
             [
                 json.dumps(

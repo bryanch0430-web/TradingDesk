@@ -591,24 +591,24 @@ Behaviour that is by design but easy to misread:
 - **LLM tools can write** K-line watch rows (`set_kline_watch`, `cancel_kline_watch`, capped by `[watches] max_active`). A watch only enqueues a research event; it cannot trade.
 - **Downtime backfill** (`backfill*.py`) is counterfactual: `source_mode = "backfill"`, it cannot be authorised, and `worker.send_backfill_closes_once` no longer creates broker orders; it only syncs statuses of legacy close orders.
 
-## 12. Phase 4 wave 1: pure modules, not yet wired
+## 12. Phase 4 wave 1: pure modules (items 4 and 5 wired, the rest not yet)
 
-Wave 1 adds new modules and three advisory fixes. **Nothing in wave 1 is called from the order path.** `store.py`, `risk.py`, `ibkr.py`, `exits.py`, `authz.py`, `worker.py`, `agent.py` and `config/desk.toml` are unchanged. There is no schema change (`SCHEMA_VERSION` is still 3). No call site passes `failover_classes` to `llm.make_caller`. A limit described below is code that exists and is tested; it is not a limit the desk enforces today. The `desk.toml` sections named here are to be added in wave 2; they are not in the file now.
+Wave 1 adds new modules and three advisory fixes. **Two items are wired and enforced: item 5 (the BUY quote must be LIVE, in `risk.py`) and item 4 (research callers pass `RESEARCH_FAILOVER`, in `worker.py` and `backfill.py`).** Items 1, 2, 3, 6 and 8 are not called from the order path; `store.py`, `exits.py`, `authz.py`, `agent.py` and `config/desk.toml` are unchanged. There is no schema change (`SCHEMA_VERSION` is still 3). Any limit described below for those items is code that exists and is tested; it is not a limit the desk enforces today. The `desk.toml` sections named here are to be added in wave 2; they are not in the file now.
 
 ### 12.1 Status of the eight Phase 4 items
 
 | Item | Module(s) | Built in wave 1 | Wired / enforced today | What wave 2 still has to do |
 |---|---|---|---|---|
-| 1 Portfolio limits (gross, group, opposite direction) | `portfolio_limits.py`, `buy_caps.py` | Pure caps and refusals | No | Hook in `store.reserve_and_create_order`; add the config section; build held lines, prices and the correlation table as inputs; build the by-symbol reservation map for all symbols; recompute the reservation and the authorization from the final quantity; the mixed test `[BUY raises, SELL]` is mandatory |
+| 1 Portfolio limits (gross, group, opposite direction) | `portfolio_limits.py`, `buy_caps.py` | Pure caps and refusals | No | Hook in `store.reserve_and_create_order`; add the config section; build held lines, prices and the correlation table as inputs; build the by-symbol reservation map for all symbols; recompute the reservation and the authorization from the final quantity; `reserved_buy_total` must be the exact sum of the by-symbol map the hook passes (the store's current 28-digit accumulation can differ), else every BUY is refused while partially filled reservations are open; the mixed test `[BUY raises, SELL]` is mandatory |
 | 2 Risk-budget sizing | `risk_sizing.py`, `buy_caps.py` | `qty_by_risk`, the cap factory, the final-quantity risk record | No | Same hook; pass the intent's `stop_pct`; decide where `initial_risk_usd` is stored per order |
 | 3 Cash check | `cash_check.py`, `buy_caps.py` | Cap from explicit cash tags | No | Feed `TotalCashValue` / `SettledCash` in USD; decide whether the tags may be added to `ibkr.SUMMARY_TAGS` without risk to a SELL |
-| 4 LLM fallback chain | `llm.py`, `llm_health.py` | Opt-in research mode | No (default path unchanged; the opt-in is unused) | Pass `failover_classes` from the research call sites; record the answering node in `agent.py` |
-| 5 Delayed-bar gating | `data_freshness.py` | Enum and mappers | No | Tag every quote with `getattr(ticker, "marketDataType", None)`; require LIVE where a BUY needs live data |
+| 4 LLM fallback chain | `llm.py`, `llm_health.py` | Opt-in research mode | Yes, for research only (three call sites pass `RESEARCH_FAILOVER`); the BUY reviewer is unchanged | Record the answering node in `agent.py` |
+| 5 Delayed-bar gating | `data_freshness.py` | Enum and mappers, `Quote.freshness`, the BUY gate | Yes, for BUY (`QUOTE_NOT_LIVE` in `risk.py`) | Decide whether a single-venue Alpaca IEX quote counts as LIVE; other BUY-side uses of freshness, if any |
 | 6 23/5 sessions and ADV | `sessions.py`, `liquidity.py` | Session rule, `trade_date_of`, `adv20_rth_usd`, an additive key set | No (advisory only; no caller passes `volume_basis`) | Declare the volume basis per bar; decide the trade-date roll; re-key `daily_pnl` first (12.5) |
 | 7 COT window | `market_intel.py` | 365-day window, one query per commodity | Yes, advisory output only | None for the window; the start date of twice-weekly data is unverified (12.9) |
 | 8 Corporate actions | `corporate_actions.py` | Table loader, `adjust_bars`, `adjust_position` | No | Add the table to `desk.toml`; choose where adjusted bars are read; rescale stops and held quantity under review |
 
-Only item 7 changes what the desk does today, and only the COT numbers shown to the AI in the research context (`agent.py`, `api.py`). Items 4 and 6 change code on live paths but not their behaviour: error objects in `llm.py` now carry an HTTP status tag (type and text unchanged), and `liquidity.adv_view` returns the same keys unless `volume_basis` is passed.
+Items 4 and 5 change behaviour as described in 12.4 and 12.7. Item 7 changes what the AI sees, and only the COT numbers shown to the AI in the research context (`agent.py`, `api.py`). Item 6 changes code on a live path but not its behaviour: error objects in `llm.py` now carry an HTTP status tag (type and text unchanged), and `liquidity.adv_view` returns the same keys unless `volume_basis` is passed.
 
 ### 12.2 BUY caps (`buy_caps.py`)
 
@@ -637,12 +637,12 @@ No limit has a default in code and none has an on/off switch. A missing section,
 ### 12.4 LLM fallback chain (`llm.py`, `llm_health.py`)
 
 - Default path unchanged. `llm.make_caller(cfg)` with no `failover_classes` (or `{QUOTA}`) keeps the `main` behaviour: fail over on quota or rate errors only, fail closed on everything else. It does not read `llm_health` state. `clear_cooldowns` now also calls `llm_health.reset`.
-- Opt-in research mode: `make_caller(cfg, failover_classes=llm_health.RESEARCH_FAILOVER)` routes through `llm_health.run_chain`. The set must contain `QUOTA` and only known classes, else `ValueError`.
+- Research mode (active): `make_caller(cfg, failover_classes=llm_health.RESEARCH_FAILOVER)` routes through `llm_health.run_chain`. Three call sites pass it: the per-event research caller and the backfill factory in `worker.py`, and the CLI factory in `backfill.py`. When every node fails, `LLMUnavailable` ends the research as FAILED and no order is created. The answering node is returned in the reply (`node`) but is not recorded in the research record yet; that needs `agent.py`. The set must contain `QUOTA` and only known classes, else `ValueError`.
 - Error classes (`llm_health.classify`, from HTTP status or exception type first, provider text only to confirm a class): `QUOTA`, `TRANSIENT`, `AUTH`, `MODEL_MISSING`, `UNCONFIGURED`, `OTHER`. A node that fails with `AUTH`, `MODEL_MISSING` or `UNCONFIGURED` is skipped for 3600 s, `TRANSIENT` for 60 s, `QUOTA` for 300 s (the existing quota cool-down map). Each duration can be set in `[llm]` (`node_auth_disable_seconds`, `node_model_missing_disable_seconds`, `node_transient_skip_seconds`, `fallback_cooldown_seconds`); none is in `desk.toml` today.
 - Total budget: 150 s per chain call (`chain_total_timeout_seconds`), checked before each attempt; each attempt's timeout is clipped to the time left; no attempt starts with less than `chain_min_attempt_seconds` (10 s) left.
 - A node in cool-down is tried last, not never: `LLMUnavailable` (a `RuntimeError`) is raised only after every configured node was attempted or skipped as keyless, or when the budget is spent. A single-node chain always attempts. The reply carries `node` and `failover`, so the answering node can be named.
 - Health state is keyed by (node, routed model) behind a `threading.Lock`. Logs and exception text name nodes and classes only.
-- The BUY risk reviewer must never be given the wider set. `risk_review.py` calls `make_caller` without `failover_classes`, and a test pins that a non-quota error there still ends in HOLD.
+- The BUY risk reviewer must never be given the wider set. `risk_review.py` calls `make_caller` without `failover_classes` and still fails closed (a non-quota error there ends in HOLD).
 - Known limit: when research mode fails over on a non-quota error it calls nodes `main` would not have called, so the quota cool-down map can differ from `main`'s afterwards. The reviewer reads that shared map, so it may start on a different configured node than before. Each reviewer call still fails closed on its own node.
 
 ### 12.5 Sessions and ADV (`sessions.py`, `liquidity.py`)
@@ -662,7 +662,9 @@ No limit has a default in code and none has an on/off switch. A missing section,
 
 - `Freshness` is `LIVE`, `FROZEN`, `DELAYED`, `HISTORICAL` or `UNKNOWN`, ordered best to worst. `combine` returns the worst; no argument or a non-`Freshness` argument gives `UNKNOWN`. `is_live_for_buy` is true only for `LIVE`.
 - `from_ib_market_data_type(value)`: an exact `int` 1 is `LIVE`, 2 `FROZEN`, 3 and 4 `DELAYED`. Everything else, including `None`, a bool and a float, is `UNKNOWN`. It never raises.
-- Callers must pass `getattr(ticker, "marketDataType", None)`. ib_async's class default for `Ticker.marketDataType` is 1, so a default of 1 would make a missing value look live. Nothing consumes the module yet.
+- Callers must pass `getattr(ticker, "marketDataType", None)`. ib_async's class default for `Ticker.marketDataType` is 1, so a default of 1 would make a missing value look live. Enforced for BUY: `market_data.Quote.freshness` defaults to `UNKNOWN`; `ibkr.py` sets it from `marketDataType` (a missing attribute gives `UNKNOWN`) and `alpaca.py` sets `LIVE` on a successful quote. On the intraday / extended-hours limit path `risk.py` refuses a BUY with `QUOTE_NOT_LIVE` unless the quote is `LIVE`. SELL and exit marks are unchanged: `is_delayed` and `available` keep their meaning.
+- Known limit: a real ib_async `Ticker` defaults `marketDataType` to 1, so an IB quote whose type callback never arrived still reads `LIVE`.
+- Open decision: whether a single-venue Alpaca IEX quote should count as `LIVE`.
 
 ### 12.8 Corporate actions (`corporate_actions.py`)
 

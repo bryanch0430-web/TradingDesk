@@ -11,6 +11,7 @@ import pytest
 
 from event_desk import ibkr, liquidity, release_guard
 from event_desk.data import Bar
+from event_desk.data_freshness import Freshness
 from event_desk.market_data import MarketDataService, Quote
 
 UTC = dt.timezone.utc
@@ -36,7 +37,7 @@ def test_quote_sizes_reach_to_dict_and_are_sanitized():
 
 def test_old_positional_quote_constructions_still_work():
     t = dt.datetime(2026, 12, 8, 15, 0, tzinfo=UTC)
-    q8 = Quote("SOXL", D("49.98"), D("50.00"), D("50.00"), t, "ibkr_paper", False, True)
+    q8 = Quote("SOXL", D("49.98"), D("50.00"), D("50.00"), t, "ibkr_paper", False, True, freshness=Freshness.LIVE)
     q9 = Quote("SOXL", None, None, None, None, "ibkr_paper", True, False, "no quote")
     assert q8.available is True and q8.bid_size is None and q8.ask_size is None
     assert q9.available is False and q9.unavailable_reason == "no quote"
@@ -380,7 +381,9 @@ def test_tool_wrappers_with_market_data_service():
     t = RTH_NOW - dt.timedelta(seconds=1)
     md = MarketDataService(
         daily_bars_override={"SOXL": _bars(dt.date(2026, 12, 9), 21)},
-        quote_fetcher=lambda s: Quote(s, D("25.10"), D("25.12"), D("25.11"), t, "ibkr_paper", False, True, "", D(2000), D(1000)),
+        quote_fetcher=lambda s: Quote(
+            s, D("25.10"), D("25.12"), D("25.11"), t, "ibkr_paper", False, True, "", D(2000), D(1000), freshness=Freshness.LIVE
+        ),
     )
     live = liquidity.liquidity_tool(md, "SOXL", RTH_NOW, proposed_notional=10000)
     assert live["flags"] == [] and live["adv_last_date"] == "2026-12-08" and live["ask_usd"] == 25120

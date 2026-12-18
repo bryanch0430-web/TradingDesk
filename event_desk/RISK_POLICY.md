@@ -111,9 +111,13 @@ Ground rule: an exit is never later, smaller or refused compared with Phase 2. E
 - **Inactive broker orders (section G, withdrawn)**: Inactive broker orders are not counted as working (same as Phase 2). Reconcile and the lock-time SELL cap read only `reqAllOpenOrders`, then `openTrades()`, which drops `Inactive` orders; nothing reads `ib.trades()` (which also holds the session's completed orders) to decide what is working. A desk order the broker holds only as Inactive is therefore not listed and is ended by the normal not-listed rule. Whether IB can revive an Inactive order is unverified; that is an accepted, documented risk.
 - **Schema v3 (`PRAGMA user_version = 3`)**: additive (tables `position_epochs`, `position_exit_incidents`), in the same migration transaction and backup-first path as v2, idempotent. Epochs are backfilled from counted fills only; no incident is created by the migration.
 
-## 2D. Phase 4 wave 1 (built, not enforced)
+## 2D. Phase 4 wave 1 (items 4 and 5 enforced; the BUY-side caps built, not enforced)
 
-Sections 1 to 2C above still describe everything the desk enforces today. Phase 4 wave 1 adds code for more BUY-side limits, but **none of it is called from the order path**: `store.py`, `risk.py`, `ibkr.py`, `exits.py`, `authz.py`, `worker.py` and `agent.py` are unchanged, there is no schema change (`SCHEMA_VERSION = 3`), and `config/desk.toml` has no new section. Do not read any limit below as active.
+Sections 1 to 2C above still describe everything the desk enforces today. Phase 4 wave 1 enforces two things and adds code for more BUY-side limits that is **not called from the order path**.
+
+- **Enforced: live quote for a BUY (item 5).** On the intraday / extended-hours limit path a BUY is refused with `QUOTE_NOT_LIVE` unless the quote's `freshness` is `LIVE` (IB `marketDataType`; a successful Alpaca quote counts as `LIVE`). SELL and exit marks are unchanged. Known limit: an IB quote whose type callback never arrived can still read `LIVE`, because ib_async defaults the type to 1.
+- **Enforced for research only: LLM fallback chain (item 4).** The research callers pass `RESEARCH_FAILOVER`. The BUY reviewer is unchanged and fails closed. When every node fails the research ends FAILED and creates no order.
+- **Not enforced:** the limits listed below. `store.py`, `exits.py`, `authz.py` and `agent.py` are unchanged, there is no schema change (`SCHEMA_VERSION = 3`), and `config/desk.toml` has no new section. Do not read any limit below as active.
 
 - **Limits that exist as code but are not enforced until wave 2** (all BUY-side; they are evaluated by one function, `buy_caps.evaluate`, that does not yet have a caller):
   - Leverage-adjusted gross exposure against NLV (`portfolio_limits.py`, `PORTFOLIO_GROSS`). An inverse fund adds to gross.
@@ -128,7 +132,7 @@ Sections 1 to 2C above still describe everything the desk enforces today. Phase 
   - A missing config section or key refuses the BUY. There is no default in code and no `enabled = false` switch.
   - Quantities are exact (`Decimal` and `Fraction`), rounded down; a value exactly at a limit passes.
 - **Numeric limits are not chosen yet.** They are a user decision, so no figure is written in this policy. The `desk.toml` sections (`[portfolio_limits]`, `[risk_sizing]`, `[cash_check]`) are to be added in wave 2.
-- **Advisory changes already in effect** (they feed the AI's research context only and do not gate any order): the CFTC COT figures use a 365-day window (`market_intel.py`); error objects in `llm.py` carry a status tag with unchanged type and text. The research-mode LLM chain, the delayed-data tag, the 23/5 session rule and corporate-action adjustment exist as unused modules.
+- **Advisory changes already in effect** (they feed the AI's research context only and do not gate any order): the CFTC COT figures use a 365-day window (`market_intel.py`); error objects in `llm.py` carry a status tag with unchanged type and text. The 23/5 session rule and corporate-action adjustment exist as unused modules.
 - Details, module names, config keys and the unverified facts are in `ARCHITECTURE.md` section 12.
 
 ## 3. Event-Driven Execution Policies

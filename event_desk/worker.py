@@ -651,7 +651,7 @@ class DeskWorker:
                 market_session=str(event.get("market_session") or ""),
                 trigger_source=str(event.get("source") or ""),
             )
-            caller = llm.make_caller(self.cfg, model_override=routed_model or None)
+            caller = llm.make_caller(self.cfg, model_override=routed_model or None, failover_classes=llm.RESEARCH_FAILOVER)
 
             def review_factory(timeout_s: int, _model=routed_model):
                 return risk_review.make_review_caller(self.cfg, model_override=_model or None, timeout_seconds=timeout_s)
@@ -1305,7 +1305,7 @@ class DeskWorker:
     def _bf_caller_factory(self, model: str):
         if self._default_caller is None:  # a caller was injected (tests, offline): use it for every model
             return self.llm_caller
-        return llm.make_caller(self.cfg, model_override=model or None)
+        return llm.make_caller(self.cfg, model_override=model or None, failover_classes=llm.RESEARCH_FAILOVER)
 
     def _bf_run_job(self, state) -> dict | None:
         """Background body: run_backfill with the worker's own market-data client; never raises."""

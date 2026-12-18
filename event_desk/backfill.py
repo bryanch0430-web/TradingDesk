@@ -1056,7 +1056,7 @@ def backfill_cmd(argv: list[str], out=print) -> int:
         market_data = MarketDataService(store=store)  # no fetcher: cached 5m bars and daily bar files only
 
         def caller_factory(model: str):
-            return llm.make_caller(cfg, model_override=model or None)
+            return llm.make_caller(cfg, model_override=model or None, failover_classes=llm.RESEARCH_FAILOVER)
 
         res = run_backfill(
             store=store, cfg=cfg, market_data=market_data, caller_factory=caller_factory, state=state, dry_run=dry, out=out if dry else None

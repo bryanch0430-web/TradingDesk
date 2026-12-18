@@ -14,6 +14,7 @@ import pytest
 
 from event_desk import api, exits, settings
 from event_desk import store as store_mod
+from event_desk.data_freshness import Freshness
 
 UTC = dt.timezone.utc
 FRI_CLOSE = dt.datetime(2026, 12, 11, 21, 0, tzinfo=UTC)  # normal close 16:00 New York
@@ -278,7 +279,7 @@ def test_eod_exit_sell_goes_through_risk_and_sells_the_whole_position(tmp_path, 
     with store_mod.DeskStore(tmp_path / "desk.db") as st:
         md = MarketDataService(
             store=st,
-            quote_fetcher=lambda s: Quote(s, D("47.48"), D("47.50"), D("47.49"), t["now"], "ibkr_paper", False, True),
+            quote_fetcher=lambda s: Quote(s, D("47.48"), D("47.50"), D("47.49"), t["now"], "ibkr_paper", False, True, freshness=Freshness.LIVE),
             daily_bars_override=_universe_bars(),
         )
 
@@ -319,7 +320,7 @@ def test_eod_exit_sell_goes_through_risk_and_sells_the_whole_position(tmp_path, 
     with store_mod.DeskStore(tmp_path / "desk2.db") as st:
         md = MarketDataService(
             store=st,
-            quote_fetcher=lambda s: Quote(s, D("47.48"), D("47.50"), D("47.49"), t["now"], "ibkr_paper", False, True),
+            quote_fetcher=lambda s: Quote(s, D("47.48"), D("47.50"), D("47.49"), t["now"], "ibkr_paper", False, True, freshness=Freshness.LIVE),
             daily_bars_override=_universe_bars(),
         )
         late = risk.evaluate_and_reserve(

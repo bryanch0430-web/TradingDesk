@@ -16,6 +16,7 @@ from event_desk import __main__ as cli
 from event_desk import authz, ibkr, lease, risk, settings, worker
 from event_desk import store as store_mod
 from event_desk.data import Bar
+from event_desk.data_freshness import Freshness
 from event_desk.market_data import MarketDataService, Quote
 
 D = Decimal
@@ -125,7 +126,7 @@ def _snap(now: dt.datetime, *, nlv="100000", avail="50000"):
 def _md(store, cfg, clock):
     return MarketDataService(
         store=store,
-        quote_fetcher=lambda s: Quote(s, D("39.98"), D("40.00"), D("39.99"), clock(), "ibkr_paper", False, True),
+        quote_fetcher=lambda s: Quote(s, D("39.98"), D("40.00"), D("39.99"), clock(), "ibkr_paper", False, True, freshness=Freshness.LIVE),
         daily_bars_override={e.symbol: _bars() for e in cfg["etfs"]},
     )
 

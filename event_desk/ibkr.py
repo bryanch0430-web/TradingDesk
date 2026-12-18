@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
-from event_desk import authz, calendar, lease, ledger, order_state, release_guard, settings
+from event_desk import authz, calendar, data_freshness, lease, ledger, order_state, release_guard, settings
 from event_desk import commission as commission_mod
 from event_desk.market_data import IntradayBarsResult, Quote
 
@@ -884,6 +884,8 @@ class PaperExecutor:
                 unavailable_reason="僅有延遲報價，不允許用於盤中自動送單" if delayed else "",
                 bid_size=dec(bid_sz) if _finite_pos(bid_sz) else None,
                 ask_size=dec(ask_sz) if _finite_pos(ask_sz) else None,
+                # BUY gate only; default None (not 1) so a missing type is UNKNOWN, never LIVE
+                freshness=data_freshness.from_ib_market_data_type(getattr(ticker, "marketDataType", None)),
             )
         except Exception as exc:
             return Quote(sym, None, None, None, None, "ibkr_paper", True, False, f"報價讀取失敗: {exc}")
@@ -909,6 +911,7 @@ class PaperExecutor:
             "bid": None,
             "ask": None,
             "is_delayed": False,
+            "freshness": data_freshness.Freshness.UNKNOWN.value,
             "nav_utc": None,
             "source": "ibkr_paper",
             "reason": "",
@@ -945,6 +948,7 @@ class PaperExecutor:
                 "bid": _finite_pos_str(getattr(ticker, "bid", None)),
                 "ask": _finite_pos_str(getattr(ticker, "ask", None)),
                 "is_delayed": getattr(ticker, "marketDataType", 1) in (3, 4),
+                "freshness": data_freshness.from_ib_market_data_type(getattr(ticker, "marketDataType", None)).value,
             }
             if any(v is not None for v in vals.values()):
                 res["available"] = True

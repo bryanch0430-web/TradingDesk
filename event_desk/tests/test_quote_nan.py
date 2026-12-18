@@ -12,6 +12,7 @@ import pytest
 from event_desk import agent, alpaca, ibkr, risk, settings
 from event_desk import store as store_mod
 from event_desk.data import Bar
+from event_desk.data_freshness import Freshness
 from event_desk.market_data import MarketDataService, Quote
 from event_desk.worker import DeskWorker
 
@@ -316,6 +317,7 @@ def test_risk_gate_rejects_buy_with_only_error_tool_or_only_get_holdings(tmp_pat
             source="ibkr_paper",
             is_delayed=False,
             available=True,
+            freshness=Freshness.LIVE,
         ),
     )
 

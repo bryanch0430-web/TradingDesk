@@ -12,6 +12,7 @@ import pytest
 from event_desk import agent, api, llm, risk, settings, watches, worker
 from event_desk import store as store_mod
 from event_desk.data import Bar
+from event_desk.data_freshness import Freshness
 from event_desk.market_data import IntradayBarsResult, MarketDataService, Quote
 
 UTC = dt.timezone.utc
@@ -291,7 +292,8 @@ def test_agent_set_list_cancel_kline_watch_and_risk_gate_exclusion(tmp_path, mon
         store=store,
         daily_bars_override=bars_map,
         quote_fetcher=lambda sym: Quote(
-            sym, Decimal("120.00"), Decimal("120.05"), Decimal("120.02"), clock.isoformat(timespec="seconds"), "ibkr_paper", False, True
+            sym, Decimal("120.00"), Decimal("120.05"), Decimal("120.02"), clock.isoformat(timespec="seconds"), "ibkr_paper", False, True,
+            freshness=Freshness.LIVE,
         ),
     )
     fake_buy_run = {

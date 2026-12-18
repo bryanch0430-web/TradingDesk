@@ -14,6 +14,7 @@ import pytest
 from event_desk import agent, data, macro_calendar, market_intel, settings
 from event_desk import store as store_mod
 from event_desk.data import Bar
+from event_desk.data_freshness import Freshness
 from event_desk.market_data import MarketDataService, Quote
 
 UTC = dt.timezone.utc
@@ -40,7 +41,7 @@ def _md(store, prices: dict[str, str] | None = None) -> MarketDataService:
 
     def fetch(sym: str) -> Quote:
         px = Decimal(prices.get(sym, "50.00"))
-        return Quote(sym, px - Decimal("0.01"), px + Decimal("0.01"), px, NOW, "ibkr_paper", False, True)
+        return Quote(sym, px - Decimal("0.01"), px + Decimal("0.01"), px, NOW, "ibkr_paper", False, True, freshness=Freshness.LIVE)
 
     return MarketDataService(store=store, daily_bars_override={e.symbol: _bars() for e in cfg["etfs"]}, quote_fetcher=fetch)
 
@@ -156,7 +157,9 @@ def _worker_with_reviewer(tmp_path, review_reply):
     md = MarketDataService(
         store=store,
         daily_bars_override={e.symbol: su_bars() for e in cfg["etfs"]},
-        quote_fetcher=lambda sym: Quote(sym, Decimal("50.00"), Decimal("50.02"), Decimal("50.01"), now, "ibkr_paper", False, True),
+        quote_fetcher=lambda sym: Quote(
+            sym, Decimal("50.00"), Decimal("50.02"), Decimal("50.01"), now, "ibkr_paper", False, True, freshness=Freshness.LIVE
+        ),
     )
     submitted: list[dict] = []
     review_calls: list[str] = []
@@ -331,7 +334,7 @@ def test_worker_builds_the_real_review_caller_with_a_bounded_timeout(tmp_path, m
     fake = w.llm_caller
     store.close()
     built: list[dict] = []
-    monkeypatch.setattr(llm, "make_caller", lambda cfg, model_override=None: fake)
+    monkeypatch.setattr(llm, "make_caller", lambda cfg, model_override=None, **_kw: fake)
 
     def fake_review_caller(cfg, *, model_override=None, timeout_seconds=None):
         built.append({"model": model_override, "timeout": timeout_seconds})

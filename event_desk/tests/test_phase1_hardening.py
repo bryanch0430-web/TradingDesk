@@ -29,6 +29,7 @@ from event_desk import store as store_mod
 from event_desk.backfill_types import Bar as BfBar
 from event_desk.backfill_types import OutageState, PositionState
 from event_desk.data import Bar
+from event_desk.data_freshness import Freshness
 from event_desk.market_data import MarketDataService, Quote
 
 D = Decimal
@@ -169,7 +170,7 @@ def test_executor_rejects_raw_dict_tampered_intent_and_non_live_sources(tmp_path
 
         md = MarketDataService(
             store=store,
-            quote_fetcher=lambda s: Quote(s, D("39.98"), D("40.00"), D("39.99"), now, "ibkr_paper", False, True),
+            quote_fetcher=lambda s: Quote(s, D("39.98"), D("40.00"), D("39.99"), now, "ibkr_paper", False, True, freshness=Freshness.LIVE),
             daily_bars_override={e.symbol: _bars() for e in cfg["etfs"]},
         )
         snap = _snap(now)
@@ -219,7 +220,7 @@ def test_presubmit_drawdown_halt_blocks_both_buy_and_sell_and_config_drift(tmp_p
     with store_mod.DeskStore(tmp_path / "desk.db") as store:
         md = MarketDataService(
             store=store,
-            quote_fetcher=lambda s: Quote(s, D("39.98"), D("40.00"), D("39.99"), now, "ibkr_paper", False, True),
+            quote_fetcher=lambda s: Quote(s, D("39.98"), D("40.00"), D("39.99"), now, "ibkr_paper", False, True, freshness=Freshness.LIVE),
             daily_bars_override={e.symbol: _bars() for e in cfg["etfs"]},
         )
         ok_snap = _snap(now, nlv="100000", positions=[("UPRO", 50)])
@@ -573,7 +574,7 @@ def test_worker_lease_fencing_startup_reconcile_first_and_crash_recovery(tmp_pat
         # Fresh pending event to verify reconcile_once runs BEFORE process_pending_events
         md = MarketDataService(
             store=store,
-            quote_fetcher=lambda s: Quote(s, D("39.98"), D("40.00"), D("39.99"), clock(), "ibkr_paper", False, True),
+            quote_fetcher=lambda s: Quote(s, D("39.98"), D("40.00"), D("39.99"), clock(), "ibkr_paper", False, True, freshness=Freshness.LIVE),
             daily_bars_override={e.symbol: _bars() for e in cfg["etfs"]},
         )
 
