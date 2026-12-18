@@ -41,11 +41,20 @@ CFTC_DISAGG_URL = (
     "https://publicreporting.cftc.gov/resource/72hh-3qpy.json"
     "?$select=report_date_as_yyyy_mm_dd,cftc_contract_market_code,"
     "m_money_positions_long_all,m_money_positions_short_all,open_interest_all"
-    "&$where=cftc_contract_market_code%20in('088691','084691')"
-    "&$order=report_date_as_yyyy_mm_dd%20DESC&$limit=120"
+    "&$where=cftc_contract_market_code%20=%20'{code}'"
+    "&$order=report_date_as_yyyy_mm_dd%20DESC&$limit={limit}"
 )
+# One query per commodity so neither can starve the other. 365 days of twice-weekly rows is about 105 per code.
+COT_FETCH_LIMIT_PER_COMMODITY = 150
+COT_WINDOW_DAYS = 365  # calendar days, both ends inclusive
+COT_MIN_ROWS = 26  # distinct report dates required in the window for a percentile
+COT_MIN_SPAN_DAYS = 330  # earliest-to-latest span required in the window for a percentile
+COT_WOW_MIN_DAYS = 7  # week-over-week base must be at least this many days before the latest report
+COT_WOW_MAX_DAYS = 14  # ... and at most this many, else wow_change is unavailable
 
 _COT_LOCK = threading.RLock()
+COT_TOTAL_TIMEOUT_S = 15.0  # one deadline shared by both per-commodity requests (the old single request used 15 s)
+_COT_CLOCK = time.monotonic
 _COT_CACHE: dict[tuple[str, bool], tuple[float, dict]] = {}
 
 
@@ -579,7 +588,9 @@ def compute_sector_relative_strength(market_data, cfg: dict, *, as_of_date: dt.d
     }
 
 
-def _classify_cot_crowding(pct_52w: float) -> str:
+def _classify_cot_crowding(pct_52w: float | None) -> str:
+    if pct_52w is None:
+        return "UNAVAILABLE"
     if pct_52w >= 85.0:
         return "CROWDED_LONG"
     if pct_52w >= 70.0:
@@ -591,37 +602,92 @@ def _classify_cot_crowding(pct_52w: float) -> str:
     return "NEUTRAL"
 
 
-def _summarize_cot_metal(rows: list[dict], label: str) -> dict | None:
-    if not rows:
-        return None
+def _parse_cot_rows(rows: list[dict]) -> list[dict]:
+    """Parse raw Socrata rows; rows with an invalid calendar date or non-numeric positions are dropped."""
     parsed: list[dict] = []
     for r in rows:
-        rep_raw = str(r.get("report_date_as_yyyy_mm_dd") or "")[:10]
-        if len(rep_raw) != 10:
-            continue
         try:
+            rep_date = dt.date.fromisoformat(str(r.get("report_date_as_yyyy_mm_dd") or "")[:10])
             mm_long = int(float(r.get("m_money_positions_long_all") or 0))
             mm_short = int(float(r.get("m_money_positions_short_all") or 0))
             oi = int(float(r.get("open_interest_all") or 0))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         parsed.append(
             {
-                "report_date": rep_raw,
+                "report_date": rep_date.isoformat(),
                 "mm_long": mm_long,
                 "mm_short": mm_short,
                 "mm_net_long": mm_long - mm_short,
                 "open_interest": oi,
             }
         )
-    if not parsed:
+    return parsed
+
+
+def _dedupe_cot_rows(parsed: list[dict]) -> tuple[list[dict], int]:
+    """One row per report date, sorted ascending. Among same-date rows the winner is the max of
+    (open_interest, mm_long, mm_short), so the result never depends on input order. Returns (rows, duplicates_dropped)."""
+    best: dict[str, dict] = {}
+    for x in parsed:
+        cur = best.get(x["report_date"])
+        if cur is None or (x["open_interest"], x["mm_long"], x["mm_short"]) > (cur["open_interest"], cur["mm_long"], cur["mm_short"]):
+            best[x["report_date"]] = x
+    rows = [best[k] for k in sorted(best)]
+    return rows, len(parsed) - len(rows)
+
+
+def _select_cot_window(rows_asc: list[dict], *, window_days: int = COT_WINDOW_DAYS) -> list[dict]:
+    """Rows with latest - window_days <= report_date <= latest (both ends inclusive), compared as dates."""
+    if not rows_asc:
+        return []
+    latest = dt.date.fromisoformat(rows_asc[-1]["report_date"])
+    floor = latest - dt.timedelta(days=window_days)
+    return [x for x in rows_asc if floor <= dt.date.fromisoformat(x["report_date"]) <= latest]
+
+
+def _cot_prior_by_date(rows_asc: list[dict], *, min_days: int = COT_WOW_MIN_DAYS, max_days: int = COT_WOW_MAX_DAYS) -> dict | None:
+    """Nearest report at least min_days and at most max_days calendar days before the latest, else None."""
+    if len(rows_asc) < 2:
         return None
-    parsed.sort(key=lambda x: x["report_date"], reverse=True)
-    latest = parsed[0]
-    wow_change = latest["mm_net_long"] - parsed[1]["mm_net_long"] if len(parsed) >= 2 else None
+    latest = dt.date.fromisoformat(rows_asc[-1]["report_date"])
+    for x in reversed(rows_asc[:-1]):
+        gap = (latest - dt.date.fromisoformat(x["report_date"])).days
+        if gap >= min_days:
+            return x if gap <= max_days else None
+    return None
+
+
+def _summarize_cot_metal(rows: list[dict], label: str) -> dict | None:
+    """Summarise one commodity.
+
+    percentile_52w (name kept for consumers) is computed over ONE observation per ISO week of the 365-day window (the
+    latest report date in each ISO week, so weekly and twice-weekly cadence weigh every week equally): the share of those
+    weekly observations whose managed-money net is <= the latest net, in percent, 1 decimal. The latest report is always
+    the reference and is included, so ties count in the latest's favour (all-equal series gives 100.0; the minimum
+    possible value is 100/n_weeks). It is None, and crowding_state is "UNAVAILABLE", unless the window spans
+    >= COT_MIN_SPAN_DAYS days and holds >= COT_MIN_ROWS distinct ISO weeks. weeks_sampled = ISO weeks used;
+    rows_in_window = report rows in the window.
+    """
+    if not rows:
+        return None
+    asc, dup_dropped = _dedupe_cot_rows(_parse_cot_rows(rows))
+    if not asc:
+        return None
+    latest = asc[-1]
+    window = _select_cot_window(asc)
+    prior = _cot_prior_by_date(asc)
+    wow_change = latest["mm_net_long"] - prior["mm_net_long"] if prior else None
     net_pct_oi = round(latest["mm_net_long"] / latest["open_interest"] * 100.0, 2) if latest["open_interest"] > 0 else None
-    window = [x["mm_net_long"] for x in parsed[:52]]
-    pct_52w = round(sum(1 for v in window if v <= latest["mm_net_long"]) / len(window) * 100.0, 1)
+    span_days = (dt.date.fromisoformat(window[-1]["report_date"]) - dt.date.fromisoformat(window[0]["report_date"])).days
+    pct_52w: float | None = None
+    by_week: dict[tuple[int, int], dict] = {}
+    for x in window:  # ascending, so the last row of each ISO week wins
+        iso = dt.date.fromisoformat(x["report_date"]).isocalendar()
+        by_week[(iso[0], iso[1])] = x
+    weekly = list(by_week.values())
+    if len(weekly) >= COT_MIN_ROWS and span_days >= COT_MIN_SPAN_DAYS:
+        pct_52w = round(sum(1 for x in weekly if x["mm_net_long"] <= latest["mm_net_long"]) / len(weekly) * 100.0, 1)
     return {
         "commodity": label,
         "report_date": latest["report_date"],
@@ -632,8 +698,12 @@ def _summarize_cot_metal(rows: list[dict], label: str) -> dict | None:
         "open_interest": latest["open_interest"],
         "net_pct_oi": net_pct_oi,
         "percentile_52w": pct_52w,
-        "weeks_sampled": len(window),
+        "weeks_sampled": len(weekly),
         "crowding_state": _classify_cot_crowding(pct_52w),
+        "window_days": COT_WINDOW_DAYS,
+        "rows_in_window": len(window),
+        "wow_base_date": prior["report_date"] if prior else None,
+        "duplicates_dropped": dup_dropped,
     }
 
 
@@ -665,35 +735,44 @@ def fetch_cftc_cot(
                 if (now_mono - cached_at) < ttl:
                     return cached_val
 
-    try:
-        req = urllib.request.Request(CFTC_DISAGG_URL, headers={"User-Agent": "DeskEventResearch research@desk-etf-app.org"})
-        with opener(req, timeout=15) as r:
-            rows = json.loads(r.read(500_000).decode("utf-8"))
-    except Exception as exc:
+    metals: dict[str, dict | None] = {}
+    errors: list[str] = []
+    err_by_key: dict[str, str | None] = {"gold": None, "silver": None}
+    deadline = _COT_CLOCK() + COT_TOTAL_TIMEOUT_S
+    for code, key, label in (("088691", "gold", "COMEX Gold"), ("084691", "silver", "COMEX Silver")):
+        try:
+            url = CFTC_DISAGG_URL.format(code=code, limit=COT_FETCH_LIMIT_PER_COMMODITY)
+            req = urllib.request.Request(url, headers={"User-Agent": "DeskEventResearch research@desk-etf-app.org"})
+            with opener(req, timeout=max(1.0, deadline - _COT_CLOCK())) as r:
+                payload = json.loads(r.read(500_000).decode("utf-8"))
+            rows = [x for x in payload if str(x.get("cftc_contract_market_code") or "").strip() == code]
+            if cutoff is not None:
+                cut_iso = cutoff.isoformat()
+                rows = [x for x in rows if str(x.get("report_date_as_yyyy_mm_dd") or "")[:10] <= cut_iso]
+            metals[key] = _summarize_cot_metal(rows, label)
+        except Exception as exc:
+            metals[key] = None
+            errors.append(type(exc).__name__)
+            err_by_key[key] = type(exc).__name__
+    gold, silver = metals["gold"], metals["silver"]
+    if len(errors) == 2:
         return {
             "available": False,
             "source": "cftc_disagg_socrata",
-            "reason": f"CFTC COT 讀取失敗：{type(exc).__name__}",
+            "reason": f"CFTC COT 讀取失敗：{errors[0]}",
             "gold": None,
             "silver": None,
+            "errors": err_by_key,
         }
-
-    if cutoff is not None:
-        cut_iso = cutoff.isoformat()
-        rows = [x for x in rows if str(x.get("report_date_as_yyyy_mm_dd") or "")[:10] <= cut_iso]
-
-    gold_rows = [x for x in rows if str(x.get("cftc_contract_market_code") or "").strip() == "088691"]
-    silver_rows = [x for x in rows if str(x.get("cftc_contract_market_code") or "").strip() == "084691"]
-    gold = _summarize_cot_metal(gold_rows, "COMEX Gold")
-    silver = _summarize_cot_metal(silver_rows, "COMEX Silver")
 
     out = {
         "available": bool(gold or silver),
         "source": "cftc_disagg_socrata",
         "gold": gold,
         "silver": silver,
+        "errors": err_by_key,
     }
-    if use_cache and out["available"]:
+    if use_cache and out["available"] and not errors:  # a partial result is never cached
         with _COT_LOCK:
             _COT_CACHE[cache_key] = (now_mono, out)
     return out

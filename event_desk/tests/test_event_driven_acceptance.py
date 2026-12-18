@@ -2459,6 +2459,15 @@ def test_market_intel_sector_rs_pit_and_cftc_cot(tmp_path):
         {"report_date_as_yyyy_mm_dd": "2026-11-24T00:00:00.000", "cftc_contract_market_code": "084691",
          "m_money_positions_long_all": "30000", "m_money_positions_short_all": "10000", "open_interest_all": "110000"},
     ]
+    # Pad with 46 older weekly reports per metal (to 2025-12-23) so the 365-day window is long enough for a percentile:
+    # gold pad nets are all below the latest net (percentile 100); silver pad nets alternate -20000 / +40000 (percentile 50).
+    for k in range(1, 47):
+        pad_d = (dt.date(2026, 11, 17) - dt.timedelta(days=7 * k)).isoformat() + "T00:00:00.000"
+        cot_rows.append({"report_date_as_yyyy_mm_dd": pad_d, "cftc_contract_market_code": "088691",
+                         "m_money_positions_long_all": "70000", "m_money_positions_short_all": "20000", "open_interest_all": "300000"})
+        s_long, s_short = ("10000", "30000") if k % 2 else ("50000", "10000")
+        cot_rows.append({"report_date_as_yyyy_mm_dd": pad_d, "cftc_contract_market_code": "084691",
+                         "m_money_positions_long_all": s_long, "m_money_positions_short_all": s_short, "open_interest_all": "100000"})
 
     class _FakeResp:
         def __init__(self, data_bytes: bytes):

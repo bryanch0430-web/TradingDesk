@@ -12,7 +12,7 @@ from __future__ import annotations
 import datetime as dt
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from event_desk import calendar, release_guard
+from event_desk import calendar, release_guard, sessions
 
 ADV_DAYS = 20
 LARGE_VS_ADV_PCT = Decimal("1")  # proposed notional above 1% of ADV20 $ -> LARGE_VS_ADV
@@ -127,11 +127,29 @@ def _last_closed_session(now: dt.datetime) -> dt.date:
         return now.astimezone(calendar.NY).date() - dt.timedelta(days=1)
 
 
-def adv_view(daily_bars, now_utc: dt.datetime, days: int = ADV_DAYS) -> dict:
+def _rth_adv_keys(daily_bars, cutoff: dt.date, volume_basis) -> dict:
+    if volume_basis is None:  # nothing new is emitted unless the caller declares a basis (keeps the output identical to before)
+        return {}
+    try:
+        r = sessions.adv20_rth_usd(daily_bars or [], volume_basis=volume_basis, as_of_date=cutoff)
+    except Exception:  # advisory only: never break the legacy view
+        return {"adv_basis": "unknown", "adv20_rth_usd": None, "adv20_rth_status": "error"}
+    return {
+        "adv_basis": "rth" if r.available else "unknown",
+        "adv20_rth_usd": None if r.adv20_rth_usd is None else str(r.adv20_rth_usd.quantize(Decimal(1), rounding=ROUND_HALF_UP)),
+        "adv20_rth_status": r.reason.value,
+    }
+
+
+def adv_view(daily_bars, now_utc: dt.datetime, days: int = ADV_DAYS, *, volume_basis=None) -> dict:
     """Average daily volume over the last `days` complete sessions at now_utc.
 
     A bar counts only once its session has closed (so a bar dated today is excluded during the session; in replay the
     cache can hold today's full-day volume). adv_usd is the mean of close * volume per day, not ADV shares * price.
+
+    Additive, advisory keys, emitted ONLY when `volume_basis` is passed: adv_basis ("rth" or "unknown"), adv20_rth_usd (digits
+    string or None) and adv20_rth_status (one lower-case word without underscore, so llm.known_ids ignores it), from
+    sessions.adv20_rth_usd. The legacy keys and flags are unchanged; without `volume_basis` the output is identical to before.
     """
     now = _utc(now_utc)
     cutoff = _last_closed_session(now)
@@ -142,12 +160,20 @@ def adv_view(daily_bars, now_utc: dt.datetime, days: int = ADV_DAYS) -> dict:
             continue
         by_date[d] = (c, v)
     dates = sorted(by_date)[-max(1, int(days)) :]
+    extra = _rth_adv_keys(daily_bars, cutoff, volume_basis)
     if not dates:
-        return {"adv20_shares": None, "adv20_usd": None, "adv_days": 0, "adv_last_date": None}
+        return {"adv20_shares": None, "adv20_usd": None, "adv_days": 0, "adv_last_date": None, **extra}
     n = Decimal(len(dates))
     shares = sum((by_date[d][1] for d in dates), Decimal(0)) / n
     usd = sum((by_date[d][0] * by_date[d][1] for d in dates), Decimal(0)) / n
-    return {"adv20_shares": _whole(shares), "adv20_usd": _whole(usd), "adv_days": len(dates), "adv_last_date": dates[-1].isoformat(), "_adv_usd": usd}
+    return {
+        "adv20_shares": _whole(shares),
+        "adv20_usd": _whole(usd),
+        "adv_days": len(dates),
+        "adv_last_date": dates[-1].isoformat(),
+        "_adv_usd": usd,
+        **extra,
+    }
 
 
 def liquidity_profile(
@@ -156,6 +182,8 @@ def liquidity_profile(
     now_utc: dt.datetime,
     proposed_notional: float | None = None,
     max_spread_bps: float = 50,
+    *,
+    volume_basis=None,
 ) -> dict:
     """Execution-cost view for one symbol: spread, touch size, ADV20, order size vs both, session and flags.
 
@@ -182,7 +210,7 @@ def liquidity_profile(
     touch = min(sides) if sides else None
     q_time = _parse_utc(q.get("quote_utc"))
 
-    adv = adv_view(daily_bars, now)
+    adv = adv_view(daily_bars, now, volume_basis=volume_basis)
     adv_usd = adv.pop("_adv_usd", None)
     notional = _pos(proposed_notional)
     pct_adv = notional / adv_usd * 100 if notional is not None and adv_usd else None

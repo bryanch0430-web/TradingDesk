@@ -590,3 +590,93 @@ Behaviour that is by design but easy to misread:
   `accountValues`; a missing rate blocks orders (`ibkr._extract_account_values`).
 - **LLM tools can write** K-line watch rows (`set_kline_watch`, `cancel_kline_watch`, capped by `[watches] max_active`). A watch only enqueues a research event; it cannot trade.
 - **Downtime backfill** (`backfill*.py`) is counterfactual: `source_mode = "backfill"`, it cannot be authorised, and `worker.send_backfill_closes_once` no longer creates broker orders; it only syncs statuses of legacy close orders.
+
+## 12. Phase 4 wave 1: pure modules, not yet wired
+
+Wave 1 adds new modules and three advisory fixes. **Nothing in wave 1 is called from the order path.** `store.py`, `risk.py`, `ibkr.py`, `exits.py`, `authz.py`, `worker.py`, `agent.py` and `config/desk.toml` are unchanged. There is no schema change (`SCHEMA_VERSION` is still 3). No call site passes `failover_classes` to `llm.make_caller`. A limit described below is code that exists and is tested; it is not a limit the desk enforces today. The `desk.toml` sections named here are to be added in wave 2; they are not in the file now.
+
+### 12.1 Status of the eight Phase 4 items
+
+| Item | Module(s) | Built in wave 1 | Wired / enforced today | What wave 2 still has to do |
+|---|---|---|---|---|
+| 1 Portfolio limits (gross, group, opposite direction) | `portfolio_limits.py`, `buy_caps.py` | Pure caps and refusals | No | Hook in `store.reserve_and_create_order`; add the config section; build held lines, prices and the correlation table as inputs; build the by-symbol reservation map for all symbols; recompute the reservation and the authorization from the final quantity; the mixed test `[BUY raises, SELL]` is mandatory |
+| 2 Risk-budget sizing | `risk_sizing.py`, `buy_caps.py` | `qty_by_risk`, the cap factory, the final-quantity risk record | No | Same hook; pass the intent's `stop_pct`; decide where `initial_risk_usd` is stored per order |
+| 3 Cash check | `cash_check.py`, `buy_caps.py` | Cap from explicit cash tags | No | Feed `TotalCashValue` / `SettledCash` in USD; decide whether the tags may be added to `ibkr.SUMMARY_TAGS` without risk to a SELL |
+| 4 LLM fallback chain | `llm.py`, `llm_health.py` | Opt-in research mode | No (default path unchanged; the opt-in is unused) | Pass `failover_classes` from the research call sites; record the answering node in `agent.py` |
+| 5 Delayed-bar gating | `data_freshness.py` | Enum and mappers | No | Tag every quote with `getattr(ticker, "marketDataType", None)`; require LIVE where a BUY needs live data |
+| 6 23/5 sessions and ADV | `sessions.py`, `liquidity.py` | Session rule, `trade_date_of`, `adv20_rth_usd`, an additive key set | No (advisory only; no caller passes `volume_basis`) | Declare the volume basis per bar; decide the trade-date roll; re-key `daily_pnl` first (12.5) |
+| 7 COT window | `market_intel.py` | 365-day window, one query per commodity | Yes, advisory output only | None for the window; the start date of twice-weekly data is unverified (12.9) |
+| 8 Corporate actions | `corporate_actions.py` | Table loader, `adjust_bars`, `adjust_position` | No | Add the table to `desk.toml`; choose where adjusted bars are read; rescale stops and held quantity under review |
+
+Only item 7 changes what the desk does today, and only the COT numbers shown to the AI in the research context (`agent.py`, `api.py`). Items 4 and 6 change code on live paths but not their behaviour: error objects in `llm.py` now carry an HTTP status tag (type and text unchanged), and `liquidity.adv_view` returns the same keys unless `volume_basis` is passed.
+
+### 12.2 BUY caps (`buy_caps.py`)
+
+- `buy_caps.evaluate(view_kwargs, caps_fn, *, required=DEFAULT_REQUIRED)` is the single entry point. It never raises for a Python object a caller can pass. It returns a `Resolution` (`qty`, `binding`, `refusals`, `record`).
+- Every limit is a `CapCandidate` with a `BindingConstraint`: `REQUESTED_SIZE_PCT`, `PROPOSED_QTY`, `AVAILABLE_FUNDS`, `SYMBOL_CAP` (the existing caps, passed in as `TxView.base_candidates`), `PORTFOLIO_GROSS`, `PORTFOLIO_GROUP`, `OPPOSITE_DIRECTION_CONFLICT`, `RISK_BUDGET`, `CASH` and `CORPORATE_ACTION_PENDING` (refusal only; `buy_caps.make_corporate_action_cap` builds it, and `max_qty=None` means nothing is pending).
+- `qty` is the minimum over all limits. It can never exceed a base candidate. Any refusal makes `qty` 0. Refusals read `UPPER_SNAKE: text`.
+- Required set: `DEFAULT_REQUIRED` = `PORTFOLIO_GROSS`, `PORTFOLIO_GROUP`, `RISK_BUDGET`, `CASH`, `CORPORATE_ACTION_PENDING`. A caller may add to it, never remove. A missing required candidate is `BUY_CAPS_INPUT_INVALID`, so a list cannot pass on the base caps alone.
+- Whenever the final quantity is below 1 the refusal list ends with `BUY_CAPS_ZERO_QTY: <binding name or NONE>`, so it is never empty at quantity 0.
+- `TxView.reserved_buy_by_symbol` must sum exactly to `reserved_buy_total`, else `BUY_CAPS_INPUT_INVALID`. In `portfolio_limits` the held book must agree with `view.held_qty` for the candidate symbol, else a refusal.
+- `parse_dec_str` refuses a string longer than `MAX_DEC_STR_LEN` (200) before parsing.
+- The binding constraint is named after the minimum. Ties go in `TIE_ORDER`: `CORPORATE_ACTION_PENDING`, `OPPOSITE_DIRECTION_CONFLICT`, `CASH`, `AVAILABLE_FUNDS`, `PORTFOLIO_GROSS`, `PORTFOLIO_GROUP`, `SYMBOL_CAP`, `RISK_BUDGET`, `PROPOSED_QTY`, `REQUESTED_SIZE_PCT`.
+- `Resolution.record` is a flat dict of str keys and str or int values (`RECORD_VERSION` 2): `v`, `symbol`, the view inputs, `qty`, `binding`, `refusal_count`, and, when a `RISK_BUDGET` candidate exists, `risk.initial_risk_usd_order` and `risk.position_risk_usd` computed at the FINAL quantity and rounded up to the cent. Unusable risk detail records `INVALID` and refuses the BUY (`RISK_SIZING_INPUT_INVALID`).
+- Arithmetic is exact: inputs are `Decimal` (a runtime float is refused; a parsed TOML float goes through `Decimal(str(x))`), and every fit test and floor uses `fractions.Fraction`. Shares round down. A value exactly at a limit passes.
+- BUY-only by signature: no function takes an action, so none can be applied to a SELL.
+- Planned hook: one call inside `store.reserve_and_create_order`, in the same `BEGIN IMMEDIATE` transaction that reads the reservations: `r = evaluate(...)`, then `qty = min(qty, r.qty)`, add `r.refusals` to the reject reasons, store `r.record`. Any error in the caps is a refusal of that BUY. It must never propagate out of the reservation and never reach a SELL in the same run. This hook does not exist yet.
+
+### 12.3 The three cap modules and their config
+
+No limit has a default in code and none has an on/off switch. A missing section, a missing key, an unknown key or an out-of-range value gives a `ConfigInvalid` and a refusal candidate, so the BUY is refused. Each module reads the already-parsed TOML dict through `load_config(cfg)`. The numeric limits are not chosen yet (user decision), so this document gives ranges, not values.
+
+- `portfolio_limits.py`, section `[portfolio_limits]` (all keys required): `max_gross_x` (0 < x <= 10), `max_group_gross_x` (0 < x <= 10), `corr_threshold` (0 < x <= 1, applied to |rho|), `corr_lookback_returns` (integer 20..252), `corr_min_returns` (integer 10..lookback), `unknown_leverage` (integer 1..5), plus the tables `[portfolio_limits.groups]` (`name = ["SYM", ...]`, static groups) and `[portfolio_limits.opposite_pairs]` (`name = ["A", "B"]`, exactly two distinct symbols). Both tables may be empty. Their symbols must be in the `[[etf]]` universe. Each `[[etf]]` row needs a non-empty `theme` (`Fund.theme`). Opposite pairs are DERIVED from the universe (same `theme`, opposite `side`); `opposite_pairs` can only add pairs, and an empty table never disables the derived ones. Refusal codes: `PORTFOLIO_CONFIG_INVALID`, `PORTFOLIO_INPUT_INVALID`, `PORTFOLIO_GROSS_LIMIT`, `PORTFOLIO_GROUP_LIMIT`, `OPPOSITE_DIRECTION_CONFLICT`, `PORTFOLIO_LIMITS_ERROR`.
+  Gross is leverage-adjusted and uses |leverage|, so an inverse fund adds to gross. A held line with no usable close is priced from `avg_cost` (flag `PRICED_FROM_AVG_COST`), or from the largest usable price in the book (`PRICED_FROM_FALLBACK`); it is never dropped. A symbol outside `[[etf]]` uses `unknown_leverage`. Correlation is Spearman over pre-built daily returns; a pair with no usable value counts as grouped. The opposite-direction refusal looks at held quantity and active BUY reservations.
+- `risk_sizing.py`, section `[risk_sizing]` (both keys required): `risk_budget_pct` (0 < x <= 5, percent of NLV) and `min_stop_pct` (0 < x <= 50). It budgets the whole position: `(held_qty + q) * sizing_price * max(stop_pct, min_stop_pct) / 100 <= nlv * risk_budget_pct / 100`. `q < 1` is `RISK_BUDGET_EXCEEDED`. Other codes: `RISK_SIZING_CONFIG_INVALID`, `RISK_SIZING_INPUT_INVALID`, `RISK_SIZING_ERROR`.
+- `cash_check.py`, section `[cash_check]` (all keys required): `binding_tags` (non-empty list of distinct tags from `TotalCashValue`, `SettledCash`), `safety_buffer_pct` (0 <= x < 50), `commission_per_share` (0 <= x <= 1), `commission_min_per_order` (0 <= x <= 100). The caller passes the cash values as USD `Decimal`s. A configured tag that is absent is `CASH_INPUT_MISSING`. `SettledCash` is an allowed tag, but `ibkr.SUMMARY_TAGS` does not fetch it today, so configuring it refuses every BUY until wave 2 reads it separately. Room is `min(tag values) * (100 - buffer) / 100 - reserved BUY total`; `q < 1` is `CASH_INSUFFICIENT`. Other codes: `CASH_CONFIG_INVALID`, `CASH_CHECK_ERROR`. Wave 1 does not add `SettledCash` to `ibkr.SUMMARY_TAGS`.
+
+### 12.4 LLM fallback chain (`llm.py`, `llm_health.py`)
+
+- Default path unchanged. `llm.make_caller(cfg)` with no `failover_classes` (or `{QUOTA}`) keeps the `main` behaviour: fail over on quota or rate errors only, fail closed on everything else. It does not read `llm_health` state. `clear_cooldowns` now also calls `llm_health.reset`.
+- Opt-in research mode: `make_caller(cfg, failover_classes=llm_health.RESEARCH_FAILOVER)` routes through `llm_health.run_chain`. The set must contain `QUOTA` and only known classes, else `ValueError`.
+- Error classes (`llm_health.classify`, from HTTP status or exception type first, provider text only to confirm a class): `QUOTA`, `TRANSIENT`, `AUTH`, `MODEL_MISSING`, `UNCONFIGURED`, `OTHER`. A node that fails with `AUTH`, `MODEL_MISSING` or `UNCONFIGURED` is skipped for 3600 s, `TRANSIENT` for 60 s, `QUOTA` for 300 s (the existing quota cool-down map). Each duration can be set in `[llm]` (`node_auth_disable_seconds`, `node_model_missing_disable_seconds`, `node_transient_skip_seconds`, `fallback_cooldown_seconds`); none is in `desk.toml` today.
+- Total budget: 150 s per chain call (`chain_total_timeout_seconds`), checked before each attempt; each attempt's timeout is clipped to the time left; no attempt starts with less than `chain_min_attempt_seconds` (10 s) left.
+- A node in cool-down is tried last, not never: `LLMUnavailable` (a `RuntimeError`) is raised only after every configured node was attempted or skipped as keyless, or when the budget is spent. A single-node chain always attempts. The reply carries `node` and `failover`, so the answering node can be named.
+- Health state is keyed by (node, routed model) behind a `threading.Lock`. Logs and exception text name nodes and classes only.
+- The BUY risk reviewer must never be given the wider set. `risk_review.py` calls `make_caller` without `failover_classes`, and a test pins that a non-quota error there still ends in HOLD.
+- Known limit: when research mode fails over on a non-quota error it calls nodes `main` would not have called, so the quota cool-down map can differ from `main`'s afterwards. The reviewer reads that shared map, so it may start on a different configured node than before. Each reviewer call still fails closed on its own node.
+
+### 12.5 Sessions and ADV (`sessions.py`, `liquidity.py`)
+
+- `Session` is `OVERNIGHT`, `PRE`, `RTH`, `POST` or `CLOSED`. `session_of(ts_utc, launch_utc=...)` uses New York wall time and `calendar.py` for holidays and half days; there is no second holiday table. Overnight (21:00 to 04:00) exists only when the next calendar day is an XNYS session, and only from `DEFAULT_LAUNCH_UTC` (2026-12-07 02:00 UTC, Sunday 2026-12-06 21:00 New York). Before it every function equals today's behaviour.
+- `trade_date_of(ts_utc)` by default equals `trades.fill_session`: the first session whose regular close is at or after the instant, so an overnight or weekend instant belongs to the next trading day. `roll_et=dt.time(20, 0)` is an opt-in alternative (roll at 20:00 New York); whether to adopt it is a user decision and nothing uses it.
+- `adv20_rth_usd(bars, volume_basis=..., as_of_date=...)` returns an `Adv20Result` and never guesses a number. It is unavailable with fewer than 20 consecutive XNYS sessions, a missing session, a stale series (more than one session behind), an unknown, mixed or `ALL_SESSIONS` volume basis, a duplicate date, or an invalid bar. The reason is one lower-case word, so `llm.known_ids` does not collect it.
+- `liquidity.adv_view` and `liquidity_profile` take a keyword `volume_basis=None`. Only when it is passed do they add `adv_basis`, `adv20_rth_usd` and `adv20_rth_status`. Existing keys and values do not change. No caller passes it today.
+- Wiring hazard: `store.py` writes `daily_pnl.trade_date` as the New York calendar date of the snapshot, and `trades.py` matches those rows against `fill_session` dates. An overnight fill on Sunday 22:00 belongs to Monday in `trade_date_of` and `fill_session` but a snapshot keyed by calendar date is filed under Sunday. Re-key `daily_pnl` before wiring `trade_date_of` into `store.py` or `trades.py`.
+
+### 12.6 COT window (`market_intel.py`)
+
+- The CFTC fetch now runs one query per commodity (limit 150 rows each), so one commodity cannot starve the other. The window is 365 calendar days with both ends inclusive (`COT_WINDOW_DAYS`), measured back from the latest report date. Rows are de-duplicated by report date.
+- `percentile_52w` (name kept) uses one observation per ISO week of the window. It is `None` and `crowding_state` is `UNAVAILABLE` unless the window spans at least 330 days and holds at least 26 ISO weeks. `wow_change` uses the nearest report 7 to 14 days before the latest, else `None`. A partial result (one metal failed) is not cached, and the result carries an `errors` mapping of exception type names per metal. The two requests share one 15 s deadline (`COT_TOTAL_TIMEOUT_S`), as the old single request had. New keys: `window_days`, `rows_in_window`, `wow_base_date`, `duplicates_dropped`; `weeks_sampled` now counts ISO weeks used.
+
+### 12.7 Data freshness (`data_freshness.py`)
+
+- `Freshness` is `LIVE`, `FROZEN`, `DELAYED`, `HISTORICAL` or `UNKNOWN`, ordered best to worst. `combine` returns the worst; no argument or a non-`Freshness` argument gives `UNKNOWN`. `is_live_for_buy` is true only for `LIVE`.
+- `from_ib_market_data_type(value)`: an exact `int` 1 is `LIVE`, 2 `FROZEN`, 3 and 4 `DELAYED`. Everything else, including `None`, a bool and a float, is `UNKNOWN`. It never raises.
+- Callers must pass `getattr(ticker, "marketDataType", None)`. ib_async's class default for `Ticker.marketDataType` is 1, so a default of 1 would make a missing value look live. Nothing consumes the module yet.
+
+### 12.8 Corporate actions (`corporate_actions.py`)
+
+- `load_actions(cfg)` reads an array of tables `[[corporate_actions]]` (`symbol`, `effective_date`, `new_shares`, `old_shares`, `kind` = `REVERSE_SPLIT` or `FORWARD_SPLIT`). Any bad row is collected into one `CorporateActionConfigError`. The table is to be added in wave 2; the SOXS / TECS / TZA 1:10 reverse split of 2026-07-15 is the test case.
+- `adjust_bars(bars, actions, symbol=..., as_of=..., force_keys=())` returns a `BarAdjustment` with a NEW bar list. Each selected action lands in exactly one bucket: `applied`, `skipped_provider_adjusted`, `ambiguous` or `not_yet_effective`. Only a bar series classified RAW is adjusted.
+- `classify_continuity` compares the one-day step across the effective date with a plausible range of 0.4 to 2.5 for a 3x fund. If the raw and adjusted ranges overlap (a factor of 6.25 or less) the action is always `AMBIGUOUS`. Only ratios above 6.25, such as 1:10, classify by themselves. An `AMBIGUOUS` action changes nothing unless a human names its key in `force_keys` (forcing twice double-adjusts).
+- `adjust_position` floors the whole-share quantity and returns the exact `fractional_remainder`; it never invents shares.
+- It is deliberately NOT hooked into `market_data.get_daily_bars`, because two exit SELL paths read that function and an adjustment error there could delay or shrink a SELL. No stored value is rewritten, no stop is rescaled and no lock is cleared.
+
+### 12.9 Unverified facts
+
+- Whether the IB Hong Kong paper account returns `SettledCash`, and in which currency each cash tag arrives.
+- Whether a ticker always receives a market-data-type message, so that `marketDataType` is reliable when it is absent.
+- The basis of the vendors' daily volume since 2026-12-07 (regular session only, or all 23 hours), and whether it differs by vendor.
+- The date from which CFTC COT data is published twice weekly.
+- Whether the night after a Monday holiday has an overnight session (the code treats it as OVERNIGHT; this is an open decision).
+- Whether IBKR rescales average cost on the morning of a split.

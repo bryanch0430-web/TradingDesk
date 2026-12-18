@@ -19,6 +19,9 @@ import time
 import urllib.error
 import urllib.request
 
+from event_desk import llm_health
+from event_desk.llm_health import RESEARCH_FAILOVER, LLMUnavailable  # noqa: F401 - re-exported
+
 logger = logging.getLogger(__name__)
 
 ACTIONS = ("BUY", "SELL", "HOLD")
@@ -59,6 +62,7 @@ def clear_cooldowns() -> None:
     """Clear provider rate/quota cooldown timers (useful for tests)."""
     with _COOLDOWN_LOCK:
         _COOLDOWN_UNTIL.clear()
+    llm_health.reset()
 
 
 def _strip_think_tags(text: str) -> str:
@@ -281,10 +285,10 @@ def call_claude_cli(system: str, user: str, model: str, timeout: int) -> dict:
     with tempfile.TemporaryDirectory(prefix="desk_llm_", ignore_cleanup_errors=True) as tmp:
         r = subprocess.run(cmd, input=user, capture_output=True, text=True, encoding="utf-8", timeout=timeout, cwd=tmp, env=env)
     if r.returncode != 0:
-        raise RuntimeError(f"claude exited {r.returncode}: {(r.stderr or r.stdout)[:300]}")
+        raise llm_health.cli_error(f"claude exited {r.returncode}: {(r.stderr or r.stdout)[:300]}", "stderr" if r.stderr else "stdout")
     outer = json.loads(r.stdout)
     if outer.get("is_error"):
-        raise RuntimeError(f"claude reported an error: {str(outer.get('result'))[:300]}")
+        raise llm_health.cli_error(f"claude reported an error: {str(outer.get('result'))[:300]}", "result")
     return {"text": str(outer.get("result") or ""), "models": sorted((outer.get("modelUsage") or {}).keys())}
 
 
@@ -313,13 +317,13 @@ def _post_json(url: str, headers: dict[str, str], payload: dict, timeout: int, s
             body = exc.read(1000).decode("utf-8", errors="replace")
         except Exception:
             pass
-        raise RuntimeError(_scrub(f"HTTP {exc.code}: {body[:250]}", secret)) from None
+        raise llm_health.http_error(_scrub(f"HTTP {exc.code}: {body[:250]}", secret), exc.code) from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError(_scrub(f"{type(exc).__name__}: {exc}", secret)) from None
+        raise llm_health.transport_error(_scrub(f"{type(exc).__name__}: {exc}", secret), type(exc).__name__) from None
     try:
         return json.loads(raw.decode("utf-8"))
     except ValueError:
-        raise RuntimeError("LLM API reply is not valid JSON") from None
+        raise llm_health.bad_reply_error("LLM API reply is not valid JSON") from None
 
 
 def call_anthropic_api(
@@ -642,8 +646,11 @@ def _build_single_caller(provider: str, cfg: dict, timeout: int, *, model_overri
     raise ValueError(f"unknown llm.provider {provider!r}")
 
 
-def make_caller(cfg: dict, *, model_override: str | None = None, clock=time.monotonic):
-    """Build the stateless `(system, user) -> dict` caller with automatic quota/rate-limit fallbacks."""
+def make_caller(cfg: dict, *, model_override: str | None = None, clock=time.monotonic, failover_classes=None):
+    """Build the stateless `(system, user) -> dict` caller with automatic quota/rate-limit fallbacks.
+
+    `failover_classes=None` (or `{QUOTA}`) keeps the `main` behaviour (the risk reviewer relies on it). A wider set,
+    e.g. `llm_health.RESEARCH_FAILOVER`, routes through `llm_health.run_chain` (node health, budget, LLMUnavailable)."""
     info = active_provider_info(cfg)
     lcfg = (cfg or {}).get("llm", {})
     timeout = int(lcfg.get("timeout_seconds", 120))
@@ -657,6 +664,9 @@ def make_caller(cfg: dict, *, model_override: str | None = None, clock=time.mono
 
     primary_fn = _build_single_caller(eff, cfg, timeout, model_override=override)
     fallbacks = list(info.get("configured_fallbacks") or [])
+    fc = None if failover_classes is None else llm_health.validate_failover_classes(failover_classes)
+    if fc is not None and fc != llm_health.MAIN_FAILOVER:
+        return _make_chain_caller(cfg, eff, fallbacks, override, fc, clock)
     if not fallbacks:
         return primary_fn
 
@@ -696,3 +706,28 @@ def make_caller(cfg: dict, *, model_override: str | None = None, clock=time.mono
         raise last_exc
 
     return resilient_caller
+
+
+def _make_chain_caller(cfg: dict, eff: str, fallbacks: list[str], override: str, failover_classes: frozenset, clock):
+    """Research-mode caller: each node is rebuilt per attempt with the budget-clipped timeout (see llm_health)."""
+    ccfg = llm_health.load_config((cfg or {}).get("llm", {}))
+
+    def node(name: str, mdl: str) -> llm_health.ChainNode:
+        return llm_health.ChainNode(name, mdl, lambda t: _build_single_caller(name, cfg, t, model_override=mdl), available=_provider_available(name))
+
+    nodes = [node(eff, override)] + [node(fb, "") for fb in fallbacks]
+
+    def chain_caller(system: str, user: str) -> dict:
+        return llm_health.run_chain(
+            nodes,
+            system,
+            user,
+            cfg=ccfg,
+            failover_classes=failover_classes,
+            clock=clock,
+            quota_until=_COOLDOWN_UNTIL,
+            quota_lock=_COOLDOWN_LOCK,
+            quota_pred=is_quota_or_rate_error,
+        )
+
+    return chain_caller
