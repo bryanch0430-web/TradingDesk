@@ -1,8 +1,9 @@
 """Phase 4 wave 2 shared TEST fixture: BUY caps config loose enough that no pre-wave-2 test quantity changes.
 
-`conftest.py` wraps `settings.load` so every test that loads the real desk.toml (where the sections are only a commented
-template, so every BUY is refused in production until the user fills them) gets these sections when they are absent.
-A test that needs the production state uses `REAL_SETTINGS_LOAD` or deletes the sections.
+`conftest.py` wraps `settings.load` so every test that loads the real desk.toml gets these sections, REPLACING the
+shipped ones (desk.toml has active [portfolio_limits] / [risk_sizing] / [cash_check] since 2026-12-19; their real numbers
+would change the quantities that pre-wave-2 tests assert). A test that needs the shipped values uses `REAL_SETTINGS_LOAD`
+or deletes the sections to test the "missing section refuses every BUY" rule.
 
 Loose means: gross and group up to 10x NLV, correlation never groups two funds unless |rho| == 1 (an unknown pair is
 still grouped), unknown leverage 1, a 5 % risk budget with a 0.01 % stop floor, cash with no buffer and no commission.
@@ -41,9 +42,9 @@ USD_CURRENCY_INFO = {"base_currency": "USD", "fx_base_per_usd": "1", "native_val
 
 
 def add_loose_buy_caps(cfg: dict) -> dict:
-    """Add each missing section (in place; existing sections are kept as they are). Returns cfg."""
+    """Set every loose section (in place; a shipped or existing section is REPLACED). Returns cfg."""
     for name, sec in LOOSE_SECTIONS.items():
-        cfg.setdefault(name, copy.deepcopy(sec))
+        cfg[name] = copy.deepcopy(sec)
     return cfg
 
 

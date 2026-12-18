@@ -14,7 +14,7 @@ Two functions, one on each side of the reservation transaction:
 
 Nothing here is reachable from a SELL: a SELL never builds a hook and the store calls `evaluate_in_tx` only for a BUY.
 
-Rules fixed here (each named in ARCHITECTURE.md section 12):
+Rules fixed here (each named in ARCHITECTURE.md section 13):
 - No default for any limit; a missing / invalid section refuses every BUY with the module's `*_CONFIG_INVALID` code.
 - Snapshot freshness (BUY only, shared by the cash and the portfolio inputs): the BUY is refused with `BUY_SNAPSHOT_STALE`
   when any fill (`order_fills.fill_utc`, `orders.first_fill_utc`) or the end of an order that has filled shares

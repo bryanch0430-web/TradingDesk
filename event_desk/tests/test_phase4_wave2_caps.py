@@ -548,14 +548,56 @@ def test_t4_held_symbol_without_bars_is_counted_not_refused(tmp_path):
     assert "PRICED_FROM_AVG_COST" in out["records_by_order"]["BUY"]["record"]["detail.PORTFOLIO_GROSS.flags"]
 
 
-def test_t4_production_desk_toml_refuses_every_buy_and_sends_the_sell(tmp_path):
+def test_t4_shipped_desk_toml_sizes_the_buy_by_the_risk_budget_and_sends_the_sell(tmp_path):
     cfg = make_cfg(real=True)
-    assert not {"portfolio_limits", "risk_sizing", "cash_check"} & set(cfg)
+    assert {"portfolio_limits", "risk_sizing", "cash_check"} <= set(cfg) and "corporate_actions" not in cfg
+    snap = make_snap(positions=[("SOXL", 100, 40)])
+    alone = run(tmp_path / "alone.db", [sell()], cfg=cfg, snap=snap)
+    out = run(tmp_path / "a.db", [buy(size=25, stop=10), sell()], cfg=cfg, snap=snap)
+    # risk budget 1.0 % of NLV 100000 = 1000 USD; per share 40.10 x 10 % = 4.01 USD; candidate LABU not held
+    exp = int(Fraction(100000) * Fraction(1) / 100 // (Fraction(PX) * 10 / 100))
+    assert exp == 249
+    rk, rec = out["risk"]["BUY"], out["records_by_order"]["BUY"]
+    assert rk["approved"] is True and rk["planned_qty"] == exp, rk["reasons"]
+    assert rec["binding_constraint"] == "RISK_BUDGET" and rec["final_qty"] == exp
+    assert rec["initial_risk_usd"] == risk_usd(exp, 0, D(10)) == "998.49"
+    assert (CAND, "BUY", exp, f"desk:res_w2:{CAND}:BUY") in out["placed"]
+    assert out["risk"]["SELL"]["approved"] is True and ("SOXL", "SELL", 100, "desk:res_w2:SOXL:SELL") in out["placed"]
+    # the SELL is the same as alone; only the mock broker's order id differs because the BUY was placed too
+    rk_m, order_m, placed_m, rec_m = _sell_view(out)
+    rk_a, order_a, placed_a, rec_a = _sell_view(alone)
+    drop = {"broker_order_id"}
+    assert rk_m == rk_a and placed_m == placed_a and rec_m is rec_a is None
+    assert {k: v for k, v in order_m.items() if k not in drop} == {k: v for k, v in order_a.items() if k not in drop}
+
+
+def test_t4_shipped_desk_toml_with_the_sections_removed_refuses_every_buy_and_sends_the_sell(tmp_path):
+    cfg = make_cfg(real=True)
+    for name in ("portfolio_limits", "risk_sizing", "cash_check"):
+        cfg.pop(name)
     out = run(tmp_path / "a.db", [buy(), sell()], cfg=cfg, snap=make_snap(positions=[("SOXL", 100, 40)]))
     reasons = out["risk"]["BUY"]["reasons"]
     assert [r.split(":")[0] for r in reasons] == ["PORTFOLIO_CONFIG_INVALID", "RISK_SIZING_CONFIG_INVALID", "CASH_CONFIG_INVALID"]
     assert out["orders"]["BUY"] is None
     assert out["risk"]["SELL"]["approved"] is True and out["placed"] == [("SOXL", "SELL", 100, "desk:res_w2:SOXL:SELL")]
+
+
+@pytest.mark.parametrize("ccy", [None, {"base_currency": "HKD", "fx_base_per_usd": "7.8", "native_values": {}}])
+def test_t4_shipped_desk_toml_unverified_currency_refuses_the_buy_and_sends_the_sell(tmp_path, ccy):
+    cfg = make_cfg(real=True)
+    out = run(tmp_path / "a.db", [buy(), sell()], cfg=cfg, snap=make_snap(positions=[("SOXL", 100, 40)], ccy=ccy))
+    assert_refused(out, "CASH_CURRENCY_UNVERIFIED")
+    assert out["risk"]["SELL"]["approved"] is True and out["placed"] == [("SOXL", "SELL", 100, "desk:res_w2:SOXL:SELL")]
+
+
+def test_t2_opposite_conflict_is_not_also_reported_as_missing_portfolio_caps(tmp_path):
+    out = run(tmp_path / "a.db", [buy("SOXL")], snap=make_snap(positions=[("SOXS", 10, 20)]))
+    reasons = out["risk"]["BUY"]["reasons"]
+    assert reasons[0].startswith("OPPOSITE_DIRECTION_CONFLICT: ")
+    assert not any(r.startswith("BUY_CAPS_INPUT_INVALID") for r in reasons), reasons
+    rec = out["records"]["BUY"]
+    assert rec["binding_constraint"] == "OPPOSITE_DIRECTION_CONFLICT" and rec["final_qty"] == 0
+    assert not any(str(v).startswith("BUY_CAPS_INPUT_INVALID") for v in rec["record"].values())
 
 
 # ------------------------------------------------------------------------------------------------ T5: mixed batches
@@ -625,40 +667,71 @@ def test_t5_sell_never_builds_a_hook_or_passes_the_kwarg(tmp_path, monkeypatch):
 # ------------------------------------------------------------------------------------------------ config template, agent
 
 
-def _template_cfg() -> dict:
-    text = (Path(settings.__file__).parent / "config" / "desk.toml").read_text(encoding="utf-8")
-    block = text.split("# BEGIN PHASE4 BUY CAPS TEMPLATE\n", 1)[1].split("# END PHASE4 BUY CAPS TEMPLATE", 1)[0]
-    body = "\n".join(ln[2:] if ln.startswith("# ") else ("" if ln == "#" else ln) for ln in block.splitlines())
-    cfg = tomllib.loads(body)
-    cfg["etf"] = phase4_fixture.REAL_SETTINGS_LOAD()["etf"]
-    return cfg
+def _desk_toml_text() -> str:
+    return (Path(settings.__file__).parent / "config" / "desk.toml").read_text(encoding="utf-8")
 
 
-def test_desk_toml_template_is_commented_out_and_valid_when_uncommented():
+def _example_corporate_actions_cfg() -> dict:
+    text = _desk_toml_text()
+    block = text.split("# BEGIN CORPORATE ACTIONS EXAMPLE (do not uncomment)\n", 1)[1].split("# END CORPORATE ACTIONS EXAMPLE", 1)[0]
+    lines = block.splitlines()
+    assert lines and all(ln.startswith("# ") for ln in lines)  # every example line is a comment
+    return tomllib.loads("\n".join(ln[2:] for ln in lines))
+
+
+def test_shipped_desk_toml_buy_caps_have_the_chosen_values():
+    from event_desk import cash_check, portfolio_limits, risk_sizing
+
     real = phase4_fixture.REAL_SETTINGS_LOAD()
-    assert not {"portfolio_limits", "risk_sizing", "cash_check", "corporate_actions"} & set(real)
-    text = (Path(settings.__file__).parent / "config" / "desk.toml").read_text(encoding="utf-8")
-    assert "Until these sections are uncommented and filled, every BUY is refused; SELL is unaffected." in text
-    from event_desk import cash_check, corporate_actions, portfolio_limits, risk_sizing
+    p = portfolio_limits.load_config(real)
+    assert isinstance(p, portfolio_limits.PortfolioConfig), p
+    assert (p.max_gross_x, p.max_group_gross_x, p.corr_threshold) == (D("1.5"), D("1.0"), D("0.8"))
+    assert (p.corr_lookback_returns, p.corr_min_returns, p.unknown_leverage) == (60, 40, 3)
+    assert dict(p.groups) == {"us_equity_bull": frozenset({"UPRO", "SOXL", "TECL", "TNA"})}
+    assert real["portfolio_limits"]["opposite_pairs"] == {}  # no EXTRA pair; derived same-theme pairs always apply
+    r = risk_sizing.load_config(real)
+    assert isinstance(r, risk_sizing.RiskSizingConfig) and (r.risk_budget_pct, r.min_stop_pct) == (D("1.0"), D("1.0"))
+    c = cash_check.load_config(real)
+    assert isinstance(c, cash_check.CashConfig) and c.binding_tags == ("TotalCashValue",)
+    assert (c.safety_buffer_pct, c.commission_per_share, c.commission_min_per_order) == (D("0.5"), D("0.005"), D("1.0"))
+    # the per-symbol cap the caps sit beside is unchanged
+    assert real["llm"]["max_position_pct"] == 25
 
-    cfg = _template_cfg()
-    p = portfolio_limits.load_config(cfg)
-    assert isinstance(p, portfolio_limits.PortfolioConfig) and (p.max_gross_x, p.max_group_gross_x) == (D("1.5"), D("1.0"))
-    r = risk_sizing.load_config(cfg)
-    assert isinstance(r, risk_sizing.RiskSizingConfig) and (r.risk_budget_pct, r.min_stop_pct) == (D("0.5"), D("1.0"))
-    c = cash_check.load_config(cfg)
-    assert isinstance(c, cash_check.CashConfig) and c.binding_tags == ("TotalCashValue",) and c.safety_buffer_pct == D("0.5")
-    acts = corporate_actions.load_actions(cfg)
+
+def test_shipped_desk_toml_has_no_active_corporate_action_and_the_examples_would_block():
+    from event_desk import corporate_actions
+
+    real = phase4_fixture.REAL_SETTINGS_LOAD()
+    assert "corporate_actions" not in real
+    assert corporate_actions.load_actions(real) == []  # no row is valid (no CORPORATE_ACTION_CONFIG_INVALID)
+    text = _desk_toml_text()
+    assert not any(ln.startswith("[[corporate_actions]]") for ln in text.splitlines())
+    caps = text.split("# BEGIN PHASE4 BUY CAPS\n", 1)[1].split("# END PHASE4 BUY CAPS\n", 1)[0]
+    assert "corporate_actions" not in caps  # the examples are not inside the active block
+    assert text.index("# END PHASE4 BUY CAPS\n") < text.index("# BEGIN CORPORATE ACTIONS EXAMPLE")
+    assert "uncommenting them would block every SOXS / TECS / TZA BUY" in text
+    acts = corporate_actions.load_actions(_example_corporate_actions_cfg())
     assert [a.key for a in acts] == ["SOXS:2026-07-15", "TECS:2026-07-15", "TZA:2026-07-15"]
-    assert [a.key for a in corporate_actions.pending_actions(acts, ["SOXS"], dt.date(2026, 12, 18), ())] == ["SOXS:2026-07-15"]
+    syms = ["SOXS", "TECS", "TZA"]
+    assert [a.key for a in corporate_actions.pending_actions(acts, syms, dt.date(2026, 12, 19), ())] == [a.key for a in acts]
 
 
 def test_new_sections_are_not_in_the_config_hash():
     from event_desk import authz
 
     base = phase4_fixture.REAL_SETTINGS_LOAD()
-    assert not {"portfolio_limits", "risk_sizing", "cash_check", "corporate_actions"} & set(authz.DEFAULT_CONFIG_SECTIONS)
-    assert authz.compute_config_hash(base) == authz.compute_config_hash(phase4_fixture.add_loose_buy_caps(dict(base)))
+    names = ("portfolio_limits", "risk_sizing", "cash_check", "corporate_actions")
+    assert not set(names) & set(authz.DEFAULT_CONFIG_SECTIONS)
+    assert {"portfolio_limits", "risk_sizing", "cash_check"} <= set(base)
+    h = authz.compute_config_hash(base)
+    stripped = {k: v for k, v in base.items() if k not in names}
+    assert authz.compute_config_hash(stripped) == h
+    changed = copy.deepcopy(base)
+    changed["risk_sizing"]["risk_budget_pct"] = 3.0
+    changed["portfolio_limits"]["max_gross_x"] = 9
+    changed["cash_check"]["safety_buffer_pct"] = 10
+    changed["corporate_actions"] = [{"symbol": "SOXS", "effective_date": "2026-07-15", "new_shares": 1, "old_shares": 10, "kind": "REVERSE_SPLIT"}]
+    assert authz.compute_config_hash(changed) == h
 
 
 def test_cot_summary_prints_na_not_none_percent():

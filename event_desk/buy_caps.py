@@ -100,6 +100,15 @@ REQUIRED_BASE = frozenset({BC.REQUESTED_SIZE_PCT, BC.AVAILABLE_FUNDS, BC.SYMBOL_
 DEFAULT_REQUIRED = frozenset({BC.PORTFOLIO_GROSS, BC.PORTFOLIO_GROUP, BC.RISK_BUDGET, BC.CASH, BC.CORPORATE_ACTION_PENDING})
 # refusal-only constraints: the valid "nothing to report" answer is max_qty=None; a numeric limit is invalid
 REFUSAL_ONLY = frozenset({BC.CORPORATE_ACTION_PENDING})
+# A VALID explicit refusal under the key answers for these required caps too, so they are not also reported as missing
+# (the portfolio module returns a single refusal: OPPOSITE_DIRECTION_CONFLICT, or PORTFOLIO_GROSS for config / input /
+# error; qty is 0 because the refusal stands). A no-limit or invalid candidate under the key covers nothing.
+REFUSAL_COVERS = MappingProxyType(
+    {
+        BC.OPPOSITE_DIRECTION_CONFLICT: frozenset({BC.PORTFOLIO_GROSS, BC.PORTFOLIO_GROUP}),
+        BC.PORTFOLIO_GROSS: frozenset({BC.PORTFOLIO_GROUP}),
+    }
+)
 
 INPUT_INVALID = "BUY_CAPS_INPUT_INVALID"
 CANDIDATE_INVALID = "BUY_CAPS_CANDIDATE_INVALID"
@@ -487,6 +496,7 @@ def _resolve(view: TxView, extra: Sequence[CapCandidate], required: object) -> R
 
     req_set: frozenset = frozenset(required) if req_p is None else DEFAULT_REQUIRED  # type: ignore[arg-type]
     present: set[BindingConstraint] = set()
+    covered: set[BindingConstraint] = set()  # required caps answered by a valid explicit refusal (REFUSAL_COVERS)
     risk: list[CapCandidate] = []
     seen: dict[BindingConstraint, int] = {}
     for i, c in enumerate(cands):
@@ -519,6 +529,7 @@ def _resolve(view: TxView, extra: Sequence[CapCandidate], required: object) -> R
             if type(c.refusal) is str and _REFUSAL_RE.match(c.refusal):
                 refusals.append(c.refusal)
                 rec[f"cand.{tag}"] = "REFUSED"
+                covered |= REFUSAL_COVERS.get(con, frozenset())
             else:
                 refusals.append(f"{CANDIDATE_INVALID}: #{i} ({con.value}) refusal is not 'CODE: text'")
                 rec[f"cand.{tag}"] = "INVALID"
@@ -555,7 +566,7 @@ def _resolve(view: TxView, extra: Sequence[CapCandidate], required: object) -> R
             rec[f"cand.{tag}"] = mq
 
     if req_p is None:
-        missing = sorted(c.value for c in req_set if c not in present)
+        missing = sorted(c.value for c in req_set if c not in present and c not in covered)
         if missing:
             refusals.append(f"{INPUT_INVALID}: missing {', '.join(missing)}")
 

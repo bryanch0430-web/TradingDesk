@@ -479,12 +479,12 @@ def test_speed_resolve_plus_three_factories_on_26_fund_book():
 def test_real_desk_toml_universe_loads_and_missing_sections_are_named():
     import tomllib
 
-    cfg = tomllib.loads((PKG / "config" / "desk.toml").read_text(encoding="utf-8"))
-    assert isinstance(portfolio_limits.load_config(cfg), buy_caps.ConfigInvalid) or "portfolio_limits" in cfg
+    shipped = tomllib.loads((PKG / "config" / "desk.toml").read_text(encoding="utf-8"))
+    cfg = {k: v for k, v in shipped.items() if k not in ("portfolio_limits", "risk_sizing", "cash_check")}
     for mod, code in ((portfolio_limits, "PORTFOLIO"), (risk_sizing, "RISK_SIZING"), (cash_check, "CASH")):
-        if mod.SECTION not in cfg:
-            res = mod.load_config(cfg)
-            assert isinstance(res, buy_caps.ConfigInvalid) and res.code == f"{code}_CONFIG_INVALID"
+        assert mod.SECTION in shipped  # active in the shipped file since 2026-12-19
+        res = mod.load_config(cfg)  # and a missing section is still named
+        assert isinstance(res, buy_caps.ConfigInvalid) and res.code == f"{code}_CONFIG_INVALID"
     full = {**cfg, **{k: v for k, v in _full_cfg().items() if k != "etf"}}
     pc = portfolio_limits.load_config(full)
     assert isinstance(pc, portfolio_limits.PortfolioConfig) and len(pc.funds) == 22
@@ -514,6 +514,53 @@ def test_default_required_set_refuses_missing_caps():
     assert r.qty == 0 and "CASH" in " ".join(r.refusals)
     r = buy_caps.resolve(_view(), _ALL4)
     assert r.qty == 90 and r.refusals == ()
+
+
+_NOT_PORTFOLIO = [c for c in _ALL4 if c.constraint not in (BC.PORTFOLIO_GROSS, BC.PORTFOLIO_GROUP)]
+_MISSING_PORTFOLIO = "BUY_CAPS_INPUT_INVALID: missing PORTFOLIO_GROSS, PORTFOLIO_GROUP"
+
+
+def test_portfolio_source_with_no_candidate_and_no_refusal_still_refuses():
+    r = buy_caps.resolve(_view(), _NOT_PORTFOLIO)
+    assert r.qty == 0 and _MISSING_PORTFOLIO in r.refusals
+    srcs = [lambda v: (), lambda v: tuple(_NOT_PORTFOLIO)]  # the portfolio source answers nothing at all
+    r = buy_caps.evaluate(_vk(), buy_caps.combine(*srcs))
+    assert r.qty == 0 and _MISSING_PORTFOLIO in r.refusals
+    # a no-limit OPPOSITE candidate is not an answer for the gross / group caps
+    r = buy_caps.resolve(_view(), [CapCandidate(BC.OPPOSITE_DIRECTION_CONFLICT, None, None, {}), *_NOT_PORTFOLIO])
+    assert r.qty == 0 and _MISSING_PORTFOLIO in r.refusals
+    # nor is a malformed OPPOSITE refusal
+    r = buy_caps.resolve(_view(), [CapCandidate(BC.OPPOSITE_DIRECTION_CONFLICT, 0, "not a code", {}), *_NOT_PORTFOLIO])
+    assert r.qty == 0 and _MISSING_PORTFOLIO in r.refusals
+
+
+def test_explicit_opposite_refusal_answers_for_gross_and_group_only():
+    opp = CapCandidate.refuse(BC.OPPOSITE_DIRECTION_CONFLICT, "OPPOSITE_DIRECTION_CONFLICT", "SOXS held")
+    r = buy_caps.resolve(_view(), [opp, *_NOT_PORTFOLIO])
+    assert r.qty == 0 and r.binding is BC.OPPOSITE_DIRECTION_CONFLICT
+    assert r.refusals == ("OPPOSITE_DIRECTION_CONFLICT: SOXS held", "BUY_CAPS_ZERO_QTY: OPPOSITE_DIRECTION_CONFLICT")
+    # it does not answer for the other required caps
+    r = buy_caps.resolve(_view(), [opp])
+    assert r.qty == 0 and r.binding is BC.OPPOSITE_DIRECTION_CONFLICT
+    assert "BUY_CAPS_INPUT_INVALID: missing CASH, CORPORATE_ACTION_PENDING, RISK_BUDGET" in r.refusals
+
+
+def test_single_gross_refusal_from_the_portfolio_module_answers_for_the_group_cap():
+    pc = portfolio_limits.load_config(_full_cfg())
+    assert isinstance(pc, portfolio_limits.PortfolioConfig)
+
+    for cands in (
+        portfolio_limits.portfolio_caps(buy_caps.ConfigInvalid("PORTFOLIO_CONFIG_INVALID", "x"), None, _view()),  # config
+        portfolio_limits.portfolio_caps(pc, None, _view()),  # PORTFOLIO_INPUT_INVALID: inputs missing
+        portfolio_limits.make_portfolio_caps(pc, "not inputs")(_view()),  # input invalid through the factory
+    ):
+        assert len(cands) == 1 and cands[0].constraint is BC.PORTFOLIO_GROSS and cands[0].refusal
+        r = buy_caps.resolve(_view(), [*cands, *_NOT_PORTFOLIO])
+        assert r.qty == 0 and r.binding is BC.PORTFOLIO_GROSS
+        assert not any(x.startswith("BUY_CAPS_INPUT_INVALID") for x in r.refusals), r.refusals
+    # a GROSS limit (not a refusal) does not answer for the group cap
+    r = buy_caps.resolve(_view(), [CapCandidate.limit(BC.PORTFOLIO_GROSS, 90), *_NOT_PORTFOLIO])
+    assert r.qty == 0 and "BUY_CAPS_INPUT_INVALID: missing PORTFOLIO_GROUP" in r.refusals
 
 
 class _EmptyIterFrozenset(frozenset):

@@ -101,8 +101,8 @@ def _hermetic_desk(monkeypatch, tmp_path_factory):
     # real broker
     monkeypatch.setattr(ibkr, "_default_factory", _real_broker_disabled)
 
-    # Phase 4 wave 2: loose BUY caps sections for every test that loads desk.toml (the file holds only a commented
-    # template, which refuses every BUY); see tests/phase4_fixture.py
+    # Phase 4 wave 2: loose BUY caps sections for every test that loads desk.toml (they replace the shipped sections,
+    # whose real numbers would change pre-wave-2 test quantities); see tests/phase4_fixture.py
     monkeypatch.setattr(settings, "load", phase4_fixture.loading_with_loose_buy_caps(phase4_fixture.REAL_SETTINGS_LOAD))
 
     # network
