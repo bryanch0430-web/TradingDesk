@@ -238,7 +238,9 @@ def test_agent_uses_tools_then_decides(tmp_path, monkeypatch):
     final = {
         "final": {
             "market_view": "v",
-            "decisions": [{"symbol": "ERX", "action": "BUY", "size_pct": 10, "holding_days": 2, "conviction": 0.4, "evidence": ["NR7"]}],
+            "decisions": [
+                {"symbol": "ERX", "action": "BUY", "size_pct": 10, "holding_days": 2, "stop_pct": 5, "conviction": 0.4, "evidence": ["NR7"]}
+            ],
         }
     }
     call = _scripted(
@@ -306,6 +308,9 @@ class FakeIB:
 
     def openTrades(self):
         return self._open
+
+    def trades(self):  # ib_async: every trade of the session
+        return list(self._open)
 
     def qualifyContracts(self, c):
         return [c]

@@ -77,7 +77,7 @@ def _evaluate(store, cfg, clock, now, event, *, action="BUY", symbol="SOXL", pos
     return risk.evaluate_and_reserve(
         research_run={"research_id": f"res_{event['event_id']}_{now:%H%M%d}", "status": "OK", "started_utc": now.isoformat(timespec="seconds")},
         event=event,
-        proposals=[{"symbol": symbol, "action": action, "size_pct": 5}],
+        proposals=[{"symbol": symbol, "action": action, "size_pct": 5, "holding_days": 5, "stop_pct": 5}],
         holdings_snapshot=_snap(now, positions),
         market_data=_md(store, cfg, clock),
         store=store,

@@ -125,6 +125,20 @@ def validate(obj: dict, universe: set[str], held: set[str], max_pct: int) -> tup
         if not (math.isfinite(size) and math.isfinite(conv) and math.isfinite(stop)):
             errors.append(f"decision {i} ({sym}): non-numeric field")
             continue
+        if act == "BUY":
+            # Fail closed: a BUY must state a positive size, stop and holding period (missing / None / 0 / negative are refused).
+            missing = [
+                name
+                for name, raw_v, v in (
+                    ("size_pct", raw_size, size),
+                    ("holding_days", d.get("holding_days"), days),
+                    ("stop_pct", d.get("stop_pct"), stop),
+                )
+                if raw_v is None or isinstance(raw_v, bool) or v <= 0
+            ]
+            if missing:
+                errors.append(f"decision {i} ({sym}): BUY needs a positive {', '.join(missing)} (missing, zero or negative)")
+                continue
         # (field, value, low, high); a missing upper bound is shown as inf.
         checks = [
             ("size_pct", size, 0, max_pct),

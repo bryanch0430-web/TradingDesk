@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime as dt
 import functools
+import math
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 import exchange_calendars as xcals
@@ -133,3 +135,29 @@ def session_info(now_utc: dt.datetime, moo_cutoff_minutes: int = 5) -> dict:
         "next_moo_session_date": cand_moo.isoformat(),
         "moo_cutoff_utc": cutoff.isoformat(timespec="seconds"),
     }
+
+
+class CutoffResult(NamedTuple):
+    in_cutoff: bool
+    close_utc: dt.datetime | None
+    cutoff_utc: dt.datetime | None
+    reason: str
+
+
+def new_position_cutoff(now_utc: dt.datetime, minutes) -> CutoffResult:
+    """True inside [regular close - minutes, regular close) of an XNYS session; fail closed (True) if the calendar cannot answer."""
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not math.isfinite(minutes) or minutes < 0:
+        raise ValueError(f"new_position_cutoff minutes must be a finite number >= 0, got {minutes!r}")
+    try:
+        if now_utc.tzinfo is None:
+            now_utc = now_utc.replace(tzinfo=dt.timezone.utc)
+        d = now_utc.astimezone(NY).date()
+        if not is_trading_day(d):
+            return CutoffResult(False, None, None, "not a trading session")
+        _, close_utc = session_bounds_utc(d)
+        cutoff_utc = close_utc - dt.timedelta(minutes=minutes)
+        if cutoff_utc <= now_utc < close_utc:
+            return CutoffResult(True, close_utc, cutoff_utc, "inside new-position cutoff")
+        return CutoffResult(False, close_utc, cutoff_utc, "outside new-position cutoff")
+    except Exception:
+        return CutoffResult(True, None, None, "calendar unavailable")

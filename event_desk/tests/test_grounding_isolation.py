@@ -103,7 +103,7 @@ def test_legacy_run_loop_path_also_blocks_ungrounded_buy(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DECISIONS", tmp_path)
 
     def final(ev):
-        d = {"symbol": "ERX", "action": "BUY", "size_pct": 10, "holding_days": 2, "conviction": 0.4, "evidence": ev}
+        d = {"symbol": "ERX", "action": "BUY", "size_pct": 10, "holding_days": 2, "stop_pct": 5, "conviction": 0.4, "evidence": ev}
         d["playbook"] = "TREND_PULLBACK"
         return json.dumps({"final": {"market_view": "v", "decisions": [d]}})
 
@@ -202,7 +202,7 @@ def test_legacy_path_ignores_a_failed_tool_call_as_evidence(tmp_path, monkeypatc
     from event_desk.tests.test_desk import _ctx, _scripted
 
     monkeypatch.setattr(settings, "DECISIONS", tmp_path)
-    d = {"symbol": "ERX", "action": "BUY", "size_pct": 10, "holding_days": 2, "conviction": 0.4, "evidence": ["made_up_tool"]}
+    d = {"symbol": "ERX", "action": "BUY", "size_pct": 10, "holding_days": 2, "stop_pct": 5, "conviction": 0.4, "evidence": ["made_up_tool"]}
     rec = agent.run_loop(
         agent.save_context(_ctx("g3")),
         _scripted(['{"tool": "made_up_tool", "args": {}}', json.dumps({"final": {"market_view": "v", "decisions": [d]}})]),

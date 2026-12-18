@@ -288,7 +288,7 @@ def test_f2_two_legacy_rows_splitting_to_the_same_id_do_not_fail_the_migration(t
         rows = sorted(st.list_fills_raw(), key=lambda r: r["fill_id"])
         assert [(r["fill_id"], r["broker_exec_id"]) for r in rows] == [(LEGACY_ID, BASE), (LEGACY_ID + " ", None)]
         assert st.exec_id_repair == {"repaired": 1, "collisions": 1}
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 2
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 3
 
 
 def test_f2_database_migrated_by_the_old_v2_step_is_repaired_on_open_idempotently(tmp_path):
@@ -420,7 +420,7 @@ def test_f5_no_resend_when_unlisted_already_cancelling_without_the_lease_or_befo
         clock.now = NOW + dt.timedelta(seconds=120)
         checker, cfg = None, None
         if case == "unlisted":
-            ib.trades = []
+            ib.trade_list = []
             ib.reqExecutions = None  # no coverage either: the row stays CANCEL_REQUESTED
         elif case == "pending_cancel":
             trade.orderStatus.status = "PendingCancel"

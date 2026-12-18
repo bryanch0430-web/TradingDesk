@@ -9,7 +9,7 @@ import datetime as dt
 import re
 from decimal import Decimal, InvalidOperation
 
-from . import exits, order_state, release_guard, settings
+from . import exits, release_guard, settings
 from . import store as store_mod
 from .backfill_types import OutageState, PositionState
 
@@ -24,35 +24,9 @@ def _dec(val: object) -> Decimal:
 
 
 def entry_as_of(store: store_mod.DeskStore, symbol: str, as_of_utc: dt.datetime) -> dict | None:
-    """Like exits._latest_entry_for_symbol, but only BUY orders already filled at `as_of_utc`."""
-    sym = symbol.upper()
-    for o in store.list_orders(symbol=sym, limit=50):
-        if o["action"] != "BUY" or o["status"] not in order_state.ENTRY_SOURCE_STATUSES:
-            continue
-        first_fill = o.get("first_fill_utc")
-        if not first_fill or settings.parse_utc(first_fill) > as_of_utc:
-            continue
-        stop_pct = None
-        holding_days = None
-        playbook = None
-        detail = store.get_research_detail(o["research_id"])
-        if detail:
-            for dec in detail.get("decisions") or []:
-                if str(dec.get("symbol") or "").upper() == sym and dec.get("action") == "BUY":
-                    stop_pct = float(dec.get("stop_pct") or 0)
-                    holding_days = int(dec.get("holding_days") or 0)
-                    playbook = dec.get("playbook")
-                    break
-        return {
-            "order_ref": o["order_ref"],
-            "research_id": o["research_id"],
-            "entry_utc": first_fill,
-            "entry_price": o.get("avg_fill_price") or o.get("decision_ref_price"),
-            "stop_pct": stop_pct,
-            "holding_days": holding_days,
-            "playbook": playbook,
-        }
-    return None
+    """The entry the exit monitor would have used at `as_of_utc` (exits.entry_params): the Phase 2 (cee5a6b) rule only,
+    unchanged (the newest entry-status BUY among the last 50 orders already filled at `as_of_utc`), else None."""
+    return exits.entry_params(store, symbol, as_of_utc=as_of_utc)
 
 
 def _working_sell_qty(store: store_mod.DeskStore, sym: str, snapshot: dict, gap_start: dt.datetime) -> Decimal:
@@ -88,6 +62,11 @@ def _spent(store: store_mod.DeskStore, symbols: set[str]) -> dict[tuple[str, str
         if sym in symbols and reason:
             out[(sym, reason, ny_date)] = settings.parse_utc(ev["received_utc"])
     return out
+
+
+def _entry_utc(entry: dict | None, gap_start: dt.datetime) -> dt.datetime:
+    """The entry time of the replay (cee5a6b): the entry's, else gap_start."""
+    return settings.parse_utc(entry["entry_utc"]) if entry and entry.get("entry_utc") else gap_start
 
 
 def capture_outage_state(
@@ -148,7 +127,7 @@ def capture_outage_state(
         avg_cost_raw = p.get("avg_cost") or (entry["entry_price"] if entry else None)
         avg_cost = _dec(avg_cost_raw) if avg_cost_raw is not None else Decimal("0")
         side = etf_meta[sym].side
-        entry_key = str(entry["order_ref"]) if (entry and entry.get("order_ref")) else f"cost:{avg_cost}"
+        entry_key = exits._watermark_key(entry, avg_cost)
         peak: Decimal | None = None
         wm = store.get_position_watermark_row(sym, entry_key)
         if wm is not None and wm[1] <= gap_start:
@@ -161,7 +140,7 @@ def capture_outage_state(
                 side=side,
                 entry_order_ref=str(entry["order_ref"]) if entry else "",
                 entry_research_id=str(entry["research_id"]) if entry else "",
-                entry_utc=settings.parse_utc(entry["entry_utc"]) if entry and entry.get("entry_utc") else gap_start,
+                entry_utc=_entry_utc(entry, gap_start),
                 stop_pct=exits._effective_stop_pct(entry, default_stop),
                 holding_days=exits._max_holding_days(entry, side, inverse_cap_days),
                 peak=peak,

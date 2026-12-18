@@ -208,6 +208,107 @@ def _build_overview(
         "pending_orders": active_orders,
         "recent_orders": recent_orders,
         "reconciliation": _reconciliation_view(store),
+        "exit_incidents": _exit_incidents_summary(store, cfg, now_utc),
+    }
+
+
+EXIT_INCIDENT_RESOLVED_LOOKBACK_H = 72  # "recently resolved" incidents shown next to the open ones
+
+
+def _exit_incidents_view(store: store_mod.DeskStore, cfg: dict, now_utc: dt.datetime) -> dict:
+    """READ-ONLY Phase 3 view (GET only; no write path exists for incidents): open exit incidents and those resolved
+    in the last EXIT_INCIDENT_RESOLVED_LOOKBACK_H hours, the epoch of every held broker STK symbol, the exit monitor's
+    consecutive-failure counter and last error, and the held broker positions the exit monitor does NOT watch.
+
+    release_guard: an excluded symbol never appears by name or quantity in this payload; unmonitored excluded
+    positions are reported only as a COUNT (unmonitored_excluded_count). A symbol that is merely outside the configured
+    universe is listed with its symbol and quantity only (no price, no P&L)."""
+    snap = store.latest_holdings_snapshot()
+    base = exits.incident_view(store, cfg, snap)
+    named: list[dict] = []
+    excluded_count = 0
+    for p in base.get("unmonitored_positions") or []:
+        if release_guard.is_excluded(p.get("symbol")):
+            excluded_count += 1
+        else:
+            named.append({"symbol": p.get("symbol"), "quantity": p.get("quantity")})
+    cutoff = now_utc - dt.timedelta(hours=EXIT_INCIDENT_RESOLVED_LOOKBACK_H)
+    shown: list[dict] = []
+    for inc in base.get("incidents") or []:
+        if inc.get("state") != "RESOLVED":
+            shown.append(inc)
+            continue
+        try:
+            if inc.get("resolved_utc") and settings.parse_utc(inc["resolved_utc"]) >= cutoff:
+                shown.append(inc)
+        except (TypeError, ValueError):
+            continue
+    epochs: list[dict] = []
+    qty = store_mod.snapshot_stk_quantities(snap) or {}
+    for sym in sorted(qty):
+        if release_guard.is_excluded(sym):
+            continue
+        q = qty[sym]
+        if isinstance(q, Decimal) and q == 0:
+            continue
+        try:
+            cur = store.current_epoch(sym)
+            token = store.current_epoch_token(sym)
+        except Exception as exc:
+            epochs.append({"symbol": sym, "epoch_id": None, "token": None, "error": type(exc).__name__})
+            continue
+        epochs.append(
+            {
+                "symbol": sym,
+                "epoch_id": (cur or {}).get("epoch_id"),
+                "token": token,
+                "opened_utc": (cur or {}).get("opened_utc"),
+                "source": (cur or {}).get("source"),
+            }
+        )
+    health = base.get("monitor_health") or {}
+    return release_guard.scrub(
+        {
+            "checked_utc": now_utc.isoformat(timespec="seconds"),
+            "read_only": True,
+            "incidents": shown,
+            "open_count": sum(1 for i in shown if i.get("state") != "RESOLVED"),
+            "escalated": [i["incident_id"] for i in shown if i.get("state") == "ESCALATED"],
+            "resolved_lookback_hours": EXIT_INCIDENT_RESOLVED_LOOKBACK_H,
+            "epochs": epochs,
+            "monitor_health": {
+                "ok": health.get("ok"),
+                "consecutive_failures": int(health.get("consecutive_failures") or 0),
+                "last_error": health.get("last_error"),
+                "last_failure_utc": health.get("last_failure_utc"),
+                "last_ok_utc": health.get("last_ok_utc"),
+            },
+            "unmonitored_positions": named,
+            "unmonitored_excluded_count": excluded_count,
+            "snapshot": {
+                "taken_utc": (snap or {}).get("taken_utc"),
+                "source": (snap or {}).get("source"),
+                "connection_status": (snap or {}).get("connection_status"),
+            },
+        }
+    )
+
+
+def _exit_incidents_summary(store: store_mod.DeskStore, cfg: dict, now_utc: dt.datetime) -> dict:
+    """The overview's copy of _exit_incidents_view without the incident list; an unreadable table never fails the page."""
+    try:
+        view = _exit_incidents_view(store, cfg, now_utc)
+    except Exception as exc:
+        return {"available": False, "error": type(exc).__name__}
+    return {
+        "available": True,
+        "open_count": view["open_count"],
+        "escalated_count": len(view["escalated"]),
+        "monitor_failures": view["monitor_health"]["consecutive_failures"],
+        "monitor_last_error": view["monitor_health"]["last_error"],
+        "unmonitored_positions": view["unmonitored_positions"],
+        "unmonitored_excluded_count": view["unmonitored_excluded_count"],
+        "snapshot": view["snapshot"],
     }
 
 
@@ -998,6 +1099,9 @@ def handle_request(
             "items": items,
             "figure_source": "BROKER_ACCOUNT_NLV_SNAPSHOT",  # account NetLiquidation change, not a trade ledger
         }
+
+    if method == "GET" and path == "/api/desk/exit-incidents":
+        return 200, _exit_incidents_view(store, cfg, now_utc)
 
     if method == "GET" and path == "/api/desk/reconciliation":
         return 200, release_guard.scrub({"checked_utc": now_utc.isoformat(timespec="seconds"), **_reconciliation_view(store)})

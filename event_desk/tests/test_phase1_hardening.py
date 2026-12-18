@@ -81,6 +81,9 @@ class _MockIB:
     def openTrades(self):
         return []
 
+    def trades(self):  # ib_async: every trade of the session
+        return []
+
     def fills(self):
         return []
 
@@ -174,7 +177,7 @@ def test_executor_rejects_raw_dict_tampered_intent_and_non_live_sources(tmp_path
         rk = risk.evaluate_and_reserve(
             research_run={"research_id": "res_1", "status": "OK", "started_utc": now.isoformat(timespec="seconds")},
             event={"event_id": "ev_1", "event_type": "NEWS", "source": "cnbc_top", "payload": {}},
-            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 10}],
+            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 10, "holding_days": 5, "stop_pct": 5}],
             holdings_snapshot=snap,
             market_data=md,
             store=store,
@@ -194,7 +197,7 @@ def test_executor_rejects_raw_dict_tampered_intent_and_non_live_sources(tmp_path
             res_bad = risk.evaluate_and_reserve(
                 research_run={"research_id": f"res_{src}", "status": "OK", "started_utc": now.isoformat(timespec="seconds")},
                 event={"event_id": f"ev_{src}", "event_type": "NEWS", "source": src, "payload": {}},
-                proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 5}],
+                proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 5, "holding_days": 5, "stop_pct": 5}],
                 holdings_snapshot=snap,
                 market_data=md,
                 store=store,
@@ -224,7 +227,7 @@ def test_presubmit_drawdown_halt_blocks_both_buy_and_sell_and_config_drift(tmp_p
         buy_rk = risk.evaluate_and_reserve(
             research_run={"research_id": "res_dd_buy", "status": "OK", "started_utc": now.isoformat(timespec="seconds")},
             event={"event_id": "ev_dd_buy", "event_type": "NEWS", "payload": {}},
-            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 5}],
+            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 5, "holding_days": 5, "stop_pct": 5}],
             holdings_snapshot=ok_snap,
             market_data=md,
             store=store,
@@ -268,7 +271,7 @@ def test_presubmit_drawdown_halt_blocks_both_buy_and_sell_and_config_drift(tmp_p
         drift_rk = risk.evaluate_and_reserve(
             research_run={"research_id": "res_drift", "status": "OK", "started_utc": now.isoformat(timespec="seconds")},
             event={"event_id": "ev_drift", "event_type": "NEWS", "payload": {}},
-            proposals=[{"symbol": "ERX", "action": "BUY", "size_pct": 5}],
+            proposals=[{"symbol": "ERX", "action": "BUY", "size_pct": 5, "holding_days": 5, "stop_pct": 5}],
             holdings_snapshot=ok_snap,
             market_data=md,
             store=store,
@@ -311,7 +314,7 @@ def test_offhours_buy_never_creates_moo_and_position_exit_sell_allows_moo(tmp_pa
                 # a real KLINE_ALERT always carries the alert's bar_date (store.ingest_kline_alert_event)
                 "payload": {"bar_date": "2026-12-07"} if trigger_type == "KLINE_ALERT" else {},
             },
-            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 10}],
+            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 10, "holding_days": 5, "stop_pct": 5}],
             holdings_snapshot=snap,
             market_data=md,
             store=store,
@@ -672,7 +675,7 @@ def test_schema_v1_durability_downgrade_refusal_and_backup_restore_cli(tmp_path,
     with store_mod.DeskStore(db_path) as store:
         uv = int(store._conn.execute("PRAGMA user_version").fetchone()[0])
         sync = int(store._conn.execute("PRAGMA synchronous").fetchone()[0])
-        assert uv == store_mod.SCHEMA_VERSION == 2
+        assert uv == store_mod.SCHEMA_VERSION == 3
         assert sync == 2  # FULL
         cols_orders = {r["name"] for r in store._conn.execute("PRAGMA table_info(orders)").fetchall()}
         assert {"source_mode", "auth_id", "position_epoch", "snapshot_id", "quote_id", "config_hash"} <= cols_orders

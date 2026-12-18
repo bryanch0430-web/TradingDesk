@@ -49,7 +49,7 @@ def test_sell_negative_proposed_qty_rejected():
 
 
 def test_buy_size_over_max_still_rejected_with_field():
-    d = {"symbol": "UPRO", "action": "BUY", "size_pct": 100, "conviction": 0.7, "holding_days": 1, "stop_pct": 0}
+    d = {"symbol": "UPRO", "action": "BUY", "size_pct": 100, "conviction": 0.7, "holding_days": 1, "stop_pct": 5}
     clean, errors = llm.validate({"decisions": [d]}, {"UPRO"}, set(), 25)
     assert clean["decisions"] == []
     assert errors == ["decision 0 (UPRO): size_pct 100.0 is out of range 0-25"]
@@ -60,7 +60,7 @@ def test_event_prompt_defines_sell_fields():
 
 
 def test_prompt_version_bumped():
-    assert agent.PROMPT_VERSION == "desk-agent-v3.5"
+    assert agent.PROMPT_VERSION == "desk-agent-v3.6"
 
 
 def test_note_only_run_is_ok(tmp_path):

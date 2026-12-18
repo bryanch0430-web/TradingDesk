@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v3.5"
+PROMPT_VERSION = "desk-agent-v3.6"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -165,6 +165,7 @@ or, when you are done,
 Rules:
 - At most {max_steps} tool calls; then you must return "final".
 - BUY or HOLD a universe fund; SELL only a fund that is held. size_pct between 0 and {max_pct} per fund.
+- A BUY must carry stop_pct > 0, holding_days >= 1 and size_pct > 0; a BUY without them is discarded.
 - Cite evidence: alert codes, quotes, and/or news ids you actually saw in tool results.
 - Alerts describe each fund's own chart: a BULL alert on an inverse fund is bearish for its index.
 - Do not assume news direction blindly: evaluate whether bull, bear, or HOLD is warranted.
@@ -195,6 +196,7 @@ or
                             "playbook": "NEWS_MOMENTUM|TREND_PULLBACK|WATCH_CONFIRM|NONE"}}],
              "no_trade_reason": null}}}}
 For SELL, size_pct, stop_pct and holding_days are not used; set them to 0. The desk sells all held shares unless you give proposed_qty.
+A BUY must carry stop_pct > 0, holding_days >= 1 and size_pct > 0; a BUY without them is discarded.
 
 Rules:
 - Basic PIT context (holdings, market_regime, macro_calendar, target vol/decay/suggested_max_pct, and target MTF 20MA)

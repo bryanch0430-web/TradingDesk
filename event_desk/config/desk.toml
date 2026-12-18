@@ -70,6 +70,12 @@ max_drawdown_pct = 30         # no new order (BUY or SELL) once net liquidation 
 extended_hours_enabled = false  # off-hours BUY signals never submit uncapped MKT/OPG (MOO); deferred to RTH LMT/DAY
 moo_cutoff_minutes_before_open = 5  # applies to off-hours POSITION_EXIT SELL MKT/OPG only
 moo_proposal_ttl_hours = 18
+new_position_cutoff_minutes = 30  # Phase 3: no new BUY in the last N minutes before the regular close of the NY session
+                              # (event_desk/calendar.py session_bounds_utc; half days such as 2026-11-27 / 2026-12-24 close
+                              # 13:00 ET, so the window starts 12:30 ET). REJECTED at risk (never deferred, every BUY policy,
+                              # REVALIDATE_RTH included) and refused again at the submit gate right before placeOrder. SELL is
+                              # never affected. A calendar that cannot answer refuses the BUY. 0 turns the window off;
+                              # a negative or non-numeric value is logged as an ERROR and refuses every BUY (the desk still loads).
 
 [intraday]
 max_spread_bps = 50           # max (ask - bid) / mid in bps allowed for intraday marketable limit orders
@@ -97,7 +103,7 @@ watch_poll_seconds = 60
 research_timeout_seconds = 120
 research_concurrency = 3      # parallel AI research workers (risk/broker submission stays serialized)
 lease_ttl_seconds = 90        # cross-process worker lease TTL (prevents dual-worker race)
-lease_renew_seconds = 15      # renewed by a dedicated heartbeat thread (own sqlite connection); lease lost -> submits refused, worker exits non-zero
+lease_renew_seconds = 15      # renewed by a dedicated heartbeat thread (shared DeskStore connection, under its lock); lease lost -> submits refused, worker exits non-zero
 api_host = "127.0.0.1"
 api_port = 8003
 
@@ -115,6 +121,22 @@ cancel_resend_seconds = 60        # a desk expiry cancel still in flight this lo
 # recorded fills is not used, so an exit for shares the account holds is never blocked and can never oversell; the
 # gate refuses a SELL when the broker position cannot be read). Only a later reconcile run with full coverage and
 # no mismatch clears it (never a restart, restore or migration). The execution watermark only moves forward.
+
+[exit_incidents]              # Phase 3 exit incidents (event_desk/exit_incident.py): one per (symbol, position epoch)
+# A reason (STOP_LOSS, TRAILING_STOP, TAKE_PROFIT, TIME_STOP, EOD_EXIT) true for the first time on a NY date is always
+# enqueued at once, as before. The keys below only bound the added RE-drives of an exit that was refused, held by the AI
+# or failed; each must be a positive integer (anything else is logged as an ERROR and the default is used; the desk still
+# loads, so no exit is stopped). No LLM tool or API can change them.
+hold_review_seconds = 1800        # after an AI HOLD, re-assess no sooner than this
+max_attempts = 3                  # failed attempts (research error, risk rejection, SELL ended unfilled) before ESCALATED
+max_holds = 3                     # AI HOLDs before ESCALATED
+max_age_seconds = 259200          # an incident open this long (3 days) is ESCALATED
+retry_interval_seconds = 600      # RTH: at least this long between two drives of one incident (outside RTH: one per session)
+escalated_retry_seconds = 3600    # ESCALATED incidents keep being re-driven at this slower cadence
+max_research_runs_per_day = 6     # drives of one incident per NY date (first-time reasons count; they are never refused)
+snapshot_max_age_seconds = 120    # a holdings snapshot older than this (or not CONNECTED) never moves or resolves an incident;
+                                  # "flat" also needs corroboration: the two latest snapshots (at most this far apart) both flat,
+                                  # or one flat snapshot plus the fills of a desk_fills epoch netting to <= 0 with a SELL
 
 [watches]                     # AI K-line watches (set_kline_watch)
 max_active = 20               # ACTIVE watches at once (1..50). Each 5m/1h watch adds about one IBKR historical-bar
@@ -140,7 +162,9 @@ cot_cache_seconds = 21600
 
 [profitability]
 target_daily_risk_pct = 0.75   # volatility-targeted suggested cap per position (never exceeds max_position_pct)
-default_trailing_stop_pct = 6.0
+default_trailing_stop_pct = 6.0  # used when the entry has no decision stop or there is no entry. Exit parameters (stop,
+                                 # holding days, watermark key) come from the Phase 2 entry rule only, unchanged; FIFO lots
+                                 # are a derived view for epochs, exit incidents and display, never for exit parameters
 default_take_profit_pct = 12.0 # 0 disables automatic take-profit exit trigger
 inverse_max_holding_days = 3   # short/inverse 3x ETFs decay rapidly; cap holding horizon
 eod_exit_minutes_before_close = 15  # last planned day: EOD_EXIT this many minutes before the XNYS close (0 = off; 5-120)

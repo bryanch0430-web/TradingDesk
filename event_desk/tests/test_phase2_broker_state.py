@@ -90,12 +90,13 @@ def _trade(ref, status="Submitted", order_id=7):
 
 
 class _RecIB:
-    """Reconcile double. openTrades hides ib_async DoneStates; placeOrder must never be called by reconcile."""
+    """Reconcile double. Like ib_async: trades() lists every trade of the session, openTrades() hides the DoneStates
+    (Inactive included); placeOrder must never be called by reconcile."""
 
     DONE = {"Filled", "Cancelled", "ApiCancelled", "Inactive"}
 
     def __init__(self, *, trades=(), executions=(), positions=None, req_exec=True, positions_error=False, after_cancel="PendingCancel"):
-        self.trades = list(trades)
+        self.trade_list = list(trades)
         self.executions = list(executions)
         self.pos = dict(positions or {})
         self.positions_error = positions_error
@@ -115,7 +116,10 @@ class _RecIB:
         return None
 
     def openTrades(self):
-        return [t for t in self.trades if t.orderStatus.status not in self.DONE]
+        return [t for t in self.trade_list if t.orderStatus.status not in self.DONE]
+
+    def trades(self):
+        return list(self.trade_list)
 
     def fills(self):
         return []
@@ -135,7 +139,7 @@ class _RecIB:
         if self.on_cancel is not None:
             self.on_cancel(order)
         self.cancelled.append(order.orderRef)
-        for t in self.trades:
+        for t in self.trade_list:
             if t.order.orderRef == order.orderRef:
                 t.orderStatus.status = self.after_cancel  # ib_async sets this LOCALLY, not a broker confirmation
 
@@ -220,7 +224,7 @@ def _cols(st, table):
 def test_i1_migration_backs_up_first_then_adds_v2_without_rewriting(tmp_path, version):
     path = _legacy_db_with_fills(tmp_path, version=version)
     with store_mod.DeskStore(path) as st:
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 2
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 3
         bk = st.pre_migration_backup
         assert bk is not None and bk.parent.parent == path.parent / "backups" and backup.verify_backup(bk)
         assert {"broker_exec_id", "exec_revision", "superseded", "commission_status"} <= _cols(st, "order_fills")
@@ -237,13 +241,13 @@ def test_i1_migration_backs_up_first_then_adds_v2_without_rewriting(tmp_path, ve
     before = sorted(p.name for p in (path.parent / "backups").iterdir())
     with store_mod.DeskStore(path) as st:
         assert st.pre_migration_backup is None
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 2
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 3
     assert sorted(p.name for p in (path.parent / "backups").iterdir()) == before
 
 
 def test_i1_empty_database_migrates_without_backup(tmp_path):
     with _db(tmp_path) as st:
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 2
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 3
         assert st.pre_migration_backup is None
     assert not (tmp_path / "backups").exists()
 
@@ -258,7 +262,7 @@ def test_i1_half_applied_migration_completes_and_keeps_existing_values(tmp_path)
     with store_mod.DeskStore(path) as st:
         got = {r["fill_id"]: (r["commission"], r["commission_status"]) for r in st.list_fills_raw()}
         assert got == {"f1": ("1.25", "REPORTED"), "f2": ("0", "REPORTED"), "f3": (None, "UNAVAILABLE")}
-        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 2
+        assert int(st._conn.execute("PRAGMA user_version").fetchone()[0]) == 3
 
 
 def test_i1_backup_failure_refuses_the_open_and_migrates_nothing(tmp_path, monkeypatch):
@@ -279,7 +283,7 @@ def test_i1_backup_failure_refuses_the_open_and_migrates_nothing(tmp_path, monke
 def test_i1_too_new_version_is_refused_without_backup(tmp_path):
     path = _legacy_db_with_fills(tmp_path)
     conn = sqlite3.connect(path)
-    conn.execute("PRAGMA user_version = 3")
+    conn.execute("PRAGMA user_version = 4")
     conn.commit()
     conn.close()
     with pytest.raises(RuntimeError, match="newer than supported"):
@@ -788,7 +792,7 @@ def test_i5_lock_buy_refused_at_risk_and_at_the_gate_while_a_sell_passes(tmp_pat
         rk = risk.evaluate_and_reserve(
             research_run={"research_id": "res_buy2", "status": "OK", "started_utc": clock().isoformat(timespec="seconds")},
             event={"event_id": "ev_buy2", "event_type": "POSITION_EXIT", "source": "exits", "payload": {}},
-            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 5}],
+            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 5, "holding_days": 5, "stop_pct": 5}],
             holdings_snapshot=snap,
             market_data=lg._md(st, cfg, clock),
             store=st,
@@ -813,11 +817,14 @@ def _ext(ref="", *, action="SELL", qty=50, sym="SOXL", status="Submitted", acct=
 
 
 class _OpenIB(_PosIB):
-    """Broker position `qty` plus open trades listed after reqAllOpenOrders; `open_error` makes that read raise."""
+    """Broker position `qty` plus trades listed after reqAllOpenOrders; `open_error` makes that read raise. Like
+    ib_async: trades() lists every trade, openTrades() hides the DoneStates (Inactive included)."""
+
+    DONE = {"Filled", "Cancelled", "ApiCancelled", "Inactive"}
 
     def __init__(self, qty, trades=(), open_error=None):
         super().__init__(qty)
-        self.trades, self.open_error, self.req_all = list(trades), open_error, 0
+        self.trade_list, self.open_error, self.req_all = list(trades), open_error, 0
 
     def reqAllOpenOrders(self):
         self.req_all += 1
@@ -828,7 +835,12 @@ class _OpenIB(_PosIB):
     def openTrades(self):
         if self.open_error == "list" and self.req_all:
             raise ConnectionError("openTrades")
-        return list(self.trades)
+        return [t for t in self.trade_list if t.orderStatus.status not in self.DONE]
+
+    def trades(self):
+        if self.open_error == "list" and self.req_all:
+            raise ConnectionError("trades")
+        return list(self.trade_list)
 
 
 def _lock_sell(tmp_path, *, held, ib, lock=True, desk_other=None):
@@ -890,9 +902,10 @@ def test_i5_lock_other_symbol_buy_done_or_other_account_open_orders_are_ignored(
     assert [int(o.totalQuantity) for _c, o in ib.placed] == [100] and res["status"] != "BLOCKED"
 
 
-@pytest.mark.parametrize(("remaining", "filled", "status"), [(0.0, 0.0, "PreSubmitted"), (float("nan"), 20.0, "Inactive")])
+@pytest.mark.parametrize(("remaining", "filled", "status"), [(0.0, 0.0, "PreSubmitted"), (float("nan"), 20.0, "PendingSubmit")])
 def test_i5_lock_external_remaining_falls_back_conservatively(tmp_path, remaining, filled, status):
-    # remaining not a positive number: totalQuantity - filled (50 or 30); Inactive still counts as working
+    # remaining not a positive number: totalQuantity - filled (50 or 30). (Inactive is not listed by openTrades(), so it
+    # is not counted at all: Phase 3 section G withdrawn, see test_phase3_gates.)
     ib = _OpenIB(100, [_ext("", qty=50, remaining=remaining, filled=filled, status=status)])
     _intent, res, _row = _lock_sell(tmp_path, held=100, ib=ib)
     assert ib.placed == [] and res["status"] == "BLOCKED"

@@ -20,6 +20,16 @@ Strictly separated from AI agent / LLM modules. Evaluates every AI proposal agai
   recorded fills is NOT part of the cap (a fill the desk never recorded must not block a stop-loss for shares the
   account really holds), so an exit is never blocked by the lock and can never oversell the account (the submit
   gate in ibkr.py re-checks the same cap against a fresh broker read right before the order is sent)
+- Phase 3 (BUY only; a SELL is never affected by any of these):
+  * a BUY whose stop_pct, holding_days or size_pct is missing, None, bool, non-numeric, NaN, infinite or <= 0
+    (holding_days must also be >= 1 as an integer) is REJECTED before any deferral; nothing is reserved
+  * a BUY is REJECTED before any deferral while a non-RESOLVED exit incident exists for the symbol's current open
+    epoch (ibkr.exit_incident_buy_refusal; an unreadable incident table refuses)
+  * a BUY evaluated inside [regular close - execution.new_position_cutoff_minutes, regular close) is REJECTED, never
+    deferred, whatever its policy (REVALIDATE_RTH included); a calendar that cannot answer refuses
+    (ibkr.new_position_cutoff_refusal). The submit gate re-checks the incident and the cutoff right before the order is sent
+  * every intent (BUY and SELL) carries the symbol's epoch token (store.current_epoch_token) as position_epoch; a BUY
+    whose token cannot be read is REJECTED, a SELL falls back to the pre-v3 label (legacy_position_epoch)
 """
 
 from __future__ import annotations
@@ -54,6 +64,38 @@ def _reconciliation_lock_set(store: store_mod.DeskStore) -> bool:
         return bool(store.reconciliation_required())
     except Exception:
         return True
+
+
+BUY_PARAM_FIELDS = ("size_pct", "holding_days", "stop_pct")
+
+
+def buy_param_problems(decision: dict) -> list[str]:
+    """Phase 3 section D, the risk-side re-check of llm.validate: the BUY fields that are missing, None, bool,
+    non-numeric, NaN, infinite or <= 0 (holding_days also when it truncates to an integer below 1). Never raises."""
+    bad: list[str] = []
+    for name in BUY_PARAM_FIELDS:
+        raw = decision.get(name) if isinstance(decision, dict) else None
+        try:
+            if raw is None or isinstance(raw, bool):
+                raise ValueError(name)
+            val = Decimal(str(raw).strip())
+            if not val.is_finite() or val <= 0 or (name == "holding_days" and int(val) < 1):
+                raise ValueError(name)
+        except (ArithmeticError, ValueError, TypeError):
+            bad.append(name)
+    return bad
+
+
+def legacy_position_epoch(store: store_mod.DeskStore, sym: str, holdings_snapshot: dict, now_utc: dt.datetime) -> str:
+    """The pre-v3 SELL label (entry order_ref, else "epoch:{SYM}:{snapshot time}"). Used only when the v3 epoch token
+    cannot be read, so a SELL intent always carries a non-empty position_epoch (an exit is never refused for it)."""
+    try:
+        entry_info = exits._latest_entry_for_symbol(store, sym)
+    except Exception:
+        entry_info = None
+    if entry_info and entry_info.get("order_ref"):
+        return str(entry_info["order_ref"])
+    return f"epoch:{sym}:{holdings_snapshot.get('taken_utc') or now_utc.date().isoformat()}"
 
 
 def _limit_price(action: str, bid: Decimal, ask: Decimal, slippage_bps: int) -> Decimal:
@@ -328,6 +370,24 @@ def evaluate_and_reserve(
             record_reject(sym, act, policy, "REJECTED", [RECONCILIATION_BUY_REASON])
             continue
 
+        if act == "BUY":
+            # Phase 3 D: fail closed on missing / non-positive BUY parameters (before any deferral; nothing reserved)
+            bad_params = buy_param_problems(d)
+            if bad_params:
+                record_reject(
+                    sym,
+                    act,
+                    policy,
+                    "REJECTED",
+                    [f"BUY_PARAMS_INVALID: BUY 需要正數 {', '.join(bad_params)} (缺少、非數值、零或負數)，拒絕"],
+                )
+                continue
+            # Phase 3 B: no same-direction BUY while an exit incident of the current position epoch is open
+            incident_msg = ibkr.exit_incident_buy_refusal(store, sym)
+            if incident_msg is not None:
+                record_reject(sym, act, policy, "REJECTED", [incident_msg])
+                continue
+
         if policy != "INTRADAY_LMT" and _is_kline_alert_revalidation(event):
             # A KLINE_ALERT revalidation is valid only in RTH on its first scheduled day: never deferred a second
             # time and never sent as an extended-hours order.
@@ -366,6 +426,13 @@ def evaluate_and_reserve(
                 )
             if kl_reason is not None:
                 record_reject(sym, act, policy, "EXPIRED", [kl_reason])
+                continue
+
+        if act == "BUY":
+            # Phase 3 E: no new position in the last new_position_cutoff_minutes of the session; REJECTED, never deferred
+            cutoff_msg = ibkr.new_position_cutoff_refusal(cfg, now_utc)
+            if cutoff_msg is not None:
+                record_reject(sym, act, policy, "REJECTED", [cutoff_msg])
                 continue
 
         if policy == "DEFER_TO_RTH":
@@ -575,13 +642,17 @@ def evaluate_and_reserve(
             record_reject(sym, act, policy, "EXPIRED", ["授權有效期間已屆滿"], quote_snap=quote_snap, acct_snap=acct_snap)
             continue
 
-        pos_epoch: str | None = None
-        if act == "SELL":
-            entry_info = exits._latest_entry_for_symbol(store, sym)
-            if entry_info and entry_info.get("order_ref"):
-                pos_epoch = str(entry_info["order_ref"])
-            else:
-                pos_epoch = f"epoch:{sym}:{holdings_snapshot.get('taken_utc') or now_utc.date().isoformat()}"
+        # Phase 3 C: the symbol's epoch token at issue, for BUY and SELL (the submit gate compares it again)
+        pos_epoch: str | None
+        try:
+            pos_epoch = str(store.current_epoch_token(sym) or "") or None
+        except Exception:
+            pos_epoch = None
+        if pos_epoch is None:
+            if act == "BUY":
+                record_reject(sym, act, policy, "REJECTED", ["持倉期 (position epoch) 無法讀取，買單拒絕 (fail closed)"], quote_snap, acct_snap)
+                continue
+            pos_epoch = legacy_position_epoch(store, sym, holdings_snapshot, now_utc)
 
         held_qty = Decimal("0")
         for p in holdings_snapshot.get("positions") or []:

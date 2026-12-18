@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
+import math
 import os
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from event_desk import calendar, release_guard
+from event_desk import calendar, exit_incident, release_guard
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 PKG = Path(__file__).resolve().parent
@@ -71,6 +76,17 @@ def load(path: Path = CONFIG) -> dict:
     for rule in cfg.get("taxonomy") or []:
         for s in rule.get("tickers") or []:
             release_guard.assert_allowed(s, context=f"config taxonomy.{rule.get('theme', '')}")
+    # Phase 3 keys: a bad value is logged as an ERROR and the config still loads, so an exit cee5a6b would have run is
+    # never stopped by them. At runtime [exit_incidents] falls back to its defaults (exit_incident.load_config, not
+    # strict) and a bad new_position_cutoff_minutes refuses every BUY (ibkr.new_position_cutoff_refusal); SELL unaffected.
+    try:
+        exit_incident.load_config(cfg.get(exit_incident.CONFIG_SECTION, {}), strict=True)
+    except ValueError as exc:
+        logger.error("config error in [%s] (defaults used at runtime): %s", exit_incident.CONFIG_SECTION, exc)
+    try:
+        new_position_cutoff_minutes(cfg)
+    except ValueError as exc:
+        logger.error("config error in [execution] new_position_cutoff_minutes (every BUY is refused; SELL unaffected): %s", exc)
     return cfg
 
 
@@ -179,6 +195,23 @@ def configured_paper_account(cfg: dict | None = None) -> str:
     if cfg is None:
         cfg = load()
     return str(cfg.get("execution", {}).get("paper_account") or "").strip()
+
+
+NEW_POSITION_CUTOFF_MINUTES_DEFAULT = 30
+
+
+def new_position_cutoff_minutes(cfg: dict | None) -> float:
+    """[execution] new_position_cutoff_minutes (Phase 3 section E; default 30 when the key is absent). No new BUY in the
+    last this-many minutes of a regular session. Raises ValueError for a bool, a non-number, NaN, infinity or a negative
+    value: settings.load logs it as an ERROR and still loads, and risk / the submit gate refuse every BUY (fail closed);
+    a SELL never reads it."""
+    ex = cfg.get("execution") if isinstance(cfg, Mapping) else None
+    if ex is None:
+        ex = {}
+    raw = ex.get("new_position_cutoff_minutes", NEW_POSITION_CUTOFF_MINUTES_DEFAULT) if isinstance(ex, Mapping) else None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw) or raw < 0:
+        raise ValueError(f"[execution] new_position_cutoff_minutes must be a number >= 0, got {raw!r}")
+    return raw
 
 
 def utcnow() -> dt.datetime:

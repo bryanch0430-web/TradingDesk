@@ -216,6 +216,9 @@ class _NoBrokerIB:
     def openTrades(self):
         return []
 
+    def trades(self):  # ib_async: every trade of the session (Inactive included)
+        return []
+
     def fills(self):
         return []
 
@@ -373,6 +376,9 @@ def test_preexisting_expired_lmt_close_recovers_and_frees_reservation_on_reconci
 
     class _FakeIB:
         def openTrades(self):
+            return []
+
+        def trades(self):  # ib_async: every trade of the session (Inactive included)
             return []
 
         def fills(self):

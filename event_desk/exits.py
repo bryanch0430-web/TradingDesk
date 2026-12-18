@@ -8,10 +8,12 @@ On the last planned trading day it also asks for an exit shortly before the clos
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
-from event_desk import calendar, order_state, settings
+from event_desk import calendar, exit_incident, order_state, release_guard, settings
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
 
@@ -49,7 +51,19 @@ def _exit_params(cfg: dict) -> tuple[float, float, int]:
 
 
 def _effective_stop_pct(entry: dict | None, default_stop: float) -> float:
+    """The stop % the exit rules use (cee5a6b): the entry decision's stop_pct (a negative one turns the price stop off),
+    else the default. The one place the live monitor, the plan view and the backfill take it from."""
     return entry["stop_pct"] if (entry and entry.get("stop_pct")) else default_stop
+
+
+def _stop_source(entry: dict | None, default_stop: float) -> str:
+    """'decision' when the entry's own stop is the one used, else 'default' (plan view label; cee5a6b)."""
+    return "decision" if (entry and entry.get("stop_pct")) else "default"
+
+
+def _watermark_key(entry: dict | None, avg_cost: object) -> str:
+    """The high-watermark row key (cee5a6b): the entry's order_ref, else "cost:{avg_cost}"."""
+    return str(entry["order_ref"]) if (entry and entry.get("order_ref")) else f"cost:{avg_cost}"
 
 
 def _max_holding_days(entry: dict | None, side: str, inverse_cap_days: int) -> int:
@@ -178,35 +192,282 @@ def _mark_price(
     return mark_px, mark_src
 
 
-def _latest_entry_for_symbol(store: store_mod.DeskStore, symbol: str) -> dict | None:
-    """Find the most recent filled/submitted BUY order and its decision parameters."""
-    sym = symbol.upper()
-    orders = store.list_orders(symbol=sym, limit=20)
-    for o in orders:
+INCIDENT_SECTION = exit_incident.CONFIG_SECTION  # [exit_incidents] of desk.toml (Phase 3 section A); one name everywhere
+
+
+def incident_config(cfg: dict | None) -> exit_incident.IncidentConfig:
+    """[exit_incidents] of desk.toml; a missing or bad key takes the default (bad values are logged; settings.load logs
+    them too and still loads, so they never stop an exit)."""
+    section = cfg.get(INCIDENT_SECTION) if isinstance(cfg, dict) else None
+    return exit_incident.load_config(section if isinstance(section, dict) else {})
+
+
+def _decision_params(store: store_mod.DeskStore, research_id: str, sym: str) -> tuple[float | None, int | None, str | None]:
+    """(stop_pct, holding_days, playbook) of the run's BUY decision, converted exactly as before Phase 3."""
+    detail = store.get_research_detail(research_id)
+    if detail:
+        for dec in detail.get("decisions") or []:
+            if str(dec.get("symbol") or "").upper() == sym and dec.get("action") == "BUY":
+                return float(dec.get("stop_pct") or 0), int(dec.get("holding_days") or 0), dec.get("playbook")
+    return None, None, None
+
+
+def _parse_or_none(raw: object) -> dt.datetime | None:
+    try:
+        return settings.parse_utc(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _legacy_entry(store: store_mod.DeskStore, sym: str, as_of_utc: dt.datetime | None) -> dict | None:
+    """The entry rule of Phase 2 (cee5a6b), unchanged. Live (as_of_utc None): the newest BUY row in an entry status
+    (order_state.ENTRY_SOURCE_STATUSES) among the last 20 orders of the symbol, as exits._latest_entry_for_symbol was.
+    As of a time: the newest such BUY row among the last 50 orders whose first fill is at or before it, as
+    backfill_state.entry_as_of was."""
+    if as_of_utc is None:
+        for o in store.list_orders(symbol=sym, limit=20):
+            if o["action"] != "BUY" or o["status"] not in order_state.ENTRY_SOURCE_STATUSES:
+                continue
+            stop_pct, holding_days, playbook = _decision_params(store, o["research_id"], sym)
+            return {
+                "order_ref": o["order_ref"],
+                "research_id": o["research_id"],
+                "entry_utc": o.get("first_fill_utc") or o.get("sent_utc") or o.get("created_utc"),
+                "entry_price": o.get("avg_fill_price") or o.get("decision_ref_price"),
+                "stop_pct": stop_pct,
+                "holding_days": holding_days,
+                "playbook": playbook,
+            }
+        return None
+    for o in store.list_orders(symbol=sym, limit=50):
         if o["action"] != "BUY" or o["status"] not in order_state.ENTRY_SOURCE_STATUSES:
             continue
-        detail = store.get_research_detail(o["research_id"])
-        stop_pct = None
-        holding_days = None
-        playbook = None
-        if detail:
-            for dec in detail.get("decisions") or []:
-                if str(dec.get("symbol") or "").upper() == sym and dec.get("action") == "BUY":
-                    stop_pct = float(dec.get("stop_pct") or 0)
-                    holding_days = int(dec.get("holding_days") or 0)
-                    playbook = dec.get("playbook")
-                    break
-        entry_ts = o.get("first_fill_utc") or o.get("sent_utc") or o.get("created_utc")
+        first_fill = o.get("first_fill_utc")
+        if not first_fill or settings.parse_utc(first_fill) > as_of_utc:
+            continue
+        stop_pct, holding_days, playbook = _decision_params(store, o["research_id"], sym)
         return {
             "order_ref": o["order_ref"],
             "research_id": o["research_id"],
-            "entry_utc": entry_ts,
+            "entry_utc": first_fill,
             "entry_price": o.get("avg_fill_price") or o.get("decision_ref_price"),
             "stop_pct": stop_pct,
             "holding_days": holding_days,
             "playbook": playbook,
         }
     return None
+
+
+def entry_params(store: store_mod.DeskStore, symbol: str, as_of_utc: dt.datetime | None = None) -> dict | None:
+    """Entry parameters of a held symbol for the exit monitor, the plan view, risk.py's legacy SELL label and (with
+    as_of_utc) the downtime backfill: the Phase 2 (cee5a6b) rule only, unchanged (_legacy_entry), None included.
+    FIFO lots (store.position_lots) are a derived view for epochs, the incident engine and display; they are never used
+    for exit parameters, the watermark key, the plan view or the backfill.
+
+    Known limit (unchanged from Phase 2): the rule finds no entry when more than 20 (live) / 50 (as of) newer order rows
+    exist for the symbol, or when the position's own BUY ended CANCELLED / EXPIRED after a partial fill. Then the default
+    stop applies and a LONG fund has no TIME_STOP / EOD_EXIT."""
+    return _legacy_entry(store, symbol.upper(), as_of_utc)
+
+
+def _latest_entry_for_symbol(store: store_mod.DeskStore, symbol: str) -> dict | None:
+    """The live entry (entry_params without as_of_utc). Name kept for its callers: the exit monitor, the plan view and
+    risk.py's legacy SELL label."""
+    return entry_params(store, symbol)
+
+
+def _desk_sell_active(sym: str, store: store_mod.DeskStore) -> bool:
+    return any(o.get("action") == "SELL" for o in store.list_orders(statuses=store_mod.ACTIVE_ORDER_STATUSES, symbol=sym))
+
+
+def _broker_sell_open(sym: str, holdings_snapshot: dict) -> bool:
+    return any(
+        str(o.get("symbol") or "").upper() == sym and str(o.get("action") or "").upper() == "SELL"
+        for o in holdings_snapshot.get("open_orders") or []
+    )
+
+
+def snapshot_connected_and_age(holdings_snapshot: dict | None, now_utc: dt.datetime) -> tuple[bool, float | None]:
+    """(CONNECTED ibkr_paper snapshot, age in seconds or None when unreadable)."""
+    snap = holdings_snapshot if isinstance(holdings_snapshot, dict) else {}
+    connected = snap.get("source") == "ibkr_paper" and str(snap.get("connection_status") or "") == "CONNECTED"
+    taken = _parse_or_none(snap.get("taken_utc"))
+    return connected, ((now_utc - taken).total_seconds() if taken is not None else None)
+
+
+def drawdown_halted(holdings_snapshot: dict | None, max_drawdown_pct: object, baseline_path: object) -> bool:
+    """Read-only twin of ibkr.check_drawdown for the re-drive bound: never writes the baseline file. No baseline file
+    yet is not halted (check_drawdown would write one and pass); anything unreadable counts as halted (fail closed)."""
+    try:
+        path = Path(str(baseline_path))
+        if not path.exists():
+            return False
+        base = Decimal(str(json.loads(path.read_text(encoding="utf-8"))["net_liquidation"]))
+        nlv = Decimal(str((holdings_snapshot or {})["values"]["NetLiquidation"]))
+        pct = Decimal(int(max_drawdown_pct))  # type: ignore[call-overload]
+    except Exception:
+        return True
+    return bool(base > 0 and nlv < base * (Decimal(1) - pct / Decimal(100)))
+
+
+def _drive_incident(
+    *,
+    store: store_mod.DeskStore,
+    sym: str,
+    qty: Decimal,
+    triggered: list[tuple[str, str]],
+    payload_for,
+    facts_base: dict,
+    icfg: exit_incident.IncidentConfig,
+    now_utc: dt.datetime,
+    market_session: str,
+    holdings_snapshot: dict,
+    reasons_evaluated: bool,
+) -> list[dict]:
+    """The enqueue decision for one held, monitored symbol: exit_incident.drive_decision over its incident."""
+    lease_held = facts_base.get("lease_held") is True
+    epoch = store.current_epoch(sym)
+    epoch_id = epoch["epoch_id"] if epoch else None
+    if epoch_id is not None:
+        store.adopt_epochless_incident(sym, epoch_id, now_utc)
+    inc = store.latest_exit_incident(sym, epoch_id)
+    if lease_held and inc is not None and inc["state"] in exit_incident.OPEN_STATES:
+        res = store.apply_exit_incident_event(inc["incident_id"], exit_incident.IncidentEvent(exit_incident.EV_ESCALATE_CHECK), now_utc, icfg)
+        if res is not None and res.legal:
+            inc = store.get_exit_incident(inc["incident_id"]) or inc
+    facts = {
+        **facts_base,
+        "reasons_true_now": [code for code, _ in triggered],
+        "broker_qty": qty,
+        "active_desk_sell": _desk_sell_active(sym, store),
+        "broker_open_sell": _broker_sell_open(sym, holdings_snapshot),
+        "pending_exit_event": store.has_pending_exit_event(sym),
+        "reasons_evaluated": reasons_evaluated,
+    }
+    decision = exit_incident.drive_decision(inc, facts, now_utc, icfg)
+    common = {
+        "symbol": sym,
+        "epoch_id": epoch_id,
+        "ny_date": decision.ny_date,
+        "rth": facts_base.get("rth") is True,
+        "session_id": facts_base.get("session_id"),
+        "now_utc": now_utc,
+        "market_session": market_session,
+        "cfg": icfg,
+    }
+    if decision.action == exit_incident.ENQUEUE_NEW_REASON:
+        drive = [(code, detail, payload_for(code, detail)) for code, detail in triggered if code in decision.new_reasons]
+        out = store.record_exit_drive(
+            drive=drive,
+            redrive=False,
+            open_new_incident=decision.open_new_incident,
+            inherit_reasons_by_date=decision.inherit_reasons_by_date,
+            **common,
+        )
+        return [{"event_id": eid, "symbol": sym, "reason_code": code, "detail": detail} for eid, code, detail in out["inserted"]]
+    if decision.action == exit_incident.REDRIVE and lease_held and triggered:
+        code, _ = triggered[0]
+        detail = " ｜ ".join(d for _, d in triggered)
+        payload = {**payload_for(code, detail), "reason_codes": [c for c, _ in triggered]}
+        out = store.record_exit_drive(drive=[(code, detail, payload)], redrive=True, **common)
+        return [
+            {"event_id": eid, "symbol": sym, "reason_code": c, "detail": d, "redrive": True, "incident_id": out["incident_id"]}
+            for eid, c, d in out["inserted"]
+        ]
+    if (
+        inc is not None
+        and lease_held
+        and decision.action == exit_incident.RESOLVE_POSITION_CLOSED
+        and _closed_corroborated(store, inc, holdings_snapshot, now_utc, icfg)
+    ):
+        store.apply_exit_incident_event(
+            inc["incident_id"],
+            exit_incident.IncidentEvent(
+                exit_incident.EV_POSITION_CLOSED,
+                snapshot_connected=facts_base.get("snapshot_connected"),
+                snapshot_age_seconds=facts_base.get("snapshot_age_seconds"),
+                broker_qty=qty,
+            ),
+            now_utc,
+            icfg,
+        )
+    elif inc is not None and lease_held and decision.action == exit_incident.RESOLVE_CONDITION_CLEARED:
+        store.apply_exit_incident_event(
+            inc["incident_id"],
+            exit_incident.IncidentEvent(
+                exit_incident.EV_CONDITION_CLEARED,
+                snapshot_connected=facts_base.get("snapshot_connected"),
+                snapshot_age_seconds=facts_base.get("snapshot_age_seconds"),
+                sell_active=False,
+                reasons_evaluated=True,
+            ),
+            now_utc,
+            icfg,
+        )
+    return []
+
+
+def _closed_corroborated(
+    store: store_mod.DeskStore,
+    inc: dict,
+    holdings_snapshot: dict | None,
+    now_utc: dt.datetime,
+    icfg: exit_incident.IncidentConfig,
+    fills: list[dict] | None = None,
+) -> bool:
+    """store.flat_basis for this incident (two flat snapshots in a row, or one plus the epoch's desk fills), taken after
+    the incident opened. A single CONNECTED snapshot with an empty or partial positions list is not enough."""
+    basis = store.flat_basis(
+        str(inc["symbol"]),
+        holdings_snapshot,
+        now_utc,
+        max_age_seconds=icfg.snapshot_max_age_seconds,
+        epoch_id=inc.get("epoch_id"),
+        not_before=_parse_or_none(inc.get("opened_utc")),
+        fills=fills,
+    )
+    if basis is None:
+        logger.info("exit incident %s %s: flat in one snapshot only; resolution waits for corroboration", inc["incident_id"], inc["symbol"])
+        return False
+    logger.info("exit incident %s %s: position closed (%s)", inc["incident_id"], inc["symbol"], basis)
+    return True
+
+
+def resolve_closed_incidents(
+    store: store_mod.DeskStore, holdings_snapshot: dict | None, now_utc: dt.datetime, icfg: exit_incident.IncidentConfig, skip: set[str] | None = None
+) -> list[str]:
+    """RESOLVED (POSITION_CLOSED) for every open incident whose symbol a CONNECTED ibkr_paper snapshot no older than
+    snapshot_max_age_seconds shows at broker STK quantity <= 0 (absent counts as 0) AND whose flatness is corroborated
+    (store.flat_basis: the two most recent snapshots both flat, or the epoch's counted desk fills net to <= 0 with a
+    SELL): a sale by the desk or a manual close in TWS, from any open state, ESCALATED included. A disconnected or stale
+    snapshot changes nothing; one empty or partial snapshot alone changes nothing. The caller holds the worker lease."""
+    taken = store_mod.snapshot_taken_if_fresh(holdings_snapshot, now_utc, icfg.snapshot_max_age_seconds)
+    qty = store_mod.snapshot_stk_quantities(holdings_snapshot) if taken is not None else None
+    if taken is None or qty is None:
+        return []
+    age = (now_utc - taken).total_seconds()
+    resolved: list[str] = []
+    fills: list[dict] | None = None
+    for inc in store.list_exit_incidents(open_only=True, limit=100_000):
+        sym = str(inc["symbol"]).upper()
+        if skip and sym in skip:
+            continue
+        q = qty.get(sym, Decimal(0))
+        if not isinstance(q, Decimal) or q > 0:
+            continue
+        if fills is None:
+            fills = store.counted_fills()
+        if not _closed_corroborated(store, inc, holdings_snapshot, now_utc, icfg, fills):
+            continue
+        res = store.apply_exit_incident_event(
+            inc["incident_id"],
+            exit_incident.IncidentEvent(exit_incident.EV_POSITION_CLOSED, snapshot_connected=True, snapshot_age_seconds=age, broker_qty=q),
+            now_utc,
+            icfg,
+        )
+        if res is not None and res.legal:
+            resolved.append(inc["incident_id"])
+    return resolved
 
 
 def check_position_exits(
@@ -217,20 +478,85 @@ def check_position_exits(
     cfg: dict,
     now_utc: dt.datetime,
     is_replay: bool = False,
+    guards: dict | None = None,
 ) -> list[dict]:
-    """Evaluate held positions against stop_pct and holding_days, enqueuing POSITION_EXIT events."""
-    positions = holdings_snapshot.get("positions") or []
-    if not positions:
-        return []
+    """Evaluate held positions against stop_pct and holding_days, enqueuing POSITION_EXIT events.
 
+    The trigger conditions, price sources, quantities and payloads are those of cee5a6b; only the "enqueue or not"
+    decision is exit_incident.drive_decision (Phase 3): a reason true now and not yet enqueued for this NY date is
+    enqueued at once (as before, whatever the guards say); a re-drive of a refused, held or failed exit needs every
+    bound, among them guards = {"kill_switch": bool, "drawdown_halt": bool, "lease_held": bool} (missing means unknown,
+    which refuses re-drives only). Incident state changes other than recording an enqueue need lease_held. Replay keeps
+    the per-day enqueue of cee5a6b and never opens an incident."""
+    positions_list = holdings_snapshot.get("positions") or []
+    use_incidents = not is_replay
+    g = guards if isinstance(guards, dict) else {}
+    lease_held = g.get("lease_held") is True
+    icfg = incident_config(cfg)
+    if use_incidents:
+        try:
+            store.sync_epochs_from_fills(now_utc)
+            store.sync_epochs_from_snapshot(holdings_snapshot, now_utc, max_age_seconds=icfg.snapshot_max_age_seconds)
+        except Exception:
+            logger.exception("position epoch sync failed; exits are still evaluated")
+
+    enqueued: list[dict] = []
+    handled: set[str] = set()
+    if positions_list:
+        enqueued = _evaluate_positions(
+            positions_list=positions_list,
+            holdings_snapshot=holdings_snapshot,
+            store=store,
+            market_data=market_data,
+            cfg=cfg,
+            now_utc=now_utc,
+            is_replay=is_replay,
+            use_incidents=use_incidents,
+            guards=g,
+            icfg=icfg,
+            handled=handled,
+        )
+    if use_incidents and lease_held:
+        try:
+            resolve_closed_incidents(store, holdings_snapshot, now_utc, icfg, skip=handled)
+        except Exception:
+            logger.exception("exit incident resolution pass failed")
+    return enqueued
+
+
+def _evaluate_positions(
+    *,
+    positions_list: list,
+    holdings_snapshot: dict,
+    store: store_mod.DeskStore,
+    market_data: MarketDataService,
+    cfg: dict,
+    now_utc: dt.datetime,
+    is_replay: bool,
+    use_incidents: bool,
+    guards: dict,
+    icfg: exit_incident.IncidentConfig,
+    handled: set[str],
+) -> list[dict]:
     default_stop, take_profit_pct, inverse_cap_days = _exit_params(cfg)
     etf_meta = {e.symbol: e for e in cfg.get("etfs") or []}
 
     sess = calendar.session_info(now_utc)
     ny_date = now_utc.astimezone(settings.NY).date()
     enqueued: list[dict] = []
+    connected, age = snapshot_connected_and_age(holdings_snapshot, now_utc)
+    facts_base = {
+        "ny_date": ny_date.isoformat(),
+        "snapshot_connected": connected,
+        "snapshot_age_seconds": age,
+        "kill_switch": guards.get("kill_switch"),
+        "drawdown_halt": guards.get("drawdown_halt"),
+        "lease_held": guards.get("lease_held") is True,
+        "rth": sess["session"] == "RTH",
+        "session_id": f"{sess['session']}:{sess.get('next_rth_date')}",
+    }
 
-    for p in positions:
+    for p in positions_list:
         sym = str(p.get("symbol") or "").upper()
         if sym not in etf_meta:
             continue
@@ -249,7 +575,7 @@ def check_position_exits(
         peak_px: Decimal | None = None
 
         if mark_px is not None and avg_cost > 0:
-            entry_key = str(entry["order_ref"]) if (entry and entry.get("order_ref")) else f"cost:{avg_cost}"
+            entry_key = _watermark_key(entry, avg_cost)
             peak_px = store.update_position_watermark(sym, entry_key, mark_px, avg_cost, now_utc, mark_source=mark_src)
             if stop_pct > 0:
                 stop_level = avg_cost * (Decimal(1) - Decimal(str(stop_pct)) / Decimal(100))
@@ -318,24 +644,51 @@ def check_position_exits(
                 except Exception as exc:
                     logger.warning("EOD exit check for %s failed: %s", sym, exc)
 
-        for reason_code, detail in triggered:
-            payload = {
-                "symbol": sym,
+        def payload_for(
+            reason_code: str, detail: str, _sym=sym, _qty=qty, _avg=avg_cost, _peak=peak_px, _mark=mark_px, _src=mark_src, _entry=entry
+        ) -> dict:
+            return {
+                "symbol": _sym,
                 "reason_code": reason_code,
                 "detail": detail,
-                "quantity": str(qty),
-                "avg_cost": str(avg_cost),
-                "peak_price": str(peak_px) if peak_px is not None else None,
-                "mark_price": str(mark_px) if mark_px is not None else None,
-                "mark_source": mark_src,
-                "entry_order_ref": entry["order_ref"] if entry else None,
-                "entry_research_id": entry["research_id"] if entry else None,
+                "quantity": str(_qty),
+                "avg_cost": str(_avg),
+                "peak_price": str(_peak) if _peak is not None else None,
+                "mark_price": str(_mark) if _mark is not None else None,
+                "mark_source": _src,
+                "entry_order_ref": _entry["order_ref"] if _entry else None,
+                "entry_research_id": _entry["research_id"] if _entry else None,
             }
+
+        if use_incidents:
+            try:
+                enqueued.extend(
+                    _drive_incident(
+                        store=store,
+                        sym=sym,
+                        qty=qty,
+                        triggered=triggered,
+                        payload_for=payload_for,
+                        facts_base=facts_base,
+                        icfg=icfg,
+                        now_utc=now_utc,
+                        market_session=sess["session"],
+                        holdings_snapshot=holdings_snapshot,
+                        reasons_evaluated=mark_px is not None and avg_cost > 0,
+                    )
+                )
+                handled.add(sym)
+                continue
+            except Exception:
+                # never later than cee5a6b: the per-day enqueue below still runs (its daily key dedupes)
+                logger.exception("exit incident drive for %s failed; the per-day enqueue is used", sym)
+
+        for reason_code, detail in triggered:
             ins, ev_id = store.ingest_exit_event(
                 symbol=sym,
                 reason_code=reason_code,
                 detail=detail,
-                payload=payload,
+                payload=payload_for(reason_code, detail),
                 now_utc=now_utc,
                 market_session=sess["session"],
                 replay_mode=is_replay,
@@ -344,6 +697,49 @@ def check_position_exits(
                 enqueued.append({"event_id": ev_id, "symbol": sym, "reason_code": reason_code, "detail": detail})
 
     return enqueued
+
+
+def incident_view(store: store_mod.DeskStore, cfg: dict, holdings_snapshot: dict | None) -> dict:
+    """READ-ONLY view of exit incidents for the API (step 2 exposes it; there is no write path). Lists every incident,
+    the exit monitor's health and every held broker STK position the monitor does NOT watch (not in the configured
+    universe, or excluded by release_guard), from the unfiltered snapshot: symbol and quantity only, no P&L."""
+    universe = {e.symbol for e in (cfg or {}).get("etfs") or []}
+    qty = store_mod.snapshot_stk_quantities(holdings_snapshot) or {}
+    unmonitored = []
+    for sym, q in sorted(qty.items()):
+        if isinstance(q, Decimal) and q == 0:
+            continue
+        if sym not in universe or release_guard.is_excluded(sym):
+            unmonitored.append({"symbol": sym, "quantity": str(q)})
+    keys = (
+        "incident_id",
+        "symbol",
+        "epoch_id",
+        "state",
+        "reasons",
+        "attempts",
+        "holds",
+        "drive_seq",
+        "last_drive_utc",
+        "next_review_utc",
+        "opened_utc",
+        "updated_utc",
+        "escalated_utc",
+        "resolved_utc",
+        "resolution",
+        "last_event_id",
+        "last_order_ref",
+        "last_reason",
+    )
+    incidents = [{k: inc.get(k) for k in keys} for inc in store.list_exit_incidents(limit=200)]
+    return {
+        "incidents": incidents,
+        "open_count": sum(1 for i in incidents if i["state"] != exit_incident.RESOLVED),
+        "escalated": [i["incident_id"] for i in incidents if i["state"] == exit_incident.ESCALATED],
+        "unmonitored_positions": unmonitored,
+        "monitor_health": store.get_exit_monitor_health(),
+        "snapshot_taken_utc": (holdings_snapshot or {}).get("taken_utc"),
+    }
 
 
 _CENT = Decimal("0.01")
@@ -381,11 +777,11 @@ def position_plan(
         "symbol": sym,
         "avg_cost": q2(cost) if cost > 0 else None,
         "stop_pct": stop_pct,
-        "stop_source": "decision" if (entry and entry.get("stop_pct")) else "default",
+        "stop_source": _stop_source(entry, default_stop),
         "take_profit_pct": take_profit_pct,
     }
     if cost > 0:
-        entry_key = str(entry["order_ref"]) if (entry and entry.get("order_ref")) else f"cost:{cost}"
+        entry_key = _watermark_key(entry, cost)
         peak = store.get_position_watermark(sym, entry_key)
         s = Decimal(str(stop_pct)) / Decimal(100)
         out["stop_level"] = q2(cost * (Decimal(1) - s)) if stop_pct > 0 else None

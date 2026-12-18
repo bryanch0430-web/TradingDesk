@@ -118,8 +118,14 @@ class MockIB:
     def reqAllOpenOrders(self):
         pass
 
+    # ib_async OrderStatus.DoneStates: openTrades() drops them, trades() keeps every trade of the session
+    DONE = {"Filled", "Cancelled", "ApiCancelled", "Inactive"}
+
     def openTrades(self):
-        return self._open_trades
+        return [t for t in self._open_trades if str(getattr(getattr(t, "orderStatus", None), "status", "") or "") not in self.DONE]
+
+    def trades(self):  # ib_async: every trade of the session (Inactive included)
+        return list(self._open_trades)
 
     def fills(self):
         return self._fills
@@ -535,7 +541,7 @@ def test_scenario3_competing_budget_stale_quote_bad_account_and_post_approval_ki
         out1 = risk.evaluate_and_reserve(
             research_run=res1,
             event=ev1,
-            proposals=[{"symbol": "UPRO", "action": "BUY", "size_pct": 25}],
+            proposals=[{"symbol": "UPRO", "action": "BUY", "size_pct": 25, "holding_days": 5, "stop_pct": 5}],
             holdings_snapshot=snap,
             market_data=md_live,
             store=store,
@@ -546,7 +552,7 @@ def test_scenario3_competing_budget_stale_quote_bad_account_and_post_approval_ki
         out2 = risk.evaluate_and_reserve(
             research_run=res2,
             event=ev2,
-            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 25}],
+            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 25, "holding_days": 5, "stop_pct": 5}],
             holdings_snapshot=snap,
             market_data=md_live,
             store=store,
@@ -594,7 +600,7 @@ def test_scenario3_competing_budget_stale_quote_bad_account_and_post_approval_ki
         out_stale = risk.evaluate_and_reserve(
             research_run={"research_id": "res_st", "status": "OK", "started_utc": clock().isoformat(timespec="seconds")},
             event={"event_id": "ev_st", "event_type": "NEWS", "payload": {}},
-            proposals=[{"symbol": "UPRO", "action": "BUY", "size_pct": 5}],
+            proposals=[{"symbol": "UPRO", "action": "BUY", "size_pct": 5, "holding_days": 5, "stop_pct": 5}],
             holdings_snapshot=snap,
             market_data=md_stale,
             store=store,
@@ -609,7 +615,7 @@ def test_scenario3_competing_budget_stale_quote_bad_account_and_post_approval_ki
         out_bad = risk.evaluate_and_reserve(
             research_run={"research_id": "res_ba", "status": "OK", "started_utc": clock().isoformat(timespec="seconds")},
             event={"event_id": "ev_ba", "event_type": "NEWS", "payload": {}},
-            proposals=[{"symbol": "UPRO", "action": "BUY", "size_pct": 5}],
+            proposals=[{"symbol": "UPRO", "action": "BUY", "size_pct": 5, "holding_days": 5, "stop_pct": 5}],
             holdings_snapshot=bad_acct_snap,
             market_data=md_live,
             store=store,
@@ -623,7 +629,7 @@ def test_scenario3_competing_budget_stale_quote_bad_account_and_post_approval_ki
         out_ro = risk.evaluate_and_reserve(
             research_run={"research_id": "res_ro", "status": "OK", "started_utc": clock().isoformat(timespec="seconds")},
             event={"event_id": "ev_ro", "event_type": "NEWS", "payload": {}},
-            proposals=[{"symbol": "UPRO", "action": "BUY", "size_pct": 5}],
+            proposals=[{"symbol": "UPRO", "action": "BUY", "size_pct": 5, "holding_days": 5, "stop_pct": 5}],
             holdings_snapshot=ro_snap,
             market_data=md_live,
             store=store,

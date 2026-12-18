@@ -337,7 +337,7 @@ def test_risk_gate_rejects_buy_with_only_error_tool_or_only_get_holdings(tmp_pat
         return risk.evaluate_and_reserve(
             research_run=rr,
             event=ev,
-            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 10, "rationale": "test"}],
+            proposals=[{"symbol": "SOXL", "action": "BUY", "size_pct": 10, "holding_days": 5, "stop_pct": 5, "rationale": "test"}],
             holdings_snapshot=_sample_holdings(),
             market_data=md,
             store=store,

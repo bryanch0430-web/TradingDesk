@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
-from event_desk import authz, lease, ledger, order_state, release_guard, settings
+from event_desk import authz, calendar, lease, ledger, order_state, release_guard, settings
 from event_desk import commission as commission_mod
 from event_desk.market_data import IntradayBarsResult, Quote
 
@@ -177,18 +177,65 @@ def _open_orders(ib) -> list[dict]:
     return out
 
 
-# ib_async OrderStatus.DoneStates plus Rejected: such an order can no longer fill. Anything else (Inactive and unknown
-# statuses included) counts as working: conservative on doubt.
+# ib_async OrderStatus.DoneStates plus Rejected: such an order can no longer fill. openTrades() never lists an Inactive
+# order (ib_async 2.1.0 DoneStates includes Inactive), so an Inactive broker order is not counted as working; any other
+# status listed (unknown ones included) counts as working: conservative on doubt.
 _DONE_BROKER_STATUSES = {"Filled", "Cancelled", "ApiCancelled", "Rejected"}
 
 
 def _read_all_open_trades(ib) -> list:
     """Every open trade of the session, orders placed by other clients or by hand in TWS included: the same read as
-    reconcile (reqAllOpenOrders, then openTrades). Raises on anything unreadable; the caller decides (fail closed)."""
+    reconcile (reqAllOpenOrders, then openTrades). Raises on anything unreadable; the caller decides (fail closed).
+    Never ib.trades(): it also holds the session's completed orders, and openTrades() drops Inactive ones (Phase 3
+    section G withdrawn; an Inactive broker order is not counted as working, same as Phase 2)."""
     if hasattr(ib, "reqAllOpenOrders"):
         ib.reqAllOpenOrders()
         ib.sleep(0.2)
     return list(ib.openTrades())
+
+
+# ---------------------------------------------------------------- Phase 3: BUY gates shared by risk.py and the submit gate
+
+EXIT_INCIDENT_BUY_CODE = "EXIT_INCIDENT_OPEN"
+NEW_POSITION_CUTOFF_CODE = "NEW_POSITION_CUTOFF"
+
+
+def exit_incident_buy_refusal(store, symbol) -> str | None:
+    """Phase 3 section B: a refusal message while a non-RESOLVED exit incident exists for the symbol's CURRENT open
+    epoch (store.buy_blocking_incident; an incident of a closed epoch never blocks), else None. An unreadable incident
+    table refuses (fail closed). For BUY only: callers never call this for a SELL."""
+    sym = str(symbol or "").strip().upper()
+    try:
+        inc = store.buy_blocking_incident(sym)
+    except Exception as exc:
+        return f"{EXIT_INCIDENT_BUY_CODE}: 出場事件無法讀取 ({type(exc).__name__})，{sym} 買單拒絕 (fail closed)"
+    if not inc:
+        return None
+    return (
+        f"{EXIT_INCIDENT_BUY_CODE}: {sym} 持倉期 {inc.get('epoch_id') or '(未知)'} 有未結出場事件 "
+        f"{inc.get('incident_id')} ({inc.get('state')})，同方向買單拒絕"
+    )
+
+
+def new_position_cutoff_refusal(cfg, now_utc: dt.datetime) -> str | None:
+    """Phase 3 section E: a refusal message when now_utc is inside [regular close - new_position_cutoff_minutes,
+    regular close) of its NY session (calendar.new_position_cutoff, half days included), else None. An invalid config
+    value or a calendar that cannot answer refuses (fail closed). For BUY only: callers never call this for a SELL."""
+    try:
+        minutes = settings.new_position_cutoff_minutes(cfg)
+    except ValueError as exc:
+        return f"{NEW_POSITION_CUTOFF_CODE}: 設定無效 ({exc})，買單拒絕"
+    try:
+        res = calendar.new_position_cutoff(now_utc, minutes)
+    except Exception as exc:
+        return f"{NEW_POSITION_CUTOFF_CODE}: 交易日曆無法判斷 ({type(exc).__name__})，買單拒絕"
+    if not res.in_cutoff:
+        return None
+    if res.close_utc is None or res.cutoff_utc is None:
+        return f"{NEW_POSITION_CUTOFF_CODE}: {res.reason}，買單拒絕 (fail closed)"
+    close_ny = res.close_utc.astimezone(settings.NY).strftime("%H:%M")
+    cut_ny = res.cutoff_utc.astimezone(settings.NY).strftime("%H:%M")
+    return f"{NEW_POSITION_CUTOFF_CODE}: 收盤 {close_ny} ET 前 {minutes} 分鐘 (自 {cut_ny} ET 起) 不開新倉，買單拒絕"
 
 
 def _open_trade_remaining(trade) -> Decimal:
@@ -1073,6 +1120,12 @@ class PaperExecutor:
         dd_halted, dd_msg = self._drawdown_state_for_submit(store, order_row)
         cfg_hash = authz.compute_config_hash(self._current_cfg())
         try:
+            # Phase 3: the symbol's epoch token now (None when unreadable: a BUY with a known token is then refused)
+            cur_epoch = str(store.current_epoch_token(intent.symbol) or "") or None
+        except Exception:
+            logger.exception("epoch token of %s unreadable at the submit gate", intent.symbol)
+            cur_epoch = None
+        try:
             authz.verify_for_submit(
                 intent,
                 now_utc=now,
@@ -1081,6 +1134,7 @@ class PaperExecutor:
                 current_config_hash=cfg_hash,
                 order_row=order_row,
                 require_row_binding=True,
+                current_position_epoch=cur_epoch,
             )
         except authz.AuthorizationError as exc:
             return order_row, exc, dd_msg
@@ -1122,7 +1176,7 @@ class PaperExecutor:
                 return store.get_order(ref) or {**intent.to_record(), "status": new_status, "messages": [msg]}
             raise exc
 
-        lock_msg = self._lock_refusal_before_connect(intent, store)
+        lock_msg = self._lock_refusal_before_connect(intent, store) or self._phase3_buy_refusal(intent, store, now)
         if lock_msg is not None:
             return self._refuse_for_lock(intent, store, lock_msg)
 
@@ -1195,7 +1249,7 @@ class PaperExecutor:
                 return store.get_order(ref) or {**intent.to_record(), "status": "BLOCKED", "messages": [msg]}
 
             # RECONCILIATION_REQUIRED, re-read right before placeOrder (independent of risk.py)
-            lock_msg = self._lock_refusal_final(intent, store, ib, acct)
+            lock_msg = self._lock_refusal_final(intent, store, ib, acct) or self._phase3_buy_refusal(intent, store, self.clock())
             if lock_msg is not None:
                 return self._refuse_for_lock(intent, store, lock_msg)
 
@@ -1413,7 +1467,14 @@ class PaperExecutor:
         the account really holds is never blocked by the lock, and the cap can never oversell. A broker position, the
         active desk SELL rows or the broker open orders that cannot be read refuse the SELL: fail closed. Read only:
         nothing is placed, modified or cancelled here. An authorized intent is never resized: over the cap it is
-        refused."""
+        refused.
+
+        Cap inputs exactly as Phase 2 (cee5a6b): another active desk SELL row counts at the desk's remaining quantity
+        (remaining_qty of the row), and a broker open order whose orderRef is one of those rows (or this intent) is
+        skipped before its quantity is read, so it can neither raise the count nor refuse the SELL. Only broker open
+        SELLs without an active desk row count as external. The broker list is reqAllOpenOrders + openTrades(), the
+        same read as reconcile: an Inactive order is not listed, so it never counts. Limit: a desk SELL whose quantity
+        was raised by hand in TWS still counts at the desk's remaining quantity."""
         if not self._lock_set(store):
             return None
         if intent.action != "SELL":
@@ -1460,6 +1521,18 @@ class PaperExecutor:
                 f"sells {others} - other broker open sells {external} = {cap}; refused, never oversold"
             )
         return None
+
+    def _phase3_buy_refusal(self, intent: authz.AuthorizedTradeIntent, store, now: dt.datetime) -> str | None:
+        """Phase 3 sections B and E at the submit gate, independent of risk.py: a BUY is refused while an exit incident
+        of the symbol's current open epoch is open, and inside the new-position cutoff of the session. Both fail closed.
+        A SELL returns None before anything is read (exits are never refused here)."""
+        if intent.action != "BUY":
+            return None
+        try:
+            cfg = self._current_cfg()
+        except Exception as exc:
+            return f"{NEW_POSITION_CUTOFF_CODE}: 設定無法讀取 ({type(exc).__name__})，買單拒絕"
+        return exit_incident_buy_refusal(store, intent.symbol) or new_position_cutoff_refusal(cfg, now)
 
     def _refuse_for_lock(self, intent: authz.AuthorizedTradeIntent, store, msg: str) -> dict:
         """Refused before placeOrder: BLOCKED (terminal, reservation released) when still PENDING_SEND."""

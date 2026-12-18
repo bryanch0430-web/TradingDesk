@@ -59,6 +59,9 @@ class _MockIB:
     def openTrades(self):
         return []
 
+    def trades(self):  # ib_async: every trade of the session; this double has no Inactive order
+        return list(self.openTrades())
+
     def fills(self):
         return []
 
@@ -133,7 +136,7 @@ def _approve(store, cfg, clock, tmp_path, *, rid="res_a", sym="SOXL"):
     rk = risk.evaluate_and_reserve(
         research_run={"research_id": rid, "status": "OK", "started_utc": clock().isoformat(timespec="seconds")},
         event={"event_id": f"ev_{rid}", "event_type": "NEWS", "source": "cnbc_top", "payload": {}},
-        proposals=[{"symbol": sym, "action": "BUY", "size_pct": 5}],
+        proposals=[{"symbol": sym, "action": "BUY", "size_pct": 5, "holding_days": 5, "stop_pct": 5}],
         holdings_snapshot=snap,
         market_data=_md(store, cfg, clock),
         store=store,

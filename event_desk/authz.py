@@ -13,6 +13,12 @@ Rules this module enforces (only-add safety; nothing here relaxes an existing ch
   :func:`issue` performs, expiry, config drift and an exact match against the persisted
   order row (including its ``source_mode`` and ``auth_id`` binding).
 * Prices are ``Decimal`` (never float). All times are timezone-aware UTC.
+* Phase 3 (section C): ``position_epoch`` carries the symbol's epoch token at issue ("ep:{SYM}:{n}" while held,
+  "flat:{SYM}:{n}" while flat) for BUY and SELL. When the submit gate passes ``current_position_epoch``,
+  :func:`verify_for_submit` compares it with ``positions.compare_tokens``: a BUY whose known token differs from the
+  current token (or whose current token cannot be read) is refused (``POSITION_EPOCH_CHANGED``); a SELL is never
+  refused by this check (a difference is only logged); a legacy label (an order_ref or "epoch:..." from before v3)
+  or a missing token is unknown and refuses nothing by itself.
 
 Construction guard, stated honestly: direct construction raises (private sentinel), copies
 via ``dataclasses.replace`` are refused (seal), and ``verify_for_submit`` only accepts objects
@@ -20,7 +26,8 @@ recorded in a private registry populated inside :func:`issue`. This stops accide
 indirect construction and post-issue field tampering via normal APIs. It does NOT defend
 against hostile code running in the same process, which can reach any private name.
 
-Pure module: stdlib only, no I/O, no imports from other event_desk modules.
+Pure module: stdlib only at import time, no I/O. The one event_desk import (``positions``, for the epoch token
+comparison) is done lazily inside :func:`verify_for_submit`, only when a current token is passed.
 """
 
 from __future__ import annotations
@@ -28,6 +35,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import logging
 import uuid
 import weakref
 from collections.abc import Mapping
@@ -54,6 +62,8 @@ _ISSUE_TOKEN = object()  # only issue() passes this
 _SEALED = object()  # marks an instance that passed __post_init__ via issue()
 # Identity-keyed (not hash/eq-keyed: the dataclass hash changes if fields are tampered with).
 _ISSUED: weakref.WeakValueDictionary = weakref.WeakValueDictionary()  # populated only inside issue()
+_EPOCH_NOT_CHECKED = object()  # verify_for_submit default: the caller did not pass a current epoch token
+logger = logging.getLogger(__name__)
 
 
 class AuthorizationError(Exception):
@@ -335,11 +345,16 @@ def verify_for_submit(
     current_config_hash: str,
     order_row: Mapping | None,
     require_row_binding: bool = True,
+    current_position_epoch: Any = _EPOCH_NOT_CHECKED,
 ) -> None:
     """Last check right before the broker call. Returns None or raises AuthorizationError.
 
     ``require_row_binding`` (default True): the order row must carry ``source_mode == "live"``
     and ``auth_id == intent.auth_id``. When False, those keys are still checked if present.
+
+    ``current_position_epoch`` (Phase 3): the symbol's epoch token now (None when it cannot be read). When passed,
+    the intent's token is compared with ``positions.compare_tokens``: BUY refused on a change (POSITION_EPOCH_CHANGED),
+    SELL only logged. ibkr.PaperExecutor always passes it.
     """
     # Kill switch first; anything other than exactly False is a refusal.
     if kill_switch_active is True:
@@ -407,3 +422,12 @@ def verify_for_submit(
             px_ok = False
         if not px_ok:
             raise _row_mismatch("limit_price", str(intent.limit_price), row_px)
+
+    if current_position_epoch is not _EPOCH_NOT_CHECKED:
+        from event_desk import positions  # lazy: keeps this module stdlib-only at import time
+
+        refuse, note = positions.compare_tokens(intent.position_epoch, current_position_epoch, intent.action)
+        if refuse:
+            raise AuthorizationError("POSITION_EPOCH_CHANGED", note)
+        if intent.position_epoch != current_position_epoch:
+            logger.warning("order %s: %s", intent.order_ref, note)

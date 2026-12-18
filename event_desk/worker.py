@@ -18,6 +18,7 @@ import socket
 import sys
 import threading
 import time
+from decimal import Decimal
 from pathlib import Path
 
 from event_desk import (
@@ -29,6 +30,7 @@ from event_desk import (
     backfill_state,
     calendar,
     data,
+    exit_incident,
     exits,
     ibkr,
     kline,
@@ -37,6 +39,7 @@ from event_desk import (
     macro,
     mtf,
     news,
+    order_state,
     risk,
     risk_review,
     settings,
@@ -167,7 +170,8 @@ class DeskWorker:
         self.lease_name = lease_name
         self.worker_instance_id = lease.new_instance_id()
         self.active_lease: lease.Lease | None = None
-        # A2: the lease is renewed by a heartbeat thread with its own sqlite connection; a LeaseLost there closes the fence
+        # A2: the lease is renewed by a heartbeat thread through the shared DeskStore connection (under its lock); a LeaseLost
+        # there closes the fence
         self._hb_thread: threading.Thread | None = None
         self._hb_stop = threading.Event()
         self._lease_lost_error: BaseException | None = None
@@ -196,6 +200,8 @@ class DeskWorker:
         self._bf_waits = 0  # reconciles in a row that could not start the PENDING outages
         self._bf_notes: set[str] = set()  # backfill-trigger warnings already logged in this run
         self._bf_recovered = False  # RUNNING outages of a previous process set back to PENDING (first completed reconcile)
+        self.exit_poll_failures = 0  # Phase 3: consecutive exit monitor polls that raised (the loop keeps running)
+        self.exit_poll_last_error: str | None = None
 
     def acquire_lease(self) -> lease.Lease:
         if self.active_lease is not None:
@@ -599,6 +605,7 @@ class DeskWorker:
             raise
         except Exception as exc:
             self._end_unattempted_rows(ctx, exc)  # G4
+            self._exit_incident_failed(event, ctx, exc)  # Phase 3: back to TRIGGERED, never left UNDER_REVIEW
             raise
 
     def _end_unattempted_rows(self, ctx: dict, exc: BaseException) -> None:
@@ -629,6 +636,7 @@ class DeskWorker:
     def _process_event_impl(self, event: dict, *, no_submit: bool, probe_writable: bool, ctx: dict) -> dict:
         event_id = event["event_id"]
         t_start = time.monotonic()
+        self._exit_incident_claimed(event)  # Phase 3: POSITION_EXIT event claimed -> UNDER_REVIEW
         is_replay = bool(event.get("replay_mode"))
         pre_ttl = 0.0 if probe_writable else float(self.cfg.get("worker", {}).get("holdings_cache_seconds", 15))
         snap = self.refresh_holdings_snapshot(probe_writable=probe_writable, max_age_seconds=pre_ttl)
@@ -734,6 +742,10 @@ class DeskWorker:
                 with self._snap_lock:
                     self._last_holdings_snap = None
 
+        try:  # Phase 3: the incident outcome is recorded before the event leaves PROCESSING
+            self._exit_incident_outcome(event, research, risk_out, snap, ctx)
+        except Exception:
+            logger.exception("exit incident outcome of %s not recorded", event_id)
         final_ev_status = "DONE" if research["status"] in ("OK", "INSUFFICIENT_DATA", "STALE_DATA") else "FAILED"
         self.store.mark_event_status(event_id, final_ev_status, self.clock())
         try:
@@ -844,14 +856,40 @@ class DeskWorker:
             self._bf_detect_gap(snap, now_utc)
         else:
             self._bf_stash_peaks(now_utc)
-        result = exits.check_position_exits(
-            holdings_snapshot=snap,
-            store=self.store,
-            market_data=self.market_data,
-            cfg=self.cfg,
-            now_utc=now_utc,
-            is_replay=False,
-        )
+        try:
+            self.sync_exit_incidents(snap)
+        except Exception:
+            logger.exception("exit incident outcome sync failed")
+        try:
+            result = exits.check_position_exits(
+                holdings_snapshot=snap,
+                store=self.store,
+                market_data=self.market_data,
+                cfg=self.cfg,
+                now_utc=now_utc,
+                is_replay=False,
+                guards=self.exit_guards(snap),
+            )
+            self.exit_poll_failures = 0
+            self.exit_poll_last_error = None
+            health = {"ok": True, "consecutive_failures": 0, "last_ok_utc": now_utc.isoformat(timespec="seconds")}
+        except lease.LeaseLost:
+            raise
+        except Exception as exc:  # Phase 3: one failed poll never stops the worker; the next poll evaluates again
+            self.exit_poll_failures += 1
+            self.exit_poll_last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            logger.error("exit monitor poll failed (%d consecutive): %s", self.exit_poll_failures, self.exit_poll_last_error, exc_info=True)
+            result = []
+            health = {
+                "ok": False,
+                "consecutive_failures": self.exit_poll_failures,
+                "last_error": self.exit_poll_last_error,
+                "last_failure_utc": now_utc.isoformat(timespec="seconds"),
+            }
+        try:  # read-only API view of the monitor's health
+            self.store.set_exit_monitor_health(health, now_utc)
+        except Exception:
+            logger.exception("exit monitor health not recorded")
         try:
             self.send_backfill_closes_once()
         except Exception:  # §5.13 must never break the exit check; the next poll re-evaluates from stored state
@@ -862,6 +900,196 @@ class DeskWorker:
             except Exception:
                 logger.exception("downtime heartbeat write failed")
         return result
+
+    # ------------------------------------------------------------------ Phase 3: exit incidents (moved only under the lease)
+    def _holds_lease(self) -> bool:
+        if self.active_lease is None or self._lease_lost_error is not None:
+            return False
+        try:
+            self.assert_lease_held()
+            return True
+        except Exception:
+            return False
+
+    def _incident_cfg(self):
+        return exits.incident_config(self.cfg)
+
+    def exit_guards(self, snap: dict | None) -> dict:
+        """Facts the re-drive bounds need: kill switch, drawdown halt (read-only check) and this worker's lease."""
+        try:
+            kill: bool | None = bool(self.kill_switch_path.exists())
+        except OSError:
+            kill = None  # unknown: re-drives are refused, first-time exits are not affected
+        max_dd = (self.cfg.get("execution") or {}).get("max_drawdown_pct", 30)
+        return {
+            "kill_switch": kill,
+            "drawdown_halt": exits.drawdown_halted(snap, max_dd, self.baseline_path),
+            "lease_held": self._holds_lease(),
+        }
+
+    def _non_counting_cause(self, snap: dict | None) -> str | None:
+        """A failed exit attempt caused by the kill switch, a drawdown halt, a disconnected snapshot or a missing lease
+        is not counted as an attempt (Phase 3 section A)."""
+        g = self.exit_guards(snap)
+        if g["kill_switch"] is not False:
+            return exit_incident.CAUSE_KILL_SWITCH
+        if not g["lease_held"]:
+            return exit_incident.CAUSE_NO_LEASE
+        connected, _age = exits.snapshot_connected_and_age(snap, self.clock())
+        if not connected:
+            return exit_incident.CAUSE_DISCONNECTED
+        if g["drawdown_halt"]:
+            return exit_incident.CAUSE_DRAWDOWN_HALT
+        return None
+
+    @staticmethod
+    def _exit_incident_of(event: dict | None) -> str | None:
+        if not isinstance(event, dict) or event.get("event_type") != "POSITION_EXIT":
+            return None
+        payload = event.get("payload") or {}
+        if payload.get("redo_of_event_id"):
+            return None  # a manual redo (copied payload) never moves an incident; only the monitor's drives do
+        iid = payload.get("incident_id")
+        return str(iid) if iid else None
+
+    def _move_incident(self, incident_id: str | None, ev, **kw):
+        if not incident_id or not self._holds_lease():
+            return None
+        try:
+            return self.store.apply_exit_incident_event(incident_id, ev, self.clock(), self._incident_cfg(), **kw)
+        except Exception:
+            logger.exception("exit incident %s: %s not recorded", incident_id, getattr(ev, "kind", ev))
+            return None
+
+    def _exit_incident_claimed(self, event: dict) -> None:
+        iid = self._exit_incident_of(event)
+        if iid:
+            self._move_incident(iid, exit_incident.IncidentEvent(exit_incident.EV_CLAIMED), last_event_id=str(event.get("event_id") or ""))
+
+    def _exit_incident_outcome(self, event: dict, research: dict, risk_out: dict, snap: dict | None, ctx: dict) -> None:
+        """Map the research / risk result of a POSITION_EXIT event to its incident (read from the normal SELL / HOLD
+        decision output only). A SELL order row -> ORDER_WORKING; HOLD -> HOLD_REASSESS; anything else -> back to
+        TRIGGERED (attempt counted unless kill switch, drawdown halt, disconnected snapshot or missing lease)."""
+        iid = self._exit_incident_of(event)
+        if not iid:
+            return
+        ctx["incident_outcome_done"] = True
+        payload = event.get("payload") or {}
+        sym = str(payload.get("symbol") or (event.get("symbols") or [""])[0] or "").upper()
+        inc = self.store.get_exit_incident(iid)
+        if inc is None or inc["state"] == exit_incident.RESOLVED:
+            return
+
+        def _order_sym_act(o: dict) -> tuple[str, str]:
+            parts = str(o.get("order_ref") or "").split(":")
+            s = str(o.get("symbol") or (parts[2] if len(parts) > 3 else "")).upper()
+            a = str(o.get("action") or (parts[3] if len(parts) > 3 else "")).upper()
+            return s, a
+
+        sells = [o for o in risk_out.get("orders") or [] if _order_sym_act(o) == (sym, "SELL")]
+        if sells:
+            ref = str(sells[0].get("order_ref") or "")
+            self._move_incident(iid, exit_incident.IncidentEvent(exit_incident.EV_SELL_ORDER_CREATED), last_order_ref=ref)
+            self.sync_exit_incidents(only=iid)
+            return
+        if inc["state"] in (exit_incident.ORDER_WORKING, exit_incident.PARTIALLY_FILLED):
+            logger.info("exit incident %s: a SELL is still working; outcome of %s not applied", iid, event.get("event_id"))
+            return
+        acts = {str(d.get("action") or "").upper() for d in research.get("decisions") or [] if str(d.get("symbol") or "").upper() == sym}
+        if research.get("status") != "OK":
+            ev = exit_incident.IncidentEvent(
+                exit_incident.EV_ATTEMPT_FAILED, cause=self._non_counting_cause(snap) or exit_incident.CAUSE_RESEARCH_FAILED
+            )
+        elif "SELL" in acts:
+            cause = self._non_counting_cause(snap) or exit_incident.CAUSE_RISK_REJECTED
+            ev = exit_incident.IncidentEvent(exit_incident.EV_ATTEMPT_FAILED, cause=cause)
+        elif "HOLD" in acts:
+            ev = exit_incident.IncidentEvent(exit_incident.EV_RESEARCH_HOLD)
+        else:  # neither SELL nor HOLD for the symbol
+            ev = exit_incident.IncidentEvent(exit_incident.EV_ATTEMPT_FAILED, cause=exit_incident.CAUSE_RESEARCH_FAILED)
+        self._move_incident(iid, ev)
+
+    def _exit_incident_failed(self, event: dict, ctx: dict, exc: BaseException) -> None:
+        if ctx.get("incident_outcome_done"):
+            return
+        iid = self._exit_incident_of(event)
+        if not iid:
+            return
+        inc = self.store.get_exit_incident(iid)
+        if inc is None or inc["state"] in (exit_incident.RESOLVED, exit_incident.ORDER_WORKING, exit_incident.PARTIALLY_FILLED):
+            return
+        logger.warning("exit incident %s: processing of %s raised %s; back to TRIGGERED", iid, event.get("event_id"), type(exc).__name__)
+        self._move_incident(iid, exit_incident.IncidentEvent(exit_incident.EV_ATTEMPT_FAILED, cause=exit_incident.CAUSE_RESEARCH_FAILED))
+
+    def _orphaned_exit_incidents(self, res: dict | None) -> None:
+        """POSITION_EXIT events orphaned in PROCESSING and failed by restart recovery: their incident -> TRIGGERED."""
+        for eid in (res or {}).get("failed_exit_event_ids") or []:
+            try:
+                iid = self._exit_incident_of(self.store.get_event(eid))
+                inc = self.store.get_exit_incident(iid) if iid else None
+                if inc is not None and inc.get("last_event_id") == eid:
+                    self._move_incident(iid, exit_incident.IncidentEvent(exit_incident.EV_ORPHAN_RECOVERED))
+            except Exception:
+                logger.exception("orphaned exit event %s: incident not moved", eid)
+
+    def sync_exit_incidents(self, snap: dict | None = None, *, only: str | None = None) -> None:
+        """Deliver order outcomes to open incidents (read from the store after submit / reconcile), only under the lease:
+        a SELL that ended (FILLED, CANCELLED, REJECTED, BLOCKED, EXPIRED, RECONCILE_NOT_FOUND) -> ORDER_ENDED with the
+        shares a fresh CONNECTED snapshot taken after the order ended still shows; a partly filled SELL -> PARTIAL_FILL;
+        an UNDER_REVIEW incident whose event ended without an outcome (and nothing in flight) -> TRIGGERED (orphan). An
+        order outcome is applied only while the incident still names that order (expected_last_order_ref, checked in the
+        store's transaction). Then every open incident whose symbol a fresh CONNECTED snapshot shows flat, with that
+        corroborated (exits.resolve_closed_incidents), is RESOLVED (POSITION_CLOSED)."""
+        if not self._holds_lease():
+            return
+        icfg = self._incident_cfg()
+        now = self.clock()
+        snap = snap if snap is not None else self.store.latest_holdings_snapshot()
+        taken = store_mod.snapshot_taken_if_fresh(snap, now, icfg.snapshot_max_age_seconds)
+        qty_map = store_mod.snapshot_stk_quantities(snap) if taken is not None else None
+        incs = self.store.list_exit_incidents(open_only=True, limit=100_000)
+        for inc in incs:
+            iid = inc["incident_id"]
+            if only is not None and iid != only:
+                continue
+            sym = str(inc["symbol"]).upper()
+            state = inc["state"]
+            try:
+                if state in (exit_incident.ORDER_WORKING, exit_incident.PARTIALLY_FILLED) and inc.get("last_order_ref"):
+                    ref = str(inc["last_order_ref"])
+                    o = self.store.get_order(ref)
+                    if o is None or taken is None or qty_map is None:
+                        continue
+                    held = qty_map.get(sym, Decimal(0))
+                    if not isinstance(held, Decimal):
+                        continue
+                    status = str(o.get("status") or "")
+                    if order_state.is_terminal(status):
+                        ended = exits._parse_or_none(o.get("terminal_confirmed_utc") or o.get("completed_utc"))
+                        if ended is not None and taken <= ended:
+                            continue  # the snapshot may not show the end of this order yet
+                        st = "CANCELLED" if status == "RECONCILE_NOT_FOUND" else status
+                        cause = None if st == "FILLED" else (self._non_counting_cause(snap) or exit_incident.CAUSE_ORDER_ENDED)
+                        ended_ev = exit_incident.IncidentEvent(exit_incident.EV_ORDER_ENDED, order_status=st, shares_held=held, cause=cause)
+                        # applied only if the incident still names this order (a newer SELL may have replaced it since
+                        # the read above); checked inside the store's transaction
+                        self._move_incident(iid, ended_ev, expected_last_order_ref=ref)
+                    elif status == "PARTIALLY_FILLED" and state == exit_incident.ORDER_WORKING and held > 0:
+                        partial_ev = exit_incident.IncidentEvent(exit_incident.EV_PARTIAL_FILL, shares_held=held)
+                        self._move_incident(iid, partial_ev, expected_last_order_ref=ref)
+                elif state == exit_incident.UNDER_REVIEW and inc.get("last_event_id"):
+                    ev = self.store.get_event(inc["last_event_id"])
+                    if ev is not None and ev.get("status") in ("PENDING", "PROCESSING", "DEFERRED_TO_RTH"):
+                        continue
+                    if self.store.has_pending_exit_event(sym) or any(
+                        o.get("action") == "SELL" for o in self.store.list_orders(statuses=store_mod.ACTIVE_ORDER_STATUSES, symbol=sym)
+                    ):
+                        continue
+                    self._move_incident(iid, exit_incident.IncidentEvent(exit_incident.EV_ORPHAN_RECOVERED))
+            except Exception:
+                logger.exception("exit incident %s: outcome sync failed", iid)
+        if only is None:
+            exits.resolve_closed_incidents(self.store, snap, now, icfg)
 
     # ------------------------------------------------------------------ §5.2-§5.3 downtime backfill trigger
     @staticmethod
@@ -1214,6 +1442,10 @@ class DeskWorker:
         self._recover_stuck_orders_for_reconcile()
         res = self.executor.reconcile_orders(self.store)
         snap = self.refresh_holdings_snapshot(probe_writable=False)
+        try:  # Phase 3: order outcomes and fresh snapshots move the exit incidents (under the lease only)
+            self.sync_exit_incidents(snap)
+        except Exception:
+            logger.exception("exit incident sync after reconcile failed")
         try:
             self._bf_after_reconcile(res, snap)
         except Exception:  # never let the backfill trigger break reconciliation
@@ -1246,7 +1478,9 @@ class DeskWorker:
             self.start_lease_heartbeat()
             gen = self.active_lease.lease_generation if self.active_lease is not None else None
             self.store.recover_uncertain_orders(self.clock(), grace_seconds=0)
-            self.store.recover_stale_running_runs(self.clock(), stale_seconds=stale_secs, active_lease_generation=gen)
+            self._orphaned_exit_incidents(
+                self.store.recover_stale_running_runs(self.clock(), stale_seconds=stale_secs, active_lease_generation=gen)
+            )
             self.reconcile_once()
             last_rss: float | None = None
             last_sec: float | None = None
@@ -1292,10 +1526,12 @@ class DeskWorker:
                             self.store.mark_event_status(ev["event_id"], "FAILED", self.clock(), error=err_msg)
 
                 if last_recover is None or (mono - last_recover) >= 300 or once:
-                    self.store.recover_stale_running_runs(
-                        self.clock(),
-                        stale_seconds=stale_secs,
-                        active_lease_generation=gen,
+                    self._orphaned_exit_incidents(
+                        self.store.recover_stale_running_runs(
+                            self.clock(),
+                            stale_seconds=stale_secs,
+                            active_lease_generation=gen,
+                        )
                     )
                     last_recover = mono
                 prices_updated: list[str] = []

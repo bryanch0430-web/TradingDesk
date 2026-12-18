@@ -10,15 +10,15 @@ import logging
 import sqlite3
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
-from event_desk import authz, backup, lease, order_state, release_guard, settings, sqlite_guard
+from event_desk import authz, backup, exit_incident, lease, ledger, order_state, positions, release_guard, settings, sqlite_guard
 from event_desk import commission as commission_mod
 
 logger = logging.getLogger(__name__)
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # CANCEL_REQUESTED (schema v2) is active: a cancel in flight keeps its cash / share reservation until the broker
 # confirms a terminal state (order_state.py).
@@ -390,6 +390,165 @@ CREATE TABLE IF NOT EXISTS reconcile_runs (
 )
 """
 
+# schema v3 (Phase 3): position epochs and exit incidents (additive tables only)
+EXIT_MONITOR_HEALTH_KEY = "EXIT_MONITOR_HEALTH"
+_EPOCH_SELECT_SQL = "SELECT symbol, n, epoch_id, opened_utc, closed_utc, source FROM position_epochs"
+_EPOCH_INSERT_OPEN_SQL = (
+    "INSERT OR IGNORE INTO position_epochs (symbol, n, epoch_id, opened_utc, closed_utc, source) VALUES (?, ?, ?, ?, NULL, ?)"
+)
+_EPOCH_CLOSE_SQL = "UPDATE position_epochs SET closed_utc = ? WHERE epoch_id = ? AND closed_utc IS NULL"
+_POSITION_EPOCHS_DDL = """
+CREATE TABLE IF NOT EXISTS position_epochs (
+    symbol TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    epoch_id TEXT NOT NULL UNIQUE,
+    opened_utc TEXT NOT NULL,
+    closed_utc TEXT,
+    source TEXT NOT NULL,
+    PRIMARY KEY (symbol, n)
+)
+"""
+_EXIT_INCIDENTS_DDL = """
+CREATE TABLE IF NOT EXISTS position_exit_incidents (
+    incident_id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    epoch_id TEXT,
+    state TEXT NOT NULL,
+    reasons_json TEXT NOT NULL DEFAULT '{}',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    holds INTEGER NOT NULL DEFAULT 0,
+    drive_seq INTEGER NOT NULL DEFAULT 0,
+    drives_json TEXT NOT NULL DEFAULT '{}',
+    last_drive_utc TEXT,
+    next_review_utc TEXT,
+    opened_utc TEXT NOT NULL,
+    updated_utc TEXT NOT NULL,
+    escalated_utc TEXT,
+    resolved_utc TEXT,
+    resolution TEXT,
+    last_event_id TEXT,
+    last_order_ref TEXT,
+    last_note TEXT
+)
+"""
+
+
+def snapshot_taken_if_fresh(snap: dict | None, now_utc: dt.datetime, max_age_seconds: float) -> dt.datetime | None:
+    """taken_utc of a CONNECTED ibkr_paper holdings snapshot no older than max_age_seconds, else None (fail closed)."""
+    if not isinstance(snap, dict) or snap.get("source") != "ibkr_paper" or str(snap.get("connection_status") or "") != "CONNECTED":
+        return None
+    try:
+        taken = settings.parse_utc(snap["taken_utc"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    age = (now_utc - taken).total_seconds()
+    return taken if 0 <= age <= float(max_age_seconds) else None
+
+
+def snapshot_stk_quantities(snap: dict | None) -> dict[str, object] | None:
+    """Symbol -> summed broker STK quantity (Decimal) of a snapshot (unfiltered). A symbol with an unreadable quantity
+    maps to the raw value, so positions.reconcile_epochs_with_snapshot leaves it alone. None when positions is unusable."""
+    if not isinstance(snap, dict):
+        return None
+    raw = snap.get("positions")
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        return None
+    out: dict[str, object] = {}
+    for p in raw:
+        if not isinstance(p, dict) or p.get("sec_type") not in (None, "", "STK"):
+            continue
+        sym = str(p.get("symbol") or "").upper()
+        if not sym:
+            continue
+        q = commission_mod.to_decimal(p.get("quantity"))
+        prev = out.get(sym, Decimal(0))
+        if q is None or not isinstance(prev, Decimal):
+            out[sym] = str(p.get("quantity"))
+            continue
+        out[sym] = prev + q
+    return out
+
+
+# Corroboration of "flat" (Phase 3 review): ib_async's connect() only logs a timed-out position sync and returns, so a
+# CONNECTED snapshot may list no positions or only some. A runtime incident resolution by POSITION_CLOSED and a runtime
+# epoch close therefore need either two snapshots in a row that both show the symbol flat, or one fresh flat snapshot
+# plus counted desk fills of a desk_fills epoch that net to <= 0 with at least one SELL. Each snapshot comes from its own
+# connect / disconnect (ibkr.PaperExecutor._fetch_snapshot_unlocked), so two in a row are two separate position syncs.
+FLAT_TWO_SNAPSHOTS = "TWO_SNAPSHOTS"
+FLAT_SNAPSHOT_AND_FILLS = "SNAPSHOT_AND_FILLS"
+
+
+def snapshot_shows_flat(snap: dict | None, symbol: str) -> bool:
+    """True when a snapshot's positions list is usable and shows `symbol` at STK quantity <= 0 (absent counts as 0)."""
+    qty = snapshot_stk_quantities(snap)
+    if qty is None:
+        return False
+    q = qty.get(symbol.upper(), Decimal(0))
+    return isinstance(q, Decimal) and q <= 0
+
+
+def _parse_utc_or_none(raw: object) -> dt.datetime | None:
+    try:
+        return settings.parse_utc(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
+def epoch_fills_net_flat(fills: list[dict], symbol: str, epoch: dict | None) -> bool:
+    """True when the epoch was opened by counted desk fills (source desk_fills) and the counted desk fills of `symbol`
+    inside its window (opened_utc .. closed_utc, open-ended while the epoch is open) include at least one SELL and net to
+    <= 0. An epoch opened from a snapshot (a manual position, or a desk BUY whose fill was recorded after the snapshot
+    showed it, so the BUY lies before opened_utc) never qualifies: its window need not hold the BUY, and a partial SELL
+    alone would "net" below zero. Such an epoch, or one without a desk SELL, closes only by two flat snapshots."""
+    if not isinstance(epoch, dict) or epoch.get("source") != positions.SOURCE_DESK_FILLS:
+        return False
+    opened = _parse_utc_or_none(epoch.get("opened_utc"))
+    closed = _parse_utc_or_none(epoch.get("closed_utc")) if epoch.get("closed_utc") else None
+    if opened is None:
+        return False
+    sym = symbol.upper()
+    net = Decimal(0)
+    sold = False
+    for f in fills:
+        if str(f.get("symbol") or "").upper() != sym:
+            continue
+        ts = _parse_utc_or_none(f.get("fill_utc"))
+        q = commission_mod.to_decimal(f.get("filled_qty"))
+        if ts is None or q is None or ts < opened or (closed is not None and ts > closed):
+            continue
+        action = str(f.get("action") or "")
+        if action == "BUY":
+            net += q
+        elif action == "SELL":
+            net -= q
+            sold = True
+    return sold and net <= 0
+
+
+class _LazyDecisions(Mapping):
+    """research_id -> the run's decisions, read through DeskStore.get_research_detail on first use (cached)."""
+
+    def __init__(self, store: DeskStore):
+        self._store = store
+        self._cache: dict[str, list] = {}
+
+    def __getitem__(self, research_id: str) -> list:
+        rid = str(research_id or "")
+        if not rid:
+            return []
+        if rid not in self._cache:
+            detail = self._store.get_research_detail(rid)
+            self._cache[rid] = list((detail or {}).get("decisions") or [])
+        return self._cache[rid]
+
+    def __iter__(self):
+        return iter(self._cache)
+
+    def __len__(self) -> int:
+        return len(self._cache)
+
 
 def _rollback_on_error(fn):
     """Run a BEGIN IMMEDIATE ... COMMIT method under the store lock; on ANY exception roll back an open transaction
@@ -577,6 +736,12 @@ class DeskStore:
                     )
                 self._conn.execute("PRAGMA user_version = 2")
             self._repair_legacy_exec_ids()
+
+            # v3: position epochs and exit incidents (additive); epochs backfilled from counted fills, no incident created
+            self._ensure_v3_schema()
+            if uv < 3:
+                self._backfill_epochs_from_fills()
+                self._conn.execute("PRAGMA user_version = 3")
             self._conn.execute("COMMIT")
         except Exception:
             if self._conn.in_transaction:
@@ -1715,6 +1880,18 @@ class DeskStore:
                         """,
                         (now_s, reason, BACKFILL_TRIGGER_SOURCE, cutoff_s, int(active_lease_generation)),
                     )
+                    failed_exit = [
+                        str(r["event_id"])
+                        for r in self._conn.execute(
+                            """
+                            SELECT event_id FROM events
+                            WHERE status = 'PROCESSING' AND event_type = 'POSITION_EXIT'
+                              AND (updated_utc < ? OR lease_generation IS NULL OR lease_generation < ?)
+                              AND event_id NOT IN (SELECT event_id FROM research_runs WHERE status = 'RUNNING')
+                            """,
+                            (cutoff_s, int(active_lease_generation)),
+                        ).fetchall()
+                    ]
                     cur_ev = self._conn.execute(
                         """
                         UPDATE events
@@ -1738,6 +1915,19 @@ class DeskStore:
                         """,
                         (now_s, reason, cutoff_s, BACKFILL_TRIGGER_SOURCE),
                     )
+                    # after the runs UPDATE (as in the lease branch): an exit event whose run was interrupted just above
+                    # is failed below in this same call, so it must be listed too
+                    failed_exit = [
+                        str(r["event_id"])
+                        for r in self._conn.execute(
+                            """
+                            SELECT event_id FROM events
+                            WHERE status = 'PROCESSING' AND event_type = 'POSITION_EXIT' AND updated_utc < ?
+                              AND event_id NOT IN (SELECT event_id FROM research_runs WHERE status = 'RUNNING')
+                            """,
+                            (cutoff_s,),
+                        ).fetchall()
+                    ]
                     cur_ev = self._conn.execute(
                         """
                         UPDATE events
@@ -1752,6 +1942,7 @@ class DeskStore:
                 return {
                     "recovered_runs": cur_runs.rowcount,
                     "recovered_events": cur_ev.rowcount,
+                    "failed_exit_event_ids": failed_exit,
                     "cutoff_utc": cutoff_s,
                 }
             except Exception:
@@ -4015,6 +4206,633 @@ class DeskStore:
                     )
         markers.sort(key=lambda m: str(m.get("time_utc") or ""))
         return markers
+
+    # ------------------------------------------------------------------ schema v3: position epochs, lots, exit incidents
+
+    def _ensure_v3_schema(self) -> None:
+        """v3 tables (additive): position_epochs and position_exit_incidents. Inside the migration transaction."""
+        self._conn.execute(_POSITION_EPOCHS_DDL)
+        self._conn.execute(_EXIT_INCIDENTS_DDL)
+        # one open incident per (symbol, epoch); a successor after a RESOLVED one is allowed
+        self._conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_exit_incidents_open ON position_exit_incidents(symbol, COALESCE(epoch_id, ''))"
+            " WHERE state != 'RESOLVED'"
+        )
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_exit_incidents_symbol ON position_exit_incidents(symbol, opened_utc)")
+
+    def _backfill_epochs_from_fills(self) -> int:
+        """Epochs derived from counted desk fills only (schema v3 migration); INSERT OR IGNORE, so a second process
+        opening the same database at the same time changes nothing. No incident is created here."""
+        raw = [dict(r) for r in self._conn.execute("SELECT rowid AS rowid, * FROM order_fills ORDER BY fill_utc ASC, rowid ASC")]
+        counted, _excl = ledger.latest_revisions(raw)
+        derived = positions.derive_epochs(counted)
+        n = 0
+        for rows in derived["epochs"].values():
+            for e in rows:
+                cur = self._conn.execute(
+                    "INSERT OR IGNORE INTO position_epochs (symbol, n, epoch_id, opened_utc, closed_utc, source) VALUES (?, ?, ?, ?, ?, ?)",
+                    (e["symbol"], int(e["n"]), e["epoch_id"], e["opened_utc"], e["closed_utc"], e["source"]),
+                )
+                n += cur.rowcount
+        if n:
+            logger.warning("schema v3: %d position epoch(s) derived from counted desk fills", n)
+        return n
+
+    # --- counted fills and lots
+
+    def counted_fills(self, as_of_utc: dt.datetime | None = None) -> list[dict]:
+        """Counted desk executions (ledger.latest_revisions over every order_fills row; simulated rows never count).
+        With as_of_utc only fills at or before it (an unreadable fill time is left out)."""
+        counted, _excl = ledger.latest_revisions(self.list_fills_raw())
+        if as_of_utc is None:
+            return counted
+        out = []
+        for f in counted:
+            try:
+                if settings.parse_utc(f["fill_utc"]) <= as_of_utc:
+                    out.append(f)
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
+
+    def position_lots(self, as_of_utc: dt.datetime | None = None) -> dict:
+        """FIFO lots (positions.build_lots) from counted fills, their order rows and the entry decisions; derived on
+        every call, never hand-entered. A derived view for epochs, the exit incident engine and display; exit
+        parameters (exits.entry_params) never use them."""
+        counted = self.counted_fills(as_of_utc)
+        orders_by_ref: dict[str, dict] = {}
+        for ref in {str(f.get("order_ref") or "") for f in counted}:
+            o = self.get_order(ref) if ref else None
+            if o is not None:
+                orders_by_ref[ref] = o
+        return positions.build_lots(counted, orders_by_ref, _LazyDecisions(self))
+
+    # --- epochs
+
+    def list_position_epochs(self, symbol: str | None = None) -> list[dict]:
+        sql = "SELECT symbol, n, epoch_id, opened_utc, closed_utc, source FROM position_epochs"
+        params: tuple = ()
+        if symbol:
+            sql += " WHERE symbol = ?"
+            params = (symbol.upper(),)
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql + " ORDER BY symbol ASC, n ASC", params).fetchall()]
+
+    def current_epoch(self, symbol: str) -> dict | None:
+        """The open epoch of `symbol` (closed_utc NULL, highest n), or None when it is flat."""
+        rows = [r for r in self.list_position_epochs(symbol) if not r.get("closed_utc")]
+        return max(rows, key=lambda r: int(r["n"])) if rows else None
+
+    def current_epoch_token(self, symbol: str) -> str:
+        """positions.epoch_token over the stored epochs: "ep:{SYM}:{n}" when open, else "flat:{SYM}:{last n}"."""
+        return positions.epoch_token(symbol, self.list_position_epochs(symbol))
+
+    @staticmethod
+    def _last_epoch_change(rows: list[dict]) -> dt.datetime | None:
+        times = []
+        for r in rows:
+            for k in ("opened_utc", "closed_utc"):
+                if r.get(k):
+                    try:
+                        times.append(settings.parse_utc(r[k]))
+                    except (TypeError, ValueError):
+                        continue
+        return max(times) if times else None
+
+    def _next_epoch_n_tx(self, sym: str) -> int:
+        row = self._conn.execute("SELECT MAX(n) AS m FROM position_epochs WHERE symbol = ?", (sym,)).fetchone()
+        return int(row["m"] or 0) + 1
+
+    @_rollback_on_error
+    def sync_epochs_from_fills(self, now_utc: dt.datetime | None = None) -> dict:
+        """Apply the flat->held transitions of counted desk fills that are newer than the symbol's last stored epoch
+        change (new epoch n = last stored n + 1, source desk_fills). Older transitions were already applied, or overtaken
+        by a snapshot change (e.g. a manual close in TWS). At runtime an epoch is CLOSED only by a fresh CONNECTED
+        snapshot (sync_epochs_from_snapshot): desk fills netting to zero while the broker still holds shares (a manual
+        top-up) must not close it, lift the BUY block or orphan its incident. The v3 migration backfill uses both."""
+        derived = positions.derive_epochs(self.counted_fills())
+        opened: list[str] = []
+        closed: list[str] = []
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            for sym, rows in derived["epochs"].items():
+                stored = [
+                    dict(r)
+                    for r in self._conn.execute(
+                        "SELECT symbol, n, epoch_id, opened_utc, closed_utc, source FROM position_epochs WHERE symbol = ?", (sym,)
+                    ).fetchall()
+                ]
+                last = self._last_epoch_change(stored)
+                transitions: list[tuple[dt.datetime, int, str]] = []
+                for e in rows:
+                    transitions.append((settings.parse_utc(e["opened_utc"]), 0, e["opened_utc"]))
+                    if e.get("closed_utc"):
+                        transitions.append((settings.parse_utc(e["closed_utc"]), 1, e["closed_utc"]))
+                for ts, kind, ts_s in sorted(transitions):
+                    if last is not None and ts <= last:
+                        continue
+                    open_row = self._conn.execute(
+                        "SELECT n, epoch_id FROM position_epochs WHERE symbol = ? AND closed_utc IS NULL ORDER BY n DESC LIMIT 1", (sym,)
+                    ).fetchone()
+                    if kind == 0 and open_row is None:
+                        n = self._next_epoch_n_tx(sym)
+                        eid = positions.epoch_id(sym, n)
+                        self._conn.execute(
+                            _EPOCH_INSERT_OPEN_SQL,
+                            (sym, n, eid, ts_s, positions.SOURCE_DESK_FILLS),
+                        )
+                        opened.append(eid)
+                    last = ts
+            self._conn.execute("COMMIT")
+        return {"opened": opened, "closed": closed}
+
+    @_rollback_on_error
+    def sync_epochs_from_snapshot(self, snap: dict | None, now_utc: dt.datetime, *, max_age_seconds: float) -> dict:
+        """Open / close epochs from a CONNECTED ibkr_paper snapshot no older than max_age_seconds. A symbol is left
+        alone when the snapshot is not newer than its last counted fill or its last stored epoch change (the snapshot may
+        not show that change yet). A disconnected, stale or unreadable snapshot changes nothing. A close also needs
+        corroboration (flat_basis: two snapshots in a row, or one plus the epoch's desk fills); until then the epoch
+        stays open (only the BUY side waits longer)."""
+        out: dict = {"opened": [], "closed": [], "skipped": []}
+        taken = snapshot_taken_if_fresh(snap, now_utc, max_age_seconds)
+        if taken is None:
+            return out
+        qty = snapshot_stk_quantities(snap)
+        if qty is None:
+            return out
+        last_fill: dict[str, dt.datetime] = {}
+        fills = self.counted_fills()
+        for f in fills:
+            try:
+                ts = settings.parse_utc(f["fill_utc"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            sym = str(f.get("symbol") or "").upper()
+            if sym not in last_fill or ts > last_fill[sym]:
+                last_fill[sym] = ts
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            stored = [dict(r) for r in self._conn.execute(_EPOCH_SELECT_SQL).fetchall()]
+            symbols = {r["symbol"] for r in stored} | set(qty)
+            eligible: set[str] = set()
+            for sym in symbols:
+                change = self._last_epoch_change([r for r in stored if r["symbol"] == sym])
+                if (sym in last_fill and taken <= last_fill[sym]) or (change is not None and taken <= change):
+                    out["skipped"].append(sym)
+                    continue
+                eligible.add(sym)
+            plan = positions.reconcile_epochs_with_snapshot(
+                [r for r in stored if r["symbol"] in eligible], {s: q for s, q in qty.items() if s in eligible}, True, taken
+            )
+            for e in plan["open"]:
+                n = self._next_epoch_n_tx(e["symbol"])
+                eid = positions.epoch_id(e["symbol"], n)
+                self._conn.execute(
+                    _EPOCH_INSERT_OPEN_SQL,
+                    (e["symbol"], n, eid, e["opened_utc"], positions.SOURCE_BROKER_SNAPSHOT),
+                )
+                out["opened"].append(eid)
+            for c in plan["close"]:
+                row = next((r for r in stored if r["epoch_id"] == c["epoch_id"]), None)
+                not_before = max(
+                    (t for t in (last_fill.get(c["symbol"]), _parse_utc_or_none((row or {}).get("opened_utc"))) if t is not None),
+                    default=None,
+                )
+                basis = self._flat_basis_tx(
+                    c["symbol"], snap, now_utc, max_age_seconds=max_age_seconds, not_before=not_before, epoch=row, fills=fills
+                )
+                if basis is None:
+                    out["skipped"].append(c["symbol"])
+                    logger.info("epoch %s: flat in one snapshot only; kept open until corroborated", c["epoch_id"])
+                    continue
+                self._conn.execute(_EPOCH_CLOSE_SQL, (c["closed_utc"], c["epoch_id"]))
+                out["closed"].append(c["epoch_id"])
+            self._conn.execute("COMMIT")
+        if out["opened"] or out["closed"]:
+            logger.info("position epochs from snapshot: opened %s, closed %s", out["opened"], out["closed"])
+        return out
+
+    # --- corroboration of "flat" (incident resolution by POSITION_CLOSED, epoch close)
+
+    def _snapshot_pair_tx(self) -> list[dict]:
+        """The two most recent holdings_snapshots rows (any source; newest first), as dicts snapshot helpers accept."""
+        rows = self._conn.execute(
+            "SELECT id, taken_utc, source, connection_status, positions_json FROM holdings_snapshots ORDER BY id DESC LIMIT 2"
+        ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "taken_utc": r["taken_utc"],
+                "source": r["source"],
+                "connection_status": r["connection_status"],
+                "positions": _jload(r["positions_json"], []),
+            }
+            for r in rows
+        ]
+
+    def _flat_basis_tx(
+        self,
+        symbol: str,
+        snap: dict | None,
+        now_utc: dt.datetime,
+        *,
+        max_age_seconds: float,
+        not_before: dt.datetime | None,
+        epoch: dict | None,
+        fills: list[dict],
+    ) -> str | None:
+        """Why `symbol` counts as flat, or None. `snap` must be a CONNECTED ibkr_paper snapshot no older than
+        max_age_seconds, taken after not_before, showing the symbol at quantity <= 0. Then either
+        (a) FLAT_TWO_SNAPSHOTS: the two most recent stored snapshots (distinct rows) are both ibkr_paper and CONNECTED,
+            the newer is no older than max_age_seconds, the older was taken before the newer and at most max_age_seconds
+            earlier, both were taken after not_before and both show the symbol at quantity <= 0; or
+        (b) FLAT_SNAPSHOT_AND_FILLS: `epoch` was opened by desk fills and its counted desk fills net to <= 0 with at least
+            one SELL (epoch_fills_net_flat).
+        Caller holds self._lock."""
+        sym = symbol.upper()
+        taken = snapshot_taken_if_fresh(snap, now_utc, max_age_seconds)
+        if taken is None or not snapshot_shows_flat(snap, sym) or (not_before is not None and taken <= not_before):
+            return None
+        pair = self._snapshot_pair_tx()
+        if len(pair) == 2:
+            newer, older = pair
+            t_new = snapshot_taken_if_fresh(newer, now_utc, max_age_seconds)
+            t_old = _parse_utc_or_none(older.get("taken_utc"))
+            if (
+                t_new is not None
+                and t_old is not None
+                and older.get("source") == "ibkr_paper"
+                and str(older.get("connection_status") or "") == "CONNECTED"
+                and t_old < t_new
+                and (t_new - t_old).total_seconds() <= float(max_age_seconds)
+                and (not_before is None or t_old > not_before)
+                and snapshot_shows_flat(newer, sym)
+                and snapshot_shows_flat(older, sym)
+            ):
+                return FLAT_TWO_SNAPSHOTS
+        if epoch_fills_net_flat(fills, sym, epoch):
+            return FLAT_SNAPSHOT_AND_FILLS
+        return None
+
+    def flat_basis(
+        self,
+        symbol: str,
+        snap: dict | None,
+        now_utc: dt.datetime,
+        *,
+        max_age_seconds: float,
+        epoch_id: str | None = None,
+        not_before: dt.datetime | None = None,
+        fills: list[dict] | None = None,
+    ) -> str | None:
+        """Corroborated "flat" for an exit incident of `symbol` (see _flat_basis_tx). not_before is raised to the
+        symbol's last counted fill and the epoch's opened_utc; an incident without a known epoch can only use (a)."""
+        sym = symbol.upper()
+        fills = self.counted_fills() if fills is None else fills
+        epoch = next((e for e in self.list_position_epochs(sym) if e["epoch_id"] == epoch_id), None) if epoch_id else None
+        times = [t for t in (not_before, _parse_utc_or_none((epoch or {}).get("opened_utc"))) if t is not None]
+        for f in fills:
+            if str(f.get("symbol") or "").upper() == sym:
+                t = _parse_utc_or_none(f.get("fill_utc"))
+                if t is not None:
+                    times.append(t)
+        with self._lock:
+            return self._flat_basis_tx(
+                sym, snap, now_utc, max_age_seconds=max_age_seconds, not_before=max(times) if times else None, epoch=epoch, fills=fills
+            )
+
+    # --- exit incidents
+
+    @staticmethod
+    def _incident_from_row(row: sqlite3.Row | dict | None) -> dict | None:
+        if row is None:
+            return None
+        r = dict(row)
+        reasons = _jload(r.get("reasons_json"), {}) or {}
+        drives = _jload(r.get("drives_json"), {}) or {}
+        return {
+            "incident_id": r["incident_id"],
+            "symbol": r["symbol"],
+            "epoch_id": r["epoch_id"],
+            "state": r["state"],
+            "reasons": list(reasons.get("reasons") or []),
+            "reasons_by_date": dict(reasons.get("by_date") or {}),
+            "attempts": int(r["attempts"] or 0),
+            "holds": int(r["holds"] or 0),
+            "drives_by_date": dict(drives.get("by_date") or {}),
+            "redrives_by_date": dict(drives.get("redrives_by_date") or {}),
+            "drive_seq": int(r["drive_seq"] or 0),
+            "last_drive_utc": r["last_drive_utc"],
+            "last_redrive_session": drives.get("last_redrive_session"),
+            "next_review_utc": r["next_review_utc"],
+            "opened_utc": r["opened_utc"],
+            "updated_utc": r["updated_utc"],
+            "escalated_utc": r["escalated_utc"],
+            "resolved_utc": r["resolved_utc"],
+            "resolution": r["resolution"],
+            "last_event_id": r["last_event_id"],
+            "last_order_ref": r["last_order_ref"],
+            "last_reason": r["last_note"] or "",
+        }
+
+    def _write_incident_tx(self, inc: dict, now_s: str, *, insert: bool) -> None:
+        vals = {
+            "symbol": str(inc["symbol"]).upper(),
+            "epoch_id": inc.get("epoch_id"),
+            "state": inc["state"],
+            "reasons_json": _jdump({"reasons": list(inc.get("reasons") or []), "by_date": inc.get("reasons_by_date") or {}}),
+            "attempts": int(inc.get("attempts") or 0),
+            "holds": int(inc.get("holds") or 0),
+            "drive_seq": int(inc.get("drive_seq") or 0),
+            "drives_json": _jdump(
+                {
+                    "by_date": inc.get("drives_by_date") or {},
+                    "redrives_by_date": inc.get("redrives_by_date") or {},
+                    "last_redrive_session": inc.get("last_redrive_session"),
+                }
+            ),
+            "last_drive_utc": inc.get("last_drive_utc"),
+            "next_review_utc": inc.get("next_review_utc"),
+            "opened_utc": inc["opened_utc"],
+            "updated_utc": now_s,
+            "escalated_utc": inc.get("escalated_utc"),
+            "resolved_utc": inc.get("resolved_utc"),
+            "resolution": inc.get("resolution"),
+            "last_event_id": inc.get("last_event_id"),
+            "last_order_ref": inc.get("last_order_ref"),
+            "last_note": str(inc.get("last_reason") or "")[:500],
+        }
+        if insert:
+            cols = ["incident_id", *vals]
+            self._conn.execute(
+                f"INSERT INTO position_exit_incidents ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                (inc["incident_id"], *vals.values()),
+            )
+        else:
+            sets = ", ".join(f"{k} = ?" for k in vals)
+            self._conn.execute(f"UPDATE position_exit_incidents SET {sets} WHERE incident_id = ?", (*vals.values(), inc["incident_id"]))
+
+    def get_exit_incident(self, incident_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM position_exit_incidents WHERE incident_id = ?", (incident_id,)).fetchone()
+        return self._incident_from_row(row)
+
+    def list_exit_incidents(self, *, open_only: bool = False, symbol: str | None = None, limit: int = 200) -> list[dict]:
+        clauses, params = [], []
+        if open_only:
+            clauses.append("state != 'RESOLVED'")
+        if symbol:
+            clauses.append("symbol = ?")
+            params.append(symbol.upper())
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM position_exit_incidents {where} ORDER BY opened_utc DESC, rowid DESC LIMIT ?", (*params, int(limit))
+            ).fetchall()
+        return [self._incident_from_row(r) for r in rows]
+
+    def _latest_incident_tx(self, symbol: str, epoch_id: str | None) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM position_exit_incidents WHERE symbol = ? AND COALESCE(epoch_id, '') = COALESCE(?, '')"
+            " ORDER BY CASE WHEN state != 'RESOLVED' THEN 0 ELSE 1 END, opened_utc DESC, rowid DESC LIMIT 1",
+            (symbol.upper(), epoch_id),
+        ).fetchone()
+        return self._incident_from_row(row)
+
+    @_rollback_on_error
+    def adopt_epochless_incident(self, symbol: str, epoch_id: str, now_utc: dt.datetime) -> str | None:
+        """An open incident opened while the symbol had no known epoch takes the symbol's now-known open epoch (a label
+        only; its state is not changed), unless that epoch already has an open incident. Returns its id, or None."""
+        sym = symbol.upper()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            row = self._conn.execute(
+                "SELECT incident_id FROM position_exit_incidents WHERE symbol = ? AND epoch_id IS NULL AND state != 'RESOLVED'"
+                " ORDER BY opened_utc DESC LIMIT 1",
+                (sym,),
+            ).fetchone()
+            taken = self._conn.execute(
+                "SELECT 1 FROM position_exit_incidents WHERE symbol = ? AND epoch_id = ? AND state != 'RESOLVED'", (sym, epoch_id)
+            ).fetchone()
+            if row is None or taken is not None:
+                self._conn.execute("COMMIT")
+                return None
+            self._conn.execute(
+                "UPDATE position_exit_incidents SET epoch_id = ?, updated_utc = ? WHERE incident_id = ? AND epoch_id IS NULL",
+                (epoch_id, _iso(now_utc) or "", row["incident_id"]),
+            )
+            self._conn.execute("COMMIT")
+        logger.info("exit incident %s of %s adopted epoch %s", row["incident_id"], sym, epoch_id)
+        return str(row["incident_id"])
+
+    def latest_exit_incident(self, symbol: str, epoch_id: str | None) -> dict | None:
+        """The open incident of (symbol, epoch), else the newest RESOLVED one (its per-date reasons still dedupe)."""
+        with self._lock:
+            return self._latest_incident_tx(symbol, epoch_id)
+
+    def buy_blocking_incident(self, symbol: str) -> dict | None:
+        """A non-RESOLVED incident of the symbol's CURRENT open epoch (or one opened without a known epoch while the
+        symbol is held), which blocks a same-direction BUY (Phase 3 section B). An incident of a closed epoch never
+        blocks."""
+        cur = self.current_epoch(symbol)
+        for inc in self.list_exit_incidents(open_only=True, symbol=symbol, limit=50):
+            if inc.get("epoch_id") is None or (cur is not None and inc.get("epoch_id") == cur["epoch_id"]):
+                return inc
+        return None
+
+    def has_pending_exit_event(self, symbol: str) -> bool:
+        """A POSITION_EXIT event of the symbol still PENDING / PROCESSING / DEFERRED_TO_RTH."""
+        sym = symbol.upper()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT symbols_json, payload_json FROM events WHERE event_type = 'POSITION_EXIT'"
+                " AND status IN ('PENDING', 'PROCESSING', 'DEFERRED_TO_RTH')"
+            ).fetchall()
+        for r in rows:
+            syms = [str(s).upper() for s in (_jload(r["symbols_json"], []) or [])]
+            pl = _jload(r["payload_json"], {}) or {}
+            if sym in syms or str(pl.get("symbol") or "").upper() == sym:
+                return True
+        return False
+
+    @_rollback_on_error
+    def apply_exit_incident_event(
+        self,
+        incident_id: str,
+        event: exit_incident.IncidentEvent,
+        now_utc: dt.datetime,
+        cfg: object = None,
+        *,
+        last_event_id: str | None = None,
+        last_order_ref: str | None = None,
+        expected_last_order_ref: str | None = None,
+    ) -> exit_incident.IncidentResult | None:
+        """Read, apply_event (the only way a state changes) and write in one transaction. An illegal transition is
+        refused (logged by exit_incident) and nothing is written. None when the incident does not exist, or when
+        expected_last_order_ref is given and the row no longer names that order (checked inside this transaction, so an
+        outcome of an older SELL never overwrites the state of a newer one); nothing is written then."""
+        now_s = _iso(now_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            inc = self._incident_from_row(
+                self._conn.execute("SELECT * FROM position_exit_incidents WHERE incident_id = ?", (incident_id,)).fetchone()
+            )
+            if inc is None:
+                self._conn.execute("COMMIT")
+                return None
+            if expected_last_order_ref is not None and inc.get("last_order_ref") != expected_last_order_ref:
+                self._conn.execute("COMMIT")
+                logger.info(
+                    "exit incident %s: %s for order %s not applied; the incident now names order %s",
+                    incident_id,
+                    getattr(event, "kind", event),
+                    expected_last_order_ref,
+                    inc.get("last_order_ref"),
+                )
+                return None
+            res = exit_incident.apply_event(inc, event, now_utc, cfg)
+            if res.legal:
+                new = dict(res.incident)
+                if last_event_id is not None:
+                    new["last_event_id"] = last_event_id
+                if last_order_ref is not None:
+                    new["last_order_ref"] = last_order_ref
+                self._write_incident_tx(new, now_s, insert=False)
+            self._conn.execute("COMMIT")
+        if res.legal and res.new_state != res.previous_state:
+            logger.info("exit incident %s %s: %s -> %s (%s)", incident_id, inc["symbol"], res.previous_state, res.new_state, res.reason)
+        return res
+
+    def _insert_exit_event_tx(
+        self, *, event_id: str, dedupe: str, sym: str, reason_code: str, headline: str, payload: dict, now_s: str, market_session: str
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO events (
+                event_id, event_type, source, dedupe_key, published_utc, received_utc,
+                market_session, symbols_json, headline, payload_json, status,
+                deferred_until_utc, replay_mode, created_utc, updated_utc
+            ) VALUES (?, 'POSITION_EXIT', 'exit_monitor', ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, 0, ?, ?)
+            """,
+            (event_id, dedupe, now_s, now_s, market_session, _jdump([sym]), headline[:300], _jdump(payload), now_s, now_s),
+        )
+
+    @_rollback_on_error
+    def record_exit_drive(
+        self,
+        *,
+        symbol: str,
+        epoch_id: str | None,
+        drive: list[tuple[str, str, dict]],
+        redrive: bool,
+        ny_date: str,
+        rth: bool,
+        session_id: str | None,
+        now_utc: dt.datetime,
+        market_session: str,
+        cfg: object = None,
+        open_new_incident: bool = False,
+        inherit_reasons_by_date: dict | None = None,
+    ) -> dict:
+        """One drive of an exit incident, atomically: open the incident if needed, enqueue the POSITION_EXIT event(s)
+        and record EV_DRIVE_RECORDED.
+
+        drive: [(reason_code, detail, payload)]. A rule-1 drive (redrive False) enqueues one event per new reason under
+        the daily key of cee5a6b (event id ev_exit_{SYM}_{REASON}_{NY date}, dedupe exit:{SYM}:{REASON}:{NY date}) when
+        it is free; when that key already holds an event of this epoch (or one from before v3, without an epoch) the
+        reason was already enqueued today and nothing is inserted; an event of another epoch gives a per-drive key
+        (exit:{SYM}:{incident}:{n}:{REASON}). A re-drive enqueues one event under exit:{SYM}:{incident}:{n}. A rule-1
+        event is never dropped because the incident refused the drive; a refused re-drive inserts nothing."""
+        sym = symbol.upper()
+        now_s = _iso(now_utc) or ""
+        out: dict = {"incident_id": None, "inserted": [], "existing": [], "legal": False}
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            inc = self._latest_incident_tx(sym, epoch_id)
+            insert = False
+            if inc is None or inc["state"] == exit_incident.RESOLVED:
+                if redrive:
+                    self._conn.execute("COMMIT")
+                    return out
+                inherit = inherit_reasons_by_date if inherit_reasons_by_date else (inc or {}).get("reasons_by_date")
+                inc = exit_incident.new_incident(
+                    incident_id=new_id("xi"), symbol=sym, epoch_id=epoch_id, now_utc=now_utc, inherit_reasons_by_date=inherit
+                )
+                insert = True
+            out["incident_id"] = inc["incident_id"]
+            reasons = tuple(code for code, _d, _p in drive)
+            res = exit_incident.apply_event(
+                inc,
+                exit_incident.IncidentEvent(
+                    exit_incident.EV_DRIVE_RECORDED, reasons=reasons, ny_date=ny_date, redrive=redrive, rth=rth, session_id=session_id
+                ),
+                now_utc,
+                cfg,
+            )
+            out["legal"] = res.legal
+            if not res.legal and redrive:
+                self._conn.execute("COMMIT")
+                return out
+            seq = res.incident.get("drive_seq") if res.legal else int(inc.get("drive_seq") or 0) + 1
+            last_event_id = None
+            for code, detail, payload in drive:
+                pl = {**payload, "incident_id": inc["incident_id"], "epoch_id": epoch_id, "drive_seq": seq, "redrive": bool(redrive)}
+                if redrive:
+                    dedupe = exit_incident.exit_event_key(sym, inc["incident_id"], seq)
+                    event_id = f"ev_exit_{sym}_{inc['incident_id']}_d{seq}"
+                    headline = f"[風控出場 {code} 重試 #{seq}] {sym}: {detail}"
+                else:
+                    dedupe = f"exit:{sym}:{code}:{ny_date}"
+                    event_id = f"ev_exit_{sym}_{code}_{ny_date}"
+                    headline = f"[風控出場 {code}] {sym}: {detail}"
+                    existing = self._conn.execute(
+                        "SELECT event_id, payload_json FROM events WHERE dedupe_key = ? OR event_id = ?", (dedupe, event_id)
+                    ).fetchone()
+                    if existing is not None:
+                        prev_epoch = (_jload(existing["payload_json"], {}) or {}).get("epoch_id", None)
+                        if prev_epoch is None or prev_epoch == epoch_id:
+                            out["existing"].append(existing["event_id"])
+                            last_event_id = existing["event_id"]
+                            continue
+                        dedupe = f"{exit_incident.exit_event_key(sym, inc['incident_id'], seq)}:{code}"
+                        event_id = f"ev_exit_{sym}_{inc['incident_id']}_d{seq}_{code}"
+                self._insert_exit_event_tx(
+                    event_id=event_id,
+                    dedupe=dedupe,
+                    sym=sym,
+                    reason_code=code,
+                    headline=headline,
+                    payload=pl,
+                    now_s=now_s,
+                    market_session=market_session,
+                )
+                out["inserted"].append((event_id, code, detail))
+                last_event_id = event_id
+            if res.legal:
+                new = dict(res.incident)
+                if last_event_id is not None:
+                    new["last_event_id"] = last_event_id
+                self._write_incident_tx(new, now_s, insert=insert)
+            elif insert:
+                self._write_incident_tx({**inc, "last_event_id": last_event_id}, now_s, insert=True)
+            self._conn.execute("COMMIT")
+        return out
+
+    # --- exit monitor health (read-only view)
+
+    def set_exit_monitor_health(self, value: dict, now_utc: dt.datetime) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._put_control_tx(EXIT_MONITOR_HEALTH_KEY, value, _iso(now_utc) or "")
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def get_exit_monitor_health(self) -> dict | None:
+        present, val = self._get_control(EXIT_MONITOR_HEALTH_KEY)
+        return val if present and isinstance(val, dict) else None
 
     def migrate_legacy_files(self, cfg: dict, data_dir: Path = settings.DATA) -> dict:
         """Import legacy news.jsonl and decisions.jsonl once if the SQLite tables are empty."""
