@@ -686,3 +686,118 @@ def test_research_records_the_answering_llm_node(tmp_path):
         )
         lat = st.get_research_detail(res["research_id"])["latency"]
     assert lat["llm_nodes"] == ["qwen_api"] and lat["llm_failover"] == ["deepseek_api:AUTH"]
+
+
+# ------------------------------------------------------------------------------------------------ review fix round (F2-F4)
+
+
+def test_f2_authorization_error_after_the_caps_leaves_a_record_with_final_qty_zero(tmp_path, monkeypatch):
+    from event_desk import authz
+
+    real_issue = authz.issue
+
+    def issue(**kw):
+        if kw.get("action") == "BUY":
+            raise authz.AuthorizationError("AUTH_TEST", "injected")
+        return real_issue(**kw)
+
+    monkeypatch.setattr(authz, "issue", issue)
+    out = run(tmp_path / "a.db", [buy(), sell()], snap=make_snap(positions=[("SOXL", 100, 40)]))
+    rk, rec = out["risk"]["BUY"], out["records"]["BUY"]
+    assert rk["approved"] is False and rk["reasons"] == ["AUTH_TEST: injected"] and out["orders"]["BUY"] is None
+    assert rec["final_qty"] == 0 and rec["initial_risk_usd"] == "0.00" and rec["position_risk_usd"] is None
+    assert rec["binding_constraint"] == "REQUESTED_SIZE_PCT" and rec["record"]["qty"] == 249  # what the caps computed
+    assert rec["record"]["refused_after_caps"] == "AUTH_TEST: injected"
+    assert out["placed"] == [("SOXL", "SELL", 100, "desk:res_w2:SOXL:SELL")]
+
+
+def test_f2_replay_after_the_caps_also_zeroes_the_record(tmp_path):
+    db = tmp_path / "a.db"
+    with store_mod.DeskStore(db) as st:
+        cfg = make_cfg()
+        md = MarketDataService(store=st, quote_fetcher=None, daily_bars_override=universe_bars(cfg))
+        hook = buy_caps_wiring.build_hook(cfg=cfg, holdings_snapshot=make_snap(), market_data=md, decision=buy(), symbol=CAND, now_utc=NOW)
+        res = st.reserve_and_create_order(**_direct_kw("risk_replay", is_replay=True), buy_caps_hook=hook)
+        rec = st.get_buy_caps_record(risk_id="risk_replay")
+    assert res["approved"] is False and rec["final_qty"] == 0 and rec["record"]["qty"] == 249
+
+
+def _direct_kw(risk_id: str, **over) -> dict:
+    kw = dict(
+        risk_row={
+            "risk_id": risk_id,
+            "research_id": f"res_{risk_id}",
+            "event_id": f"ev_{risk_id}",
+            "intent_key": f"k_{risk_id}",
+            "symbol": CAND,
+            "action": "BUY",
+            "execution_policy": "INTRADAY_LMT",
+            "checked_utc": NOW,
+            "reasons": [],
+        },
+        intent_key=f"k_{risk_id}",
+        order_ref=f"desk:{risk_id}:{CAND}:BUY",
+        account_masked="DU****567",
+        port=4002,
+        symbol=CAND,
+        action="BUY",
+        order_type="LMT",
+        tif="DAY",
+        sizing_price=PX,
+        decision_ref_price=D("40.00"),
+        limit_price=PX,
+        nlv=D("100000"),
+        available_funds=D("50000"),
+        held_qty=D(0),
+        broker_open_orders=[],
+        requested_size_pct=D(10),
+        proposed_qty=None,
+        max_symbol_pct=25,
+        max_total_buy_pct=100,
+        now_utc=NOW,
+        cancel_after_utc=NOW + dt.timedelta(seconds=90),
+        target_session_date=NOW.date().isoformat(),
+    )
+    kw.update(over)
+    return kw
+
+
+def test_f3_sqlite_error_that_aborted_the_transaction_is_raised_not_swallowed(tmp_path, monkeypatch):
+    import sqlite3
+
+    def abort_then_fail(*_a, **_k):
+        conn = abort_then_fail.conn
+        conn.execute("ROLLBACK")  # what SQLite does on e.g. SQLITE_FULL / IOERR
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with store_mod.DeskStore(tmp_path / "a.db") as st:
+        cfg = make_cfg()
+        md = MarketDataService(store=st, quote_fetcher=None, daily_bars_override=universe_bars(cfg))
+        hook = buy_caps_wiring.build_hook(cfg=cfg, holdings_snapshot=make_snap(), market_data=md, decision=buy(), symbol=CAND, now_utc=NOW)
+        abort_then_fail.conn = st._conn
+        monkeypatch.setattr(buy_caps, "evaluate", abort_then_fail)
+        with pytest.raises(sqlite3.OperationalError):
+            st.reserve_and_create_order(**_direct_kw("risk_f3"), buy_caps_hook=hook)
+        assert not st._conn.in_transaction
+        assert st._conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+        assert st._conn.execute("SELECT COUNT(*) FROM buy_cap_records").fetchone()[0] == 0
+    # an error that leaves the transaction open is still a refusal (R2)
+    monkeypatch.setattr(buy_caps, "evaluate", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("x")))
+    with store_mod.DeskStore(tmp_path / "b.db") as st:
+        md = MarketDataService(store=st, quote_fetcher=None, daily_bars_override=universe_bars(cfg))
+        hook = buy_caps_wiring.build_hook(cfg=cfg, holdings_snapshot=make_snap(), market_data=md, decision=buy(), symbol=CAND, now_utc=NOW)
+        res = st.reserve_and_create_order(**_direct_kw("risk_f3b"), buy_caps_hook=hook)
+    assert res["approved"] is False and res["risk"]["reasons"][0].startswith("BUY_CAPS_ERROR")
+
+
+def test_f4_store_buy_without_a_hook_is_refused_and_a_sell_needs_none(tmp_path):
+    with store_mod.DeskStore(tmp_path / "a.db") as st:
+        res = st.reserve_and_create_order(**_direct_kw("risk_f4"))
+        assert res["approved"] is False and res["risk"]["reasons"][0].startswith("BUY_CAPS_HOOK_MISSING")
+        assert st._conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+        ok = st.reserve_and_create_order(**_direct_kw("risk_f4b"), _test_only_skip_buy_caps=True)
+        assert ok["approved"] is True and ok["order"]["quantity"] == 249
+        sell_kw = _direct_kw("risk_f4s", action="SELL", symbol="SOXL", order_ref="desk:risk_f4s:SOXL:SELL", held_qty=D(100))
+        sell_kw["risk_row"] = {**sell_kw["risk_row"], "symbol": "SOXL", "action": "SELL", "intent_key": "k_risk_f4s"}
+        s = st.reserve_and_create_order(**sell_kw)
+        assert s["approved"] is True and s["order"]["quantity"] == 100

@@ -753,6 +753,15 @@ No limit has a default in code and none has an on/off switch. A missing section,
 - One row per BUY that reached `evaluate_in_tx` (approved or refused), keyed by `risk_id`; `store.get_buy_caps_record(order_ref=... | risk_id=...)` returns it with `record` decoded, or `None` ("not recorded") for older orders. The record is kept out of `risk_checks.account_snapshot`, so the SELL risk row and the BUY row's existing columns are unchanged.
 - `config/desk.toml` ends with a commented template (`BEGIN/END PHASE4 BUY CAPS TEMPLATE`, placeholder numbers, `[[corporate_actions]]` rows for SOXS / TECS / TZA 1:10 on 2026-07-15). Until it is uncommented and filled, every BUY is refused; SELL is unaffected. The sections are not in `authz.DEFAULT_CONFIG_SECTIONS`, so the config hash does not change.
 
-### 13.4 Not done in wave 2
+### 13.4 Operations and known limits (review fix round)
+
+- Rollback after the v5 migration: restore `backups/pre-migration-*` (`python -m event_desk restore`). Code from `main` before wave 2 refuses a `user_version` 5 database and does not open it at all, so it would send no order, SELL included.
+- `build_hook` runs in `risk.py` before the store's duplicate-intent check, so a duplicate BUY with a missing or invalid section is labelled `*_CONFIG_INVALID`, not `REJECTED_DUPLICATE_INTENT`.
+- The caps do not check the snapshot's wall-clock age; only `BUY_SNAPSHOT_STALE` (a fill after it) applies. The worker refreshes the snapshot right before it evaluates.
+- Known limit: an account whose summary reports only BASE-currency rows is treated as USD by `ibkr._extract_account_values`. The real account's snapshots carry HKD native values with an FX rate, so they take the converted path.
+- A store BUY without `buy_caps_hook` is refused with `BUY_CAPS_HOOK_MISSING` (only tests may pass `_test_only_skip_buy_caps=True`). If the authorization fails, or the run is a replay, after the caps passed, the `buy_cap_records` row is set to `final_qty` 0 (`refused_after_caps` in the record). If SQLite aborted the transaction inside the caps, the error is raised, not turned into a refusal.
+- Research LLM chain: the time-exit model's same-provider retry gets only what is left of the primary node's allotment (chain clock); with less than `chain_min_attempt_seconds` left it is skipped and the first error goes to the chain.
+
+### 13.5 Not done in wave 2
 
 - `adjust_bars` is not hooked into `market_data.get_daily_bars`; `SettledCash` is not fetched; no `volume_basis` for RTH ADV; no split reconcile-unlock.

@@ -512,6 +512,7 @@ def test_worker_lease_fencing_startup_reconcile_first_and_crash_recovery(tmp_pat
     with store_mod.DeskStore(tmp_path / "desk.db") as store:
         # Pre-seed an interrupted PENDING_SEND order, an orphaned PROCESSING event, and a RUNNING research run
         store.reserve_and_create_order(
+            _test_only_skip_buy_caps=True,  # a direct store call: the Phase 4 caps are tested elsewhere
             risk_row={
                 "risk_id": "rk_crash",
                 "research_id": "res_crash",

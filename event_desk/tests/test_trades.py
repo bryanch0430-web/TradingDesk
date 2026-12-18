@@ -190,6 +190,7 @@ def test_list_fills_returns_inserted_fills(tmp_path):
     store = store_mod.DeskStore(tmp_path / "x.db")
     now = dt.datetime(2026, 12, 1, 15, 0, 0, tzinfo=dt.timezone.utc)
     store.reserve_and_create_order(
+        _test_only_skip_buy_caps=True,  # a direct store call: the Phase 4 caps are tested elsewhere
         risk_row={
             "risk_id": "rk_ex1",
             "research_id": "res_ex",

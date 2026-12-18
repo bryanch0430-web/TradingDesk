@@ -29,6 +29,7 @@ ACCT = "DU1234567"
 def _order(store, ref, *, action="BUY", qty=10, sym="SOXL", created=None, status="SUBMITTED", order_type="LMT", cancel_after=None):
     created = created or NOW - dt.timedelta(minutes=5)
     made = store.reserve_and_create_order(
+        _test_only_skip_buy_caps=True,  # a direct store call: the Phase 4 caps are tested elsewhere
         risk_row={
             "risk_id": f"rk_{ref}",
             "research_id": f"res_{ref}",

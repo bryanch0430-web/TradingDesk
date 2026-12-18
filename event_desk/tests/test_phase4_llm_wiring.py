@@ -264,3 +264,50 @@ def test_real_reviewer_caller_gets_no_retry_and_no_failover(monkeypatch, failure
     with pytest.raises(RuntimeError):
         caller(RETRY_SYSTEM, "user")
     assert log == [("deepseek_api", "model-a")], "one call: no same-provider retry, no fallback node"
+
+
+# ------------------------------------------------------------------ (f) chain mode: the retry stays inside the node's allotment
+
+
+def test_chain_mode_retry_after_a_full_timeout_is_skipped_and_a_fallback_node_is_tried_within_the_budget(monkeypatch):
+    clk = Clock()
+    cfg, nodes = _setup(monkeypatch, clock=clk)  # timeout_seconds 120, chain budget 150 (default)
+    log: list = []
+    _log_all(nodes, log, skip=("deepseek_api",))
+
+    def hang(timeout):
+        log.append(("deepseek_api", nodes["deepseek_api"].calls[-1][0]))
+        clk.t += timeout
+        raise _transport_err(TimeoutError("timed out"))
+
+    nodes["deepseek_api"].behaviour = hang
+    caller = llm.make_caller(cfg, model_override="model-a", retry_model="model-b", clock=clk, failover_classes=RESEARCH_FAILOVER)
+    t0 = clk.t
+    reply = caller(RETRY_SYSTEM, "user")
+    assert reply["node"] == "qwen_api"
+    assert log == [("deepseek_api", "model-a"), ("qwen_api", llm.DEFAULT_QWEN_MODEL)], "no same-provider retry with no time left"
+    assert clk.t - t0 <= 150
+    assert nodes["qwen_api"].calls[0][1] <= 30, "the fallback got only what was left of the budget"
+
+
+def test_chain_mode_fast_failure_still_gets_the_retry_with_the_time_left(monkeypatch):
+    clk = Clock()
+    cfg, nodes = _setup(monkeypatch, clock=clk)
+    log: list = []
+    _log_all(nodes, log, skip=("deepseek_api",))
+    err = _http_err(500, "server error")
+
+    def run(timeout):
+        log.append(("deepseek_api", nodes["deepseek_api"].calls[-1][0]))
+        if len(nodes["deepseek_api"].calls) == 1:
+            clk.t += 1
+            raise err
+        return {"text": "{}", "models": ["model-b"]}
+
+    nodes["deepseek_api"].behaviour = run
+    caller = llm.make_caller(cfg, model_override="model-a", retry_model="model-b", clock=clk, failover_classes=RESEARCH_FAILOVER)
+    reply = caller(RETRY_SYSTEM, "user")
+    assert reply["models"] == ["model-b"] and reply["node"] == "deepseek_api"
+    assert log == [("deepseek_api", "model-a"), ("deepseek_api", "model-b")]
+    assert [c[1] for c in nodes["deepseek_api"].calls] == [120, 119], "the retry's timeout is the node's time left"
+    assert nodes["qwen_api"].calls == []

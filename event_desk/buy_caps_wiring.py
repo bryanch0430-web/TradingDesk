@@ -47,6 +47,7 @@ from types import MappingProxyType
 from event_desk import buy_caps, cash_check, corporate_actions, portfolio_limits, release_guard, risk_sizing, settings
 
 SNAPSHOT_STALE = "BUY_SNAPSHOT_STALE"
+HOOK_MISSING = "BUY_CAPS_HOOK_MISSING"
 CURRENCY_UNVERIFIED = "CASH_CURRENCY_UNVERIFIED"
 CA_CONFIG_INVALID = "CORPORATE_ACTION_CONFIG_INVALID"
 HELD_CLOSE_MAX_AGE_DAYS = 10
@@ -332,6 +333,20 @@ def _persist(conn, *, risk_id: str, order_ref: str, symbol: str, binding: str | 
     )
 
 
+def mark_refused(conn, *, risk_id: str, reason: str) -> None:
+    """The order was refused AFTER the caps passed (authorization error, replay, another reason): the record keeps
+    what the caps computed but its final_qty becomes 0, initial risk 0.00 and position risk not recorded. No row: no-op."""
+    row = conn.execute("SELECT record_json FROM buy_cap_records WHERE risk_id = ? AND final_qty > 0", (risk_id,)).fetchone()
+    if row is None:
+        return
+    rec = json.loads(row[0])
+    rec["refused_after_caps"] = str(reason)[:500]
+    conn.execute(
+        "UPDATE buy_cap_records SET final_qty = 0, initial_risk_usd = '0.00', position_risk_usd = NULL, record_json = ? WHERE risk_id = ?",
+        (json.dumps(rec, ensure_ascii=False), risk_id),
+    )
+
+
 def evaluate_in_tx(
     conn,
     hook: object,
@@ -381,5 +396,7 @@ def evaluate_in_tx(
         binding = r.binding.value if r.binding is not None else None
         _persist(conn, risk_id=risk_id, order_ref=order_ref, symbol=symbol, binding=binding, qty=r.qty, record=r.record, now_utc=now_utc)
         return CapsOutcome(r.qty, tuple(r.refusals), r.binding_name)
-    except Exception as exc:  # never propagates out of the reservation (critique X1)
+    except Exception as exc:  # never propagates out of the reservation (critique X1) ...
+        if not getattr(conn, "in_transaction", True):  # ... unless SQLite aborted the transaction: never go on outside it
+            raise
         return CapsOutcome(0, (f"{buy_caps.ERROR}: {type(exc).__name__}",), "NONE")

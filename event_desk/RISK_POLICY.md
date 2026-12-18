@@ -146,6 +146,9 @@ Wave 1 text: sections 1 to 2C above still describe everything the desk enforced 
 - SELL is unchanged: a SELL never builds the caps inputs and its store call is the one on `main`. A differential test compares every SELL outcome (risk row, order, authorization incl. config hash, submit, placed order, a repeated evaluate) with the merge base over 480 scenarios and finds none different.
 - Each BUY risk check that reaches the caps stores one row in `buy_cap_records` (schema v5): binding constraint, initial risk in USD at the final quantity, whole-position risk, final quantity and the full record. Orders created before v5 have no row and read as "not recorded".
 - A new BUY's stop for the risk budget is the decision's `stop_pct` (floored at `min_stop_pct`). Details in `ARCHITECTURE.md` section 13.
+- Rollback after the v5 migration means restoring `backups/pre-migration-*`: pre-wave-2 code refuses a version 5 database and would not open it, so it would send no order, SELL included.
+- The caps inputs are built before the duplicate-intent check, so a duplicate BUY with missing config is labelled `*_CONFIG_INVALID`. The caps do not check the snapshot's wall-clock age (the worker refreshes it right before evaluating).
+- Known limit: an account whose summary has only BASE-currency rows is treated as USD by `ibkr._extract_account_values`; the real account's snapshots carry HKD native values with an FX rate and take the converted path.
 
 ## 3. Event-Driven Execution Policies
 

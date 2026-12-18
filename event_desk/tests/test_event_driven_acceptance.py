@@ -1338,6 +1338,7 @@ def test_expanded_sources_macro_regime_analytics_exits_and_agent_tools(tmp_path)
 
         # Position exit monitor: STOP_LOSS & TIME_STOP enqueued idempotently
         store.reserve_and_create_order(
+            _test_only_skip_buy_caps=True,  # a direct store call: the Phase 4 caps are tested elsewhere
             risk_row={
                 "risk_id": "rk_ex1",
                 "research_id": proc["research"]["research_id"],

@@ -789,11 +789,29 @@ def _make_chain_caller(cfg: dict, eff: str, fallbacks: list[str], override: str,
         return llm_health.ChainNode(name, mdl, lambda t: _build_single_caller(name, cfg, t, model_override=mdl), available=_provider_available(name))
 
     def primary_build(t):
-        # the time-exit model's one same-provider retry runs first; only the retry's own error reaches the chain
+        # the time-exit model's one same-provider retry runs first; only the retry's own error reaches the chain.
+        # The retry gets only what is left of this node's allotment `t` (measured on the chain clock), so the node
+        # never takes longer than `t`; with less than `min_attempt_s` left the first error goes to the chain.
         first = _build_single_caller(eff, cfg, t, model_override=override)
         if not retry:
             return first
-        return _with_model_retry(first, _build_single_caller(eff, cfg, t, model_override=retry), eff, override or "default", retry)
+
+        def call(system: str, user: str) -> dict:
+            start = clock()
+            try:
+                return first(system, user)
+            except Exception as exc:  # noqa: BLE001 - every failure of the time-exit model may get the one retry
+                left = t - (clock() - start)
+                if left < ccfg.min_attempt_s:
+                    logger.warning("LLM provider %s model %s failed (%s); no retry: %.0fs of the node's time left", eff, override or "default",
+                                   type(exc).__name__, left)  # fmt: skip
+                    raise
+                logger.warning(
+                    "LLM provider %s model %s failed (%s); retrying once with model %s", eff, override or "default", type(exc).__name__, retry
+                )
+            return _build_single_caller(eff, cfg, max(1, int(left)), model_override=retry)(system, user)
+
+        return call
 
     primary = llm_health.ChainNode(eff, override, primary_build, available=_provider_available(eff))
     nodes = [primary] + [node(fb, "") for fb in fallbacks]

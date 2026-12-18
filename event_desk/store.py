@@ -2568,6 +2568,7 @@ class DeskStore:
         source_mode: str | None = None,
         issue_auth_fn: Callable[[int, Decimal, dict], authz.AuthorizedTradeIntent] | None = None,
         buy_caps_hook: object | None = None,
+        _test_only_skip_buy_caps: bool = False,
     ) -> dict:
         """Atomically evaluate active reservations and reserve BUY cash or SELL qty. A BUY with `buy_caps_hook` (built by
         risk.py, buy_caps_wiring.build_hook) is also capped by the Phase 4 caps; a SELL never passes one."""
@@ -2649,6 +2650,8 @@ class DeskStore:
                         reject_reasons.append("定價價格無效 (<= 0)")
                     else:
                         qty = int((notional / sizing_price).to_integral_value(rounding=ROUND_DOWN))
+                    if buy_caps_hook is None and not _test_only_skip_buy_caps:  # a BUY without the caps is refused
+                        reject_reasons.append(f"{buy_caps_wiring.HOOK_MISSING}: no BUY caps inputs were passed to the reservation")
                     if buy_caps_hook is not None and qty >= 1 and not reject_reasons:  # Phase 4 BUY caps (never raises)
                         caps = buy_caps_wiring.evaluate_in_tx(
                             self._conn,
@@ -2688,6 +2691,8 @@ class DeskStore:
                     reject_reasons.append(f"不支援的行動 {action}")
 
                 if reject_reasons or is_replay:
+                    if action == "BUY":  # a caps record that passed is no longer an order: final_qty 0
+                        buy_caps_wiring.mark_refused(self._conn, risk_id=str(risk_row["risk_id"]), reason=(reject_reasons or ["replay"])[-1])
                     if is_replay and "歷史回放模式禁止送單" not in reject_reasons:
                         reject_reasons.append("歷史回放模式禁止送單")
                     res = {
@@ -2719,6 +2724,8 @@ class DeskStore:
                     try:
                         intent = issue_auth_fn(qty, reserved_notional, res)
                     except authz.AuthorizationError as exc:
+                        if action == "BUY":  # the caps record must not show an order that was never authorized
+                            buy_caps_wiring.mark_refused(self._conn, risk_id=str(risk_row["risk_id"]), reason=str(exc))
                         rej = {
                             **risk_row,
                             "approved": False,

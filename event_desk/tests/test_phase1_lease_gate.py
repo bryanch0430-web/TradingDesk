@@ -208,6 +208,7 @@ def _worker(store, cfg, clock, executor, tmp_path, **kw):
 
 def _create_pending(store, ref, *, created: dt.datetime, sym="SOXL"):
     store.reserve_and_create_order(
+        _test_only_skip_buy_caps=True,  # a direct store call: the Phase 4 caps are tested elsewhere
         risk_row={
             "risk_id": f"rk_{ref}",
             "research_id": f"res_{ref}",
