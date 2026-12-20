@@ -4865,7 +4865,12 @@ class DeskStore:
                 if redrive:
                     dedupe = exit_incident.exit_event_key(sym, inc["incident_id"], seq)
                     event_id = f"ev_exit_{sym}_{inc['incident_id']}_d{seq}"
-                    headline = f"[風控出場 {code} 重試 #{seq}] {sym}: {detail}"
+                    if payload.get("sell_review_retry") is True:
+                        # SELL re-review (exits._drive_incident): the trigger has cleared, so the headline does not
+                        # present it as a firing exit; the neutral detail carries the context
+                        headline = f"[出場重審 {code} 原觸發已解除 #{seq}] {sym}: {detail}"
+                    else:
+                        headline = f"[風控出場 {code} 重試 #{seq}] {sym}: {detail}"
                 else:
                     dedupe = f"exit:{sym}:{code}:{ny_date}"
                     event_id = f"ev_exit_{sym}_{code}_{ny_date}"

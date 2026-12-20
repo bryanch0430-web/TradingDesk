@@ -205,6 +205,7 @@ def test_no_redrive_at_599s_and_exactly_one_at_600s_carrying_the_previous_reason
     pl = ev["payload"]
     assert pl["reason_code"] == "STOP_LOSS" and pl["reason_codes"] == ["STOP_LOSS"] and llm.exit_reason_of(ev) == "STOP_LOSS"
     assert pl["sell_review_retry"] is True and pl[KEY]["execution_failure"] == xi.SR_SPREAD_TOO_WIDE
+    assert ev["headline"].startswith("[出場重審 STOP_LOSS 原觸發已解除 #")  # not shown as a firing exit
     assert pl["redrive"] is True and pl["quantity"] == "10" and pl["mark_price"] == "96.00"
     assert pl["detail"] == (
         "EXIT RE-REVIEW — previous SELL not executed. Original trigger: STOP_LOSS. Previous AI decision: SELL at "
@@ -288,6 +289,7 @@ def test_a_reason_still_true_gives_one_ordinary_redrive_not_two(desk):
     assert len(out) == 1 and out[0]["reason_code"] == "STOP_LOSS" and "sell_review_retry" not in out[0]
     pl = desk.st.get_event(out[0]["event_id"])["payload"]
     assert "sell_review_retry" not in pl and KEY not in pl and pl["detail"].startswith("現價 93.73")
+    assert desk.st.get_event(out[0]["event_id"])["headline"].startswith("[風控出場 STOP_LOSS 重試 #")
 
 
 def test_trigger_clears_with_no_prior_sell_resolves_condition_cleared_as_today(desk):
