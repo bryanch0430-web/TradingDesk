@@ -6,7 +6,17 @@ import { LEDGER_OBSERVED, LEDGER_OPTIONS, LEDGER_SWITCH_LABEL } from '../labels.
 import TradeSummary from './trades/TradeSummary.jsx'
 import TradesTable from './trades/TradesTable.jsx'
 import TradeModal from './trades/TradeModal.jsx'
-import { simulatedExcludedLine, tradesListUrl } from './trades/ledgerView.js'
+import { normalizeLedger, simulatedExcludedLine, tradesListUrl } from './trades/ledgerView.js'
+
+const LEDGER_STORAGE_KEY = 'desk-trades-ledger'
+
+function storedLedger() {
+  try {
+    return normalizeLedger(window.localStorage.getItem(LEDGER_STORAGE_KEY))
+  } catch {
+    return LEDGER_OBSERVED
+  }
+}
 
 export default function TradesView({
   autoRefresh = true,
@@ -15,8 +25,13 @@ export default function TradesView({
   onCloseTrade,
   onOpenDecision,
 }) {
-  // 實際成交 on every load; 含 AI 模擬 only while chosen here (never persisted).
-  const [ledger, setLedger] = useState(LEDGER_OBSERVED)
+  // The last choice is kept in this browser (localStorage); 實際成交 when nothing valid is stored.
+  const [ledger, setLedgerState] = useState(storedLedger)
+  const setLedger = (value) => {
+    const next = normalizeLedger(value)
+    setLedgerState(next)
+    try { window.localStorage.setItem(LEDGER_STORAGE_KEY, next) } catch { /* storage unavailable */ }
+  }
   const trades = useFetch(tradesListUrl(ledger, 200), { pollMs: 30000, enabled: autoRefresh })
   const d = trades.data
   const items = Array.isArray(d?.items) ? d.items : []
