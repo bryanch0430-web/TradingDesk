@@ -45,7 +45,27 @@ def _plan_field_raw(value: object) -> object:
     if isinstance(value, str) and len(value) <= PLAN_FIELD_MAX_CHARS:
         return value
     return PLAN_FIELD_INVALID
+
+
 _SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)", re.I)
+# key / token shapes masked before an error text reaches a log line (provider calls already drop their own key)
+_SECRET_TEXT_RE = re.compile(r"sk-[A-Za-z0-9_\-]{8,}|(?i:bearer)\s+\S+|(?i:(?:api[_-]?key|token|secret|password))\s*[=:]\s*\S+")
+ERROR_LOG_MAX_CHARS = 300
+
+
+def error_text_for_log(exc: BaseException) -> str:
+    """One log-safe line for a failed model call: type, then the message with key/token shapes masked, capped.
+
+    A subprocess timeout names only its limit: its str() is the whole command line, system prompt included."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"{type(exc).__name__}: timed out after {exc.timeout}s"
+    msg = " ".join(str(exc).split())
+    msg = _SECRET_TEXT_RE.sub("<redacted>", msg)
+    if len(msg) > ERROR_LOG_MAX_CHARS:
+        msg = msg[:ERROR_LOG_MAX_CHARS] + "..."
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _QUOTA_ERR_RE = re.compile(
     r"(?:http\s*(?:402|429|529)\b|rate\s*limit|usage\s*limit|hit\s+your\s+limit|"
@@ -310,11 +330,30 @@ def call_claude_cli(system: str, user: str, model: str, timeout: int) -> dict:
     with tempfile.TemporaryDirectory(prefix="desk_llm_", ignore_cleanup_errors=True) as tmp:
         r = subprocess.run(cmd, input=user, capture_output=True, text=True, encoding="utf-8", timeout=timeout, cwd=tmp, env=env)
     if r.returncode != 0:
+        # the CLI writes notices (e.g. "Advisor disabled ...") to stderr even when the real error is the JSON
+        # `result` on stdout, so that result is read first; stderr / raw stdout only when there is none
+        result_text = _cli_json_result(r.stdout)
+        if result_text:
+            raise llm_health.cli_error(f"claude exited {r.returncode}: {result_text[:300]}", "result")
         raise llm_health.cli_error(f"claude exited {r.returncode}: {(r.stderr or r.stdout)[:300]}", "stderr" if r.stderr else "stdout")
     outer = json.loads(r.stdout)
     if outer.get("is_error"):
         raise llm_health.cli_error(f"claude reported an error: {str(outer.get('result'))[:300]}", "result")
     return {"text": str(outer.get("result") or ""), "models": sorted((outer.get("modelUsage") or {}).keys())}
+
+
+def _cli_json_result(stdout: str | None) -> str:
+    """The `result` text of the CLI's --output-format json error reply (is_error true), else "".
+
+    A result without is_error may be the model's own words, so it never becomes an error text (llm_health reads the
+    "result" stream for AUTH / quota wording)."""
+    try:
+        outer = json.loads(stdout or "")
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(outer, dict) or outer.get("is_error") is not True:
+        return ""
+    return str(outer.get("result") or "").strip()
 
 
 def _env_key(names: tuple[str, ...]) -> str:
@@ -700,7 +739,7 @@ def _with_model_retry(first_fn, second_fn, provider: str, first_model: str, seco
             return first_fn(system, user)
         except Exception as exc:  # noqa: BLE001 - every failure of the time-exit model gets the one retry
             logger.warning(
-                "LLM provider %s model %s failed (%s); retrying once with model %s", provider, first_model, type(exc).__name__, second_model
+                "LLM provider %s model %s failed (%s); retrying once with model %s", provider, first_model, error_text_for_log(exc), second_model
             )
         return second_fn(system, user)
 
@@ -804,10 +843,10 @@ def _make_chain_caller(cfg: dict, eff: str, fallbacks: list[str], override: str,
                 left = t - (clock() - start)
                 if left < ccfg.min_attempt_s:
                     logger.warning("LLM provider %s model %s failed (%s); no retry: %.0fs of the node's time left", eff, override or "default",
-                                   type(exc).__name__, left)  # fmt: skip
+                                   error_text_for_log(exc), left)  # fmt: skip
                     raise
                 logger.warning(
-                    "LLM provider %s model %s failed (%s); retrying once with model %s", eff, override or "default", type(exc).__name__, retry
+                    "LLM provider %s model %s failed (%s); retrying once with model %s", eff, override or "default", error_text_for_log(exc), retry
                 )
             return _build_single_caller(eff, cfg, max(1, int(left)), model_override=retry)(system, user)
 

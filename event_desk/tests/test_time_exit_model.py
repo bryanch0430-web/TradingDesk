@@ -191,6 +191,7 @@ def test_opus_failure_is_answered_by_sonnet_on_the_same_provider(monkeypatch, ca
     assert llm._COOLDOWN_UNTIL == {}
     lines = [r.getMessage() for r in caplog.records if "retrying once" in r.getMessage()]
     assert len(lines) == 1 and OPUS in lines[0] and SONNET in lines[0] and type(opus_error).__name__ in lines[0]
+    assert llm.error_text_for_log(opus_error) in lines[0]  # the error's own text, not only its type (2026-12-20)
     assert "prompt text" not in lines[0]
 
 
