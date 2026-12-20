@@ -109,6 +109,23 @@ CAUSE_ORDER_ENDED = "ORDER_ENDED"
 ORDER_FAILED_STATUSES = frozenset({"BLOCKED", "REJECTED", "CANCELLED", "EXPIRED"})
 ORDER_FILLED_STATUS = "FILLED"
 
+# --- SELL re-review marker ------------------------------------------------------------------------------
+# An AI SELL for the incident's symbol that was not executed for a RETRYABLE execution reason leaves this marker on the
+# incident. Its ONLY authority: keep the incident eligible for one fresh AI review (a re-drive under every existing gate)
+# when no exit reason is true any more, in the same NY session, in RTH, before that session's close. It never authorizes
+# an order, never bypasses risk.py and never extends a proposal. Set only by EV_ATTEMPT_FAILED / EV_ORDER_ENDED that carry
+# a `sell_review` built by the worker from an allowlisted failure; cleared by an LLM HOLD, a SELL order row, any
+# resolution, a non-retryable SELL failure, and ignored once its session is over (see sell_review_status).
+SELL_REVIEW_KEY = "sell_review_pending"
+SR_SPREAD_TOO_WIDE = "RISK_SPREAD_TOO_WIDE"
+SR_QUOTE_STALE = "RISK_QUOTE_STALE"
+SR_QUOTE_UNAVAILABLE = "RISK_QUOTE_UNAVAILABLE"
+SR_PROPOSAL_EXPIRED = "RISK_PROPOSAL_EXPIRED"
+SR_ORDER_EXPIRED_UNFILLED = "ORDER_EXPIRED_UNFILLED"  # desk TTL cancel, CANCELLED/EXPIRED with nothing filled
+SELL_REVIEW_RISK_FAILURES = frozenset({SR_SPREAD_TOO_WIDE, SR_QUOTE_STALE, SR_QUOTE_UNAVAILABLE, SR_PROPOSAL_EXPIRED})
+SELL_REVIEW_FAILURES = SELL_REVIEW_RISK_FAILURES | {SR_ORDER_EXPIRED_UNFILLED}
+SELL_REVIEW_ORDER_STATUSES = frozenset({"CANCELLED", "EXPIRED"})
+
 # --- explicit transition table ---------------------------------------------------------------------
 # (from-state, event) -> to-state.  A missing pair is illegal.  ESCALATED takes every outcome event as a legal
 # no-op that still updates the counters (it only leaves to RESOLVED).  Events whose target depends on the payload
@@ -406,6 +423,13 @@ class IncidentEvent:
     # it answered is no longer true; such a HOLD is not counted in `holds` (it must not escalate the incident). Only True
     # skips the count.
     plan_updated: bool = False
+    # EV_ATTEMPT_FAILED (cause RISK_REJECTED) / EV_ORDER_ENDED (CANCELLED / EXPIRED by desk TTL, nothing filled): the
+    # facts of an AI SELL that was not executed for an allowlisted reason (previous_exit_reason, execution_failure,
+    # execution_detail, previous_research_id, previous_decision_utc); sets the SELL re-review marker (see
+    # SELL_REVIEW_KEY). EV_ATTEMPT_FAILED with clear_sell_review True (an AI SELL that failed for any other reason)
+    # drops it; otherwise an EV_ATTEMPT_FAILED keeps whatever marker is there.
+    sell_review: object = None
+    clear_sell_review: bool = False
 
 
 @dataclass(frozen=True)
@@ -469,6 +493,74 @@ def _shares(v: object) -> float | None:
     return _number(v)
 
 
+def _make_sell_review(inc: dict, facts: object, now: dt.datetime) -> dict | None:
+    """The marker stored on the incident from an event's ``sell_review`` facts; None (no marker) unless the previous
+    exit reason is a known reason, the failure is allowlisted and its time ``failed_utc`` is usable and not after
+    ``now``. Bound to the incident's epoch and to the NY date of ``failed_utc`` (its session): an outcome delivered on a
+    later day carries a session that is already over."""
+    if not isinstance(facts, dict):
+        return None
+    reason = str(facts.get("previous_exit_reason") or "").strip().upper()
+    failure = str(facts.get("execution_failure") or "").strip().upper()
+    failed = _to_utc(facts.get("failed_utc"))
+    if reason not in KNOWN_REASONS or failure not in SELL_REVIEW_FAILURES or failed is None or failed > now:
+        return None
+    detail = str(facts.get("execution_detail") or "").strip()[:160]
+    decided = _to_utc(facts.get("previous_decision_utc"))
+    rid = facts.get("previous_research_id")
+    return {
+        "sell_review_session": ny_date_from_utc(failed),
+        "sell_review_requested_utc": _iso(failed),
+        "previous_exit_reason": reason,
+        "execution_failure": failure,
+        "execution_detail": detail,
+        "previous_research_id": str(rid) if rid else None,
+        "previous_decision_utc": _iso(decided) if decided is not None else None,
+        "epoch_id": inc.get("epoch_id"),
+    }
+
+
+def sell_review_status(incident: object, facts: object, now_utc: dt.datetime) -> tuple[dict | None, str]:
+    """(marker, "") when the incident carries a SELL re-review marker that may still drive a review now, else
+    (None, why). Valid only when: it is a well-formed marker of an allowlisted failure, bound to this incident's epoch,
+    its session is today's NY date (facts ny_date) and ``now`` is before today's regular close (facts
+    session_close_utc, from the exchange calendar, early closes included). RTH itself is checked by drive_decision."""
+    m = incident.get(SELL_REVIEW_KEY) if isinstance(incident, dict) else None
+    if m is None:
+        return None, "no SELL re-review pending"
+    if not isinstance(m, dict):
+        return None, "SELL re-review marker unreadable"
+    if m.get("previous_exit_reason") not in KNOWN_REASONS or m.get("execution_failure") not in SELL_REVIEW_FAILURES:
+        return None, "SELL re-review marker not of an allowlisted failure"
+    if m.get("epoch_id") != incident.get("epoch_id"):
+        return None, f"SELL re-review marker of epoch {m.get('epoch_id')!r}, incident epoch {incident.get('epoch_id')!r}"
+    facts = facts if isinstance(facts, dict) else {}
+    day = _ny_date(facts, now_utc)
+    if m.get("sell_review_session") != day:
+        return None, f"SELL re-review marker of session {m.get('sell_review_session')}, today is {day}"
+    now = _to_utc(now_utc)
+    close = _to_utc(facts.get("session_close_utc"))
+    if now is None or close is None:
+        return None, "today's session close unknown"
+    if now >= close:
+        return None, f"session closed at {_iso(close)}"
+    return copy.deepcopy(m), ""
+
+
+def sell_review_detail(marker: dict) -> str:
+    """Neutral event detail of a marker-driven re-review (reaches the model in the trigger snapshot). No prices."""
+    m = marker if isinstance(marker, dict) else {}
+    failure = m.get("execution_failure")
+    result = "order expired unfilled" if failure == SR_ORDER_EXPIRED_UNFILLED else f"no order: risk rejected: {m.get('execution_detail') or failure}"
+    when = m.get("previous_decision_utc") or m.get("sell_review_requested_utc")
+    return (
+        f"EXIT RE-REVIEW — previous SELL not executed. Original trigger: {m.get('previous_exit_reason')}. "
+        f"Previous AI decision: SELL at {when}. Execution result: {result}. "
+        "The original trigger has cleared; the position is still open. The previous SELL is historical context, "
+        "not an order authorization; decide SELL or HOLD on current information."
+    )
+
+
 def apply_event(incident: dict, event: IncidentEvent, now_utc: dt.datetime, cfg: object = None) -> IncidentResult:
     """Apply one event to an incident; the only way its state changes.  Never mutates ``incident``."""
     prev = incident.get("state") if isinstance(incident, dict) else None
@@ -511,6 +603,7 @@ def apply_event(incident: dict, event: IncidentEvent, now_utc: dt.datetime, cfg:
         inc["resolution"] = resolution
         inc["resolved_utc"] = _iso(now)
         inc["next_review_utc"] = None
+        inc.pop(SELL_REVIEW_KEY, None)
         inc["last_reason"] = f"resolved: {resolution}"
         return _result(prev_s, inc, True, inc["last_reason"])
 
@@ -557,6 +650,7 @@ def apply_event(incident: dict, event: IncidentEvent, now_utc: dt.datetime, cfg:
             note_hold = f"LLM HOLD #{inc['holds']}"
         inc["next_review_utc"] = _iso(now + dt.timedelta(seconds=c.hold_review_seconds))
         inc["state"] = target
+        inc.pop(SELL_REVIEW_KEY, None)
         note = f"{note_hold}; review after {inc['next_review_utc']}"
 
     elif kind == EV_ATTEMPT_FAILED:
@@ -568,6 +662,13 @@ def apply_event(incident: dict, event: IncidentEvent, now_utc: dt.datetime, cfg:
         if target == TRIGGERED:
             inc["next_review_utc"] = None
         note = f"attempt failed ({cause}){'' if counted else ', not counted'}"
+        marker = _make_sell_review(inc, event.sell_review, now) if cause == CAUSE_RISK_REJECTED and target in DUE_CAPABLE_STATES else None
+        if marker is not None and marker["execution_failure"] in SELL_REVIEW_RISK_FAILURES:
+            inc[SELL_REVIEW_KEY] = marker
+            note = f"{note}; SELL re-review pending ({marker['execution_failure']})"
+        elif event.sell_review is not None or event.clear_sell_review is True:
+            if inc.pop(SELL_REVIEW_KEY, None) is not None:
+                note = f"{note}; SELL re-review dropped"
 
     elif kind == EV_ORDER_ENDED:
         status = str(event.order_status or "").strip().upper()
@@ -590,6 +691,16 @@ def apply_event(incident: dict, event: IncidentEvent, now_utc: dt.datetime, cfg:
         inc["state"] = target
         if target == TRIGGERED:
             inc["next_review_utc"] = None
+        # a SELL row cleared any marker when it was created; only a desk-TTL zero-fill end (facts from the worker) of a
+        # counted cause sets one again, anything else leaves none
+        marker = None
+        if status in SELL_REVIEW_ORDER_STATUSES and str(event.cause or "").strip() == CAUSE_ORDER_ENDED and target in DUE_CAPABLE_STATES:
+            marker = _make_sell_review(inc, event.sell_review, now)
+        if marker is not None and marker["execution_failure"] == SR_ORDER_EXPIRED_UNFILLED:
+            inc[SELL_REVIEW_KEY] = marker
+            note = f"{note}; SELL re-review pending ({marker['execution_failure']})"
+        else:
+            inc.pop(SELL_REVIEW_KEY, None)
 
     elif kind == EV_PARTIAL_FILL:
         held = _shares(event.shares_held)
@@ -604,6 +715,8 @@ def apply_event(incident: dict, event: IncidentEvent, now_utc: dt.datetime, cfg:
         inc["state"] = target
         if target != ESCALATED:
             inc["next_review_utc"] = None
+        if kind == EV_SELL_ORDER_CREATED:
+            inc.pop(SELL_REVIEW_KEY, None)
 
     escalated = False
     if inc["state"] != ESCALATED and should_escalate(inc, now, c):
@@ -633,6 +746,7 @@ class DriveDecision:
     new_reasons: tuple[str, ...] = ()  # ENQUEUE_NEW_REASON: the reasons to enqueue
     open_new_incident: bool = False  # ENQUEUE_NEW_REASON with no open incident (none, or RESOLVED)
     inherit_reasons_by_date: dict = field(default_factory=dict)  # for new_incident() after a RESOLVED one
+    sell_review: dict | None = None  # REDRIVE driven by a valid SELL re-review marker while no reason is true (a copy)
 
 
 def _recorded_today(incident: dict | None, day: str) -> set[str]:
@@ -659,7 +773,9 @@ def drive_decision(incident: dict | None, facts: dict, now_utc: dt.datetime, cfg
     snapshot_age_seconds, active_desk_sell, broker_open_sell, pending_exit_event, kill_switch, drawdown_halt,
     lease_held, rth, session_id (unique per session instance, date-qualified), reasons_evaluated (True only when every
     reason could be evaluated, e.g. a mark price existed), and optionally drives_today and last_drive_utc (the incident's own counters are
-    used when absent; the larger count / later time wins)."""
+    used when absent; the larger count / later time wins). session_close_utc (today's regular close, early closes
+    included) is read only for a SELL re-review marker (sell_review_status): with no reason true and a valid marker the
+    incident is not resolved; in RTH it is re-driven under every gate below (DriveDecision.sell_review), else WAIT."""
     facts = facts if isinstance(facts, dict) else {}
     day = _ny_date(facts, now_utc)
 
@@ -720,11 +836,18 @@ def drive_decision(incident: dict | None, facts: dict, now_utc: dt.datetime, cfg
     if not _flag_false(facts, "pending_exit_event"):
         return DriveDecision(WAIT, "a POSITION_EXIT event is pending or processing (or unknown)", day)
 
+    sell_review: dict | None = None
     if not now_reasons:
         if facts.get("reasons_evaluated") is not True:
             # no reason true may just mean no mark price (common off-hours): never clear on that
             return DriveDecision(WAIT, "no exit reason true now, but the reasons were not evaluated (e.g. no mark)", day)
-        return DriveDecision(RESOLVE_CONDITION_CLEARED, "due for a re-drive but no exit reason is true now", day)
+        # a valid SELL re-review marker overrides ONLY this branch: no resolve, then every gate below as for a re-drive
+        sell_review, why = sell_review_status(incident, facts, now)
+        if sell_review is None:
+            note = "" if incident.get(SELL_REVIEW_KEY) is None else f" (SELL re-review marker dropped: {why})"
+            return DriveDecision(RESOLVE_CONDITION_CLEARED, f"due for a re-drive but no exit reason is true now{note}", day)
+        if facts.get("rth") is not True:
+            return DriveDecision(WAIT, "SELL re-review pending; it is driven in RTH only", day)
 
     # Rule 2 bounds.
     if not _flag_false(facts, "kill_switch"):
@@ -750,4 +873,12 @@ def drive_decision(incident: dict | None, facts: dict, now_utc: dt.datetime, cfg
             return DriveDecision(WAIT, f"already re-driven once in session {session}", day)
     else:
         return DriveDecision(WAIT, "RTH unknown", day)
+    if sell_review is not None:
+        return DriveDecision(
+            REDRIVE,
+            f"SELL re-review of {state} incident; previous {sell_review['previous_exit_reason']} SELL not executed "
+            f"({sell_review['execution_failure']}); no reason true now",
+            day,
+            sell_review=sell_review,
+        )
     return DriveDecision(REDRIVE, f"re-drive of {state} incident; reasons true now: {', '.join(now_reasons)}", day)

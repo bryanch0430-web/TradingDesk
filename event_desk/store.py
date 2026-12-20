@@ -4602,6 +4602,7 @@ class DeskStore:
             "drive_seq": int(r["drive_seq"] or 0),
             "last_drive_utc": r["last_drive_utc"],
             "last_redrive_session": drives.get("last_redrive_session"),
+            **({exit_incident.SELL_REVIEW_KEY: drives[exit_incident.SELL_REVIEW_KEY]} if exit_incident.SELL_REVIEW_KEY in drives else {}),
             "next_review_utc": r["next_review_utc"],
             "opened_utc": r["opened_utc"],
             "updated_utc": r["updated_utc"],
@@ -4627,6 +4628,9 @@ class DeskStore:
                     "by_date": inc.get("drives_by_date") or {},
                     "redrives_by_date": inc.get("redrives_by_date") or {},
                     "last_redrive_session": inc.get("last_redrive_session"),
+                    # the SELL re-review marker (exit_incident.SELL_REVIEW_KEY) is stored only while set: rows without it
+                    # are written exactly as before
+                    **({exit_incident.SELL_REVIEW_KEY: inc[exit_incident.SELL_REVIEW_KEY]} if inc.get(exit_incident.SELL_REVIEW_KEY) else {}),
                 }
             ),
             "last_drive_utc": inc.get("last_drive_utc"),
@@ -4811,6 +4815,7 @@ class DeskStore:
         cfg: object = None,
         open_new_incident: bool = False,
         inherit_reasons_by_date: dict | None = None,
+        record_reasons: bool = True,
     ) -> dict:
         """One drive of an exit incident, atomically: open the incident if needed, enqueue the POSITION_EXIT event(s)
         and record EV_DRIVE_RECORDED.
@@ -4838,7 +4843,9 @@ class DeskStore:
                 )
                 insert = True
             out["incident_id"] = inc["incident_id"]
-            reasons = tuple(code for code, _d, _p in drive)
+            # a SELL re-review re-drive (record_reasons False, redrive only) records no reason: its reason_code is the
+            # previous one, which is not true now and must not enter the per-date dedupe
+            reasons = tuple(code for code, _d, _p in drive) if (record_reasons or not redrive) else ()
             res = exit_incident.apply_event(
                 inc,
                 exit_incident.IncidentEvent(

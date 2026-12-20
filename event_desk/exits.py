@@ -545,6 +545,20 @@ def _drive_incident(
             {"event_id": eid, "symbol": sym, "reason_code": c, "detail": d, "redrive": True, "incident_id": out["incident_id"]}
             for eid, c, d in out["inserted"]
         ]
+    if decision.action == exit_incident.REDRIVE and lease_held and not triggered and isinstance(decision.sell_review, dict):
+        # SELL re-review (exit_incident.SELL_REVIEW_KEY): no reason is true now, the previous AI SELL was not executed for
+        # a retryable reason. The event carries the previous reason (model routing as for that reason) and neutral
+        # context; it records no reason on the incident and authorizes nothing (risk.py evaluates any SELL afresh).
+        m = decision.sell_review
+        code = str(m["previous_exit_reason"])
+        detail = exit_incident.sell_review_detail(m)
+        payload = {**payload_for(code, detail), "reason_codes": [code], "sell_review_retry": True, exit_incident.SELL_REVIEW_KEY: dict(m)}
+        out = store.record_exit_drive(drive=[(code, detail, payload)], redrive=True, record_reasons=False, **common)
+        iid = out["incident_id"]
+        return [
+            {"event_id": eid, "symbol": sym, "reason_code": c, "detail": d, "redrive": True, "incident_id": iid, "sell_review_retry": True}
+            for eid, c, d in out["inserted"]
+        ]
     if (
         inc is not None
         and lease_held
@@ -725,6 +739,7 @@ def _evaluate_positions(
         "lease_held": guards.get("lease_held") is True,
         "rth": sess["session"] == "RTH",
         "session_id": f"{sess['session']}:{sess.get('next_rth_date')}",
+        "session_close_utc": sess.get("rth_close_utc"),  # today's regular close (early closes included); None off days
     }
 
     for p in positions_list:

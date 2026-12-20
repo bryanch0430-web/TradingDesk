@@ -52,6 +52,16 @@ from event_desk.market_data import MarketDataService
 
 logger = logging.getLogger(__name__)
 
+# risk.py reject codes of an AI SELL that leave a SELL re-review marker on its exit incident (event_desk/exit_incident.py
+# SELL_REVIEW_KEY); every other rejection of a SELL drops the marker.
+SELL_REVIEW_RISK_CODES = {
+    risk.REJECT_SPREAD_TOO_WIDE: exit_incident.SR_SPREAD_TOO_WIDE,
+    risk.REJECT_QUOTE_STALE: exit_incident.SR_QUOTE_STALE,
+    risk.REJECT_QUOTE_UNAVAILABLE: exit_incident.SR_QUOTE_UNAVAILABLE,
+    risk.REJECT_QUOTE_NOT_LIVE: exit_incident.SR_QUOTE_UNAVAILABLE,
+    risk.REJECT_PROPOSAL_EXPIRED: exit_incident.SR_PROPOSAL_EXPIRED,
+}
+
 BACKFILL_CLOSE_SNAPSHOT_MAX_AGE_S = 120  # §5.13: a close order is never sized from an older or disconnected snapshot
 BACKFILL_CLOSE_REASON = "BACKFILL_CLOSE"
 BACKFILL_CLOSE_STUCK_GRACE_S = 60  # a close order still PENDING_SEND this long after creation never got a submit status
@@ -1012,8 +1022,11 @@ class DeskWorker:
                 exit_incident.EV_ATTEMPT_FAILED, cause=self._non_counting_cause(snap) or exit_incident.CAUSE_RESEARCH_FAILED
             )
         elif "SELL" in acts:
-            cause = self._non_counting_cause(snap) or exit_incident.CAUSE_RISK_REJECTED
-            ev = exit_incident.IncidentEvent(exit_incident.EV_ATTEMPT_FAILED, cause=cause)
+            non_counting = self._non_counting_cause(snap)
+            cause = non_counting or exit_incident.CAUSE_RISK_REJECTED
+            # an AI SELL not executed: a retryable risk rejection sets the SELL re-review marker, any other drops it
+            review = self._sell_review_from_risk(event, research, risk_out, sym) if non_counting is None else None
+            ev = exit_incident.IncidentEvent(exit_incident.EV_ATTEMPT_FAILED, cause=cause, sell_review=review, clear_sell_review=review is None)
         elif "HOLD" in acts:
             # a HOLD that carried an accepted holding-period update is not counted in `holds` (the time reason it
             # answered is no longer true; it must not escalate the incident)
@@ -1021,6 +1034,62 @@ class DeskWorker:
         else:  # neither SELL nor HOLD for the symbol
             ev = exit_incident.IncidentEvent(exit_incident.EV_ATTEMPT_FAILED, cause=exit_incident.CAUSE_RESEARCH_FAILED)
         self._move_incident(iid, ev)
+
+    def _sell_review_from_risk(self, event: dict, research: dict, risk_out: dict, sym: str) -> dict | None:
+        """The SELL re-review facts when EVERY rejected SELL risk check of ``sym`` in this run carries an allowlisted
+        structured code (SELL_REVIEW_RISK_CODES); None otherwise (no check, an uncoded or a non-retryable rejection)."""
+        checks = [
+            rk
+            for rk in (risk_out.get("risk_checks") or [])
+            if str(rk.get("symbol") or "").upper() == sym and str(rk.get("action") or "").upper() == "SELL" and not rk.get("approved")
+        ]
+        if not checks or any(rk.get("reject_code") not in SELL_REVIEW_RISK_CODES for rk in checks):
+            return None
+        last = checks[-1]
+        return {
+            "previous_exit_reason": llm.exit_reason_of(event),
+            "execution_failure": SELL_REVIEW_RISK_CODES[last["reject_code"]],
+            "execution_detail": str(last.get("reject_detail") or last["reject_code"]),
+            "previous_research_id": research.get("research_id"),
+            "previous_decision_utc": research.get("completed_utc") or research.get("started_utc"),
+            "failed_utc": self.clock(),  # the rejection is this run's: its NY date is the marker's session
+        }
+
+    def _sell_review_from_order(self, inc: dict, order: dict) -> dict | None:
+        """The SELL re-review facts of a desk SELL that ended CANCELLED / EXPIRED by the desk's own TTL cancel with
+        nothing filled; None for anything else (manual / broker cancel, RECONCILE_NOT_FOUND, REJECTED, BLOCKED, any fill,
+        a status still pending). The previous exit reason is that of the event the order's own research answered (never
+        the incident's latest event, which a later drive may have replaced); the marker's session is the NY date the
+        order ended, not the date this outcome is delivered. Anything unreadable: None."""
+        if str(order.get("action") or "").upper() != "SELL" or str(order.get("status") or "") not in exit_incident.SELL_REVIEW_ORDER_STATUSES:
+            return None
+        if order.get("cancel_reason") != ibkr.CANCEL_REASON_EXPIRED:
+            return None
+        filled = order.get("filled_qty")
+        if not isinstance(filled, int) or isinstance(filled, bool) or filled != 0:
+            return None  # unknown or any fill: no marker (never raises, so the ORDER_ENDED itself is always delivered)
+        ended = order.get("terminal_confirmed_utc") or order.get("completed_utc")
+        if not ended or not order.get("research_id"):
+            return None
+        try:
+            detail = self.store.get_research_detail(str(order["research_id"]))
+        except Exception:
+            logger.exception("exit incident %s: research of %s unreadable; no SELL re-review", inc.get("incident_id"), order.get("order_ref"))
+            return None
+        ev = (detail or {}).get("event")
+        if not isinstance(ev, dict) or ev.get("event_type") != "POSITION_EXIT":
+            return None
+        reason = llm.exit_reason_of(ev)
+        if not reason:
+            return None
+        return {
+            "previous_exit_reason": reason,
+            "execution_failure": exit_incident.SR_ORDER_EXPIRED_UNFILLED,
+            "execution_detail": "order expired unfilled",
+            "previous_research_id": order.get("research_id"),
+            "previous_decision_utc": (detail or {}).get("completed_utc") or order.get("created_utc"),
+            "failed_utc": ended,
+        }
 
     # ------------------------------------------------------------------ plan update from an AI HOLD on a time exit
     def _plan_update_ignored(self, sym: str, event: dict, why: str) -> dict:
@@ -1292,7 +1361,10 @@ class DeskWorker:
                             continue  # the snapshot may not show the end of this order yet
                         st = "CANCELLED" if status == "RECONCILE_NOT_FOUND" else status
                         cause = None if st == "FILLED" else (self._non_counting_cause(snap) or exit_incident.CAUSE_ORDER_ENDED)
-                        ended_ev = exit_incident.IncidentEvent(exit_incident.EV_ORDER_ENDED, order_status=st, shares_held=held, cause=cause)
+                        review = self._sell_review_from_order(inc, o) if cause == exit_incident.CAUSE_ORDER_ENDED and held > 0 else None
+                        ended_ev = exit_incident.IncidentEvent(
+                            exit_incident.EV_ORDER_ENDED, order_status=st, shares_held=held, cause=cause, sell_review=review
+                        )
                         # applied only if the incident still names this order (a newer SELL may have replaced it since
                         # the read above); checked inside the store's transaction
                         self._move_incident(iid, ended_ev, expected_last_order_ref=ref)

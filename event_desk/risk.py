@@ -50,6 +50,16 @@ INTRADAY_MAX_QUOTE_AGE_S = 15
 INTRADAY_LIMIT_SLIPPAGE_BPS = 25
 INTRADAY_CANCEL_AFTER_S = 90
 
+# Structured codes of some rejections: a risk check dict in the output carries "reject_code" (and an English
+# "reject_detail") next to its unchanged Chinese "reasons"; neither is persisted (the risk_checks table has no column for
+# them). The worker maps only the retryable ones to a SELL re-review marker (event_desk/exit_incident.py).
+REJECT_SPREAD_TOO_WIDE = "SPREAD_TOO_WIDE"
+REJECT_QUOTE_STALE = "QUOTE_STALE"
+REJECT_QUOTE_UNAVAILABLE = "QUOTE_UNAVAILABLE"
+REJECT_QUOTE_NOT_LIVE = "QUOTE_NOT_LIVE"
+REJECT_PROPOSAL_EXPIRED = "PROPOSAL_TTL_EXPIRED"
+REJECT_SELL_REVIEW_SESSION_CLOSED = "SELL_REVIEW_SESSION_CLOSED"
+
 
 def _dec(val) -> Decimal:
     return Decimal(str(val))
@@ -214,6 +224,23 @@ def revalidation_expiry_reason(event: dict, now_utc: dt.datetime, max_age_h: int
     return None
 
 
+def sell_review_session_refusal(event: dict, session_name: str, now_utc: dt.datetime) -> str | None:
+    """A POSITION_EXIT event driven by a SELL re-review marker (payload sell_review_retry) may produce a SELL only in the
+    RTH of the marker's own NY session; outside it the SELL is refused (never sent as NEXT_SESSION_MOO). None otherwise."""
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    if payload.get("sell_review_retry") is not True:
+        return None
+    marker = payload.get("sell_review_pending") if isinstance(payload.get("sell_review_pending"), dict) else {}
+    today = now_utc.astimezone(settings.NY).date().isoformat()
+    session = marker.get("sell_review_session")
+    if session_name == "RTH" and session == today:
+        return None
+    return (
+        f"出場重審 (sell_review_retry) 只可於標記當日 ({session}) 正常交易時段送單；"
+        f"現為 {session_name} (紐約 {today})，不送單，亦不轉為開盤單"
+    )
+
+
 def evaluate_and_reserve(
     *,
     research_run: dict,
@@ -273,7 +300,9 @@ def evaluate_and_reserve(
     else:
         effective_source = str(source_mode or "")
 
-    def record_reject(sym: str, act: str, policy: str, status: str, reasons: list[str], quote_snap=None, acct_snap=None) -> None:
+    def record_reject(
+        sym: str, act: str, policy: str, status: str, reasons: list[str], quote_snap=None, acct_snap=None, *, code=None, detail=None
+    ) -> None:
         rk = {
             "risk_id": store_mod.new_id("risk"),
             "research_id": research_id,
@@ -296,6 +325,9 @@ def evaluate_and_reserve(
             "expires_utc": None,
         }
         store.record_risk_check(rk)
+        if code is not None:  # output only (not persisted); added after the row is written
+            rk["reject_code"] = code
+            rk["reject_detail"] = detail or code
         results["risk_checks"].append(rk)
 
     if research_run["status"] != "OK":
@@ -364,6 +396,14 @@ def evaluate_and_reserve(
             policy = "INTRADAY_LMT" if session_name == "RTH" else "NEXT_SESSION_MOO"
         else:
             policy = "INTRADAY_LMT" if session_name == "RTH" else "NEXT_SESSION_MOO"
+
+        if act == "SELL" and trigger_type == "POSITION_EXIT":
+            # a SELL re-review decision consumed outside its session's RTH (session-close race) never becomes an order
+            sr_msg = sell_review_session_refusal(event, session_name, now_utc)
+            if sr_msg is not None:
+                sr_detail = "SELL re-review outside its RTH session"
+                record_reject(sym, act, policy, "EXPIRED", [sr_msg], code=REJECT_SELL_REVIEW_SESSION_CLOSED, detail=sr_detail)
+                continue
 
         if act != "SELL" and _reconciliation_lock_set(store):
             # RECONCILIATION_REQUIRED: every BUY is refused here, before any deferral (none is queued for later)
@@ -560,7 +600,16 @@ def evaluate_and_reserve(
             decided_at = settings.parse_utc(research_run.get("completed_utc") or research_run["started_utc"])
             prop_age = (now_utc - decided_at).total_seconds()
             if prop_age > proposal_ttl:
-                record_reject(sym, act, policy, "EXPIRED", [f"盤中提案已過期 ({prop_age:.0f}s > {proposal_ttl}s)"], acct_snap=acct_snap)
+                record_reject(
+                    sym,
+                    act,
+                    policy,
+                    "EXPIRED",
+                    [f"盤中提案已過期 ({prop_age:.0f}s > {proposal_ttl}s)"],
+                    acct_snap=acct_snap,
+                    code=REJECT_PROPOSAL_EXPIRED,
+                    detail=f"proposal expired ({prop_age:.0f}s > {proposal_ttl}s)",
+                )
                 continue
 
             q = market_data.get_quote(sym, now_utc, is_replay=is_replay)
@@ -574,6 +623,8 @@ def evaluate_and_reserve(
                     [q.unavailable_reason or "無有效即時報價，禁止送單（不以昨收代替）"],
                     quote_snap=quote_snap,
                     acct_snap=acct_snap,
+                    code=REJECT_QUOTE_UNAVAILABLE,
+                    detail="no live quote",
                 )
                 continue
             # Phase 4 item 5: a BUY needs a LIVE-tagged quote (FROZEN / DELAYED / UNKNOWN / untagged refused). BUY only:
@@ -589,6 +640,8 @@ def evaluate_and_reserve(
                     [f"QUOTE_NOT_LIVE: BUY 需要 LIVE 即時報價，{getattr(q, 'source', '?')} 報價為 {fresh_txt}，拒絕（不以延遲/凍結報價代替）"],
                     quote_snap=quote_snap,
                     acct_snap=acct_snap,
+                    code=REJECT_QUOTE_NOT_LIVE,
+                    detail=f"quote not live ({fresh_txt})",
                 )
                 continue
 
@@ -602,11 +655,14 @@ def evaluate_and_reserve(
                     [f"報價已過期 ({q_age:.1f}s > {max_quote_age}s)，禁止送單"],
                     quote_snap=quote_snap,
                     acct_snap=acct_snap,
+                    code=REJECT_QUOTE_STALE,
+                    detail=f"quote stale ({q_age:.1f}s > {max_quote_age}s)",
                 )
                 continue
 
             sp_bps = q.spread_bps()
             if sp_bps is None or sp_bps > max_spread_bps:
+                sp_txt = sp_bps.quantize(Decimal("0.01")) if sp_bps is not None else "N/A"
                 record_reject(
                     sym,
                     act,
@@ -615,6 +671,8 @@ def evaluate_and_reserve(
                     [f"買賣價差過大 ({sp_bps.quantize(Decimal('0.01')) if sp_bps is not None else 'N/A'} bps > {max_spread_bps} bps)"],
                     quote_snap=quote_snap,
                     acct_snap=acct_snap,
+                    code=REJECT_SPREAD_TOO_WIDE,
+                    detail=f"spread {sp_txt} bps > {max_spread_bps} bps",
                 )
                 continue
 
