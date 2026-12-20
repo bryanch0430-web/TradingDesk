@@ -1,5 +1,6 @@
 import { num, signed, pct, tone, show, formatTaipei, formatDuration, formatMonthDay } from '../../format.js'
-import { BACKFILL_LABEL, reasonText, tradeStatusView } from '../../labels.js'
+import { reasonText, tradeStatusView } from '../../labels.js'
+import { simulatedRowLabel } from './ledgerView.js'
 import Chip from '../../components/Chip.jsx'
 import TableScroll from '../../components/TableScroll.jsx'
 
@@ -64,7 +65,7 @@ export default function TradesTable({ items, onOpenTrade }) {
                   <Chip tone={tradeStatusView(t).tone} role={tradeStatusView(t).running ? 'status' : undefined}>
                     {tradeStatusView(t).label}
                   </Chip>
-                  {t.backfill && <Chip tone="caution">{BACKFILL_LABEL}</Chip>}
+                  {simulatedRowLabel(t) && <Chip tone="caution">{simulatedRowLabel(t)}</Chip>}
                   {reasonSummary && <div className="muted">{reasonSummary}</div>}
                 </td>
                 <td className="num">{formatQty(t)}</td>

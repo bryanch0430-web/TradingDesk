@@ -288,6 +288,25 @@ export const BACKFILL_NOTE = '含 AI 模擬補登；與 IBKR 帳戶淨值不同'
 export const DECISION_SIM = '決策詳情（模擬）'
 export const BACKFILL_TRIGGER_SOURCE = 'downtime_backfill'
 
+// Ledger switch of the 交易紀錄 tab (the API's ?ledger= values; OBSERVED is the API default).
+export const LEDGER_OBSERVED = 'OBSERVED_STRATEGY_LEDGER'
+export const LEDGER_COUNTERFACTUAL = 'COUNTERFACTUAL_LEDGER'
+export const LEDGER_SWITCH_LABEL = '帳本'
+export const LEDGER_OPTIONS = [
+  { value: LEDGER_OBSERVED, label: '實際成交', title: '只含實際成交' },
+  { value: LEDGER_COUNTERFACTUAL, label: '含 AI 模擬', title: '實際成交加上系統關閉期間已套用的 AI 模擬平倉' },
+]
+
+// Reasons the API gives for a simulated downtime exit it did NOT count in COUNTERFACTUAL_LEDGER (event_desk/ledger.py).
+// SIMULATED_EXIT_NOT_APPLIED is left out on purpose: those rows never became a simulated exit (a real exit was
+// recorded or is still working), so they are not "missing" simulated closes.
+export const SIMULATED_EXCLUSION_LABELS = {
+  DECISION_UTC_MISSING: '缺少決策時間',
+  DECISION_UTC_AFTER_FILL_UTC: '決策時間晚於成交時間',
+  BAD_SIMULATED_ROW_VALUES: '模擬資料不完整',
+}
+export const simulatedExcludedNote = (n, parts) => `另有 ${n} 筆 AI 模擬平倉未計入：${parts}`
+
 /** True for a research run of the downtime backfill (a simulation at a past moment, never a live decision). */
 export function isBackfillDecision(d) {
   return Boolean(d && (d.trigger_source === BACKFILL_TRIGGER_SOURCE || d.is_backfill === true))

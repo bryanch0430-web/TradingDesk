@@ -174,6 +174,21 @@ test('labels export exact backfill copy', async () => {
   assert.equal(m.DECISION_SIM, '決策詳情（模擬）')
 })
 
+test('labels export the trades ledger switch copy and API values', async () => {
+  const m = await import('../src/labels.js')
+  assert.equal(m.LEDGER_OBSERVED, 'OBSERVED_STRATEGY_LEDGER')
+  assert.equal(m.LEDGER_COUNTERFACTUAL, 'COUNTERFACTUAL_LEDGER')
+  assert.deepEqual(m.LEDGER_OPTIONS.map((o) => [o.value, o.label]), [
+    ['OBSERVED_STRATEGY_LEDGER', '實際成交'],
+    ['COUNTERFACTUAL_LEDGER', '含 AI 模擬'],
+  ])
+  assert.deepEqual(Object.keys(m.SIMULATED_EXCLUSION_LABELS).sort(), [
+    'BAD_SIMULATED_ROW_VALUES',
+    'DECISION_UTC_AFTER_FILL_UTC',
+    'DECISION_UTC_MISSING',
+  ])
+})
+
 // ---- final review R30: downtime backfill shown distinctly outside 交易紀錄 ----
 
 test('exitReasonText maps exit rule codes to Chinese and keeps the code', async () => {

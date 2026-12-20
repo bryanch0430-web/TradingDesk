@@ -11,6 +11,7 @@ import { LevelLegend } from '../chart/LevelLines.jsx'
 import { tradeLevelLines } from '../chart/levelLines.js'
 import DecisionDetail from '../decisions/DecisionDetail.jsx'
 import { buildTimeline } from './timeline.js'
+import { simulatedRowLabel, tradeDetailUrl } from './ledgerView.js'
 
 const EMPTY_ARRAY = []
 const EMPTY_SET = new Set()
@@ -69,7 +70,7 @@ function formatQty(trade) {
   return num(trade.bought_qty)
 }
 
-export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpenDecision }) {
+export default function TradeModal({ tradeId, ledger, autoRefresh = true, onClose, onOpenDecision }) {
   const titleId = useId()
   const dialogRef = useRef(null)
   const closeBtnRef = useRef(null)
@@ -86,7 +87,8 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
     keys: expandedKeys.includes(key) ? expandedKeys.filter((k) => k !== key) : [...expandedKeys, key],
   })
 
-  const url = tradeId ? `/api/desk/trades/${encodeURIComponent(tradeId)}` : null
+  // Same ledger as the list: a simulated row must not open with its actual-fills-only figures.
+  const url = tradeDetailUrl(tradeId, ledger)
   const [pollMs, setPollMs] = useState(0)
   const detail = useFetch(url, { pollMs, enabled: Boolean(autoRefresh && url) })
 
@@ -263,6 +265,7 @@ export default function TradeModal({ tradeId, autoRefresh = true, onClose, onOpe
                 <Chip tone={tradeStatusView(trade).tone} role={tradeStatusView(trade).running ? 'status' : undefined}>
                   {tradeStatusView(trade).label}
                 </Chip>
+                {simulatedRowLabel(trade) && <Chip tone="caution">{simulatedRowLabel(trade)}</Chip>}
                 <span className="muted" aria-hidden="true">·</span>
                 <span className={`num ${tone(trade.pnl_usd)}`}>
                   {formatPnlSummary(trade.pnl_usd, trade.pnl_pct)}

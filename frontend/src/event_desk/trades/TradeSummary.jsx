@@ -14,7 +14,7 @@ function formatMoneyWithPct(usd, pctVal) {
   return p === '—' ? `USD ${s}` : `USD ${s} (${p})`
 }
 
-export default function TradeSummary({ summary }) {
+export default function TradeSummary({ summary, counterfactual = false, excludedLine = null }) {
   if (!summary || typeof summary !== 'object') return null
 
   const reasons = Array.isArray(summary.reasons) ? summary.reasons.filter(Boolean) : []
@@ -56,7 +56,8 @@ export default function TradeSummary({ summary }) {
         />
       </div>
       <p className="muted">不含利息、股息・未扣佣金</p>
-      {summary.includes_backfill === true && <p className="muted">{BACKFILL_NOTE}</p>}
+      {(counterfactual || summary.includes_backfill === true) && <p className="muted">{BACKFILL_NOTE}</p>}
+      {excludedLine && <p className="muted">{excludedLine}</p>}
       {reasons.length > 0 && (
         <p className="muted">
           備註：{reasons.map((code) => reasonText(code)).join('；')}
