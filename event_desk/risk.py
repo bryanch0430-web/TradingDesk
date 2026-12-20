@@ -45,7 +45,10 @@ from event_desk.market_data import MarketDataService
 TICK = Decimal("0.01")
 
 # Defaults of the [intraday] keys the INTRADAY_LMT policy reads (also used by the worker's §5.13 backfill close).
-INTRADAY_MAX_SPREAD_BPS = 50
+INTRADAY_MAX_SPREAD_BPS = 50  # BUY
+# SELL (fix C, 2026-12-20): every desk SELL reduces a long, and its limit (bid less the collar) is only a floor, so a
+# wider single-venue (IEX) quote does not make it sell worse; above this cap the quote is treated as broken
+INTRADAY_SELL_MAX_SPREAD_BPS = 150
 INTRADAY_MAX_QUOTE_AGE_S = 15
 INTRADAY_LIMIT_SLIPPAGE_BPS = 25
 INTRADAY_CANCEL_AFTER_S = 90
@@ -269,6 +272,7 @@ def evaluate_and_reserve(
     max_drawdown_pct = int(exec_cfg.get("max_drawdown_pct", 30))
 
     max_spread_bps = Decimal(str(intraday_cfg.get("max_spread_bps", INTRADAY_MAX_SPREAD_BPS)))
+    sell_max_spread_bps = Decimal(str(intraday_cfg.get("sell_max_spread_bps", INTRADAY_SELL_MAX_SPREAD_BPS)))
     max_quote_age = int(intraday_cfg.get("max_quote_age_seconds", INTRADAY_MAX_QUOTE_AGE_S))
     proposal_ttl = int(intraday_cfg.get("proposal_ttl_seconds", 60))
     slippage_bps = int(intraday_cfg.get("limit_slippage_bps", INTRADAY_LIMIT_SLIPPAGE_BPS))
@@ -661,18 +665,19 @@ def evaluate_and_reserve(
                 continue
 
             sp_bps = q.spread_bps()
-            if sp_bps is None or sp_bps > max_spread_bps:
+            spread_cap = sell_max_spread_bps if act == "SELL" else max_spread_bps  # fix C; anything else: the BUY cap
+            if sp_bps is None or sp_bps > spread_cap:
                 sp_txt = sp_bps.quantize(Decimal("0.01")) if sp_bps is not None else "N/A"
                 record_reject(
                     sym,
                     act,
                     policy,
                     "REJECTED",
-                    [f"買賣價差過大 ({sp_bps.quantize(Decimal('0.01')) if sp_bps is not None else 'N/A'} bps > {max_spread_bps} bps)"],
+                    [f"買賣價差過大 ({sp_txt} bps > {spread_cap} bps)"],
                     quote_snap=quote_snap,
                     acct_snap=acct_snap,
                     code=REJECT_SPREAD_TOO_WIDE,
-                    detail=f"spread {sp_txt} bps > {max_spread_bps} bps",
+                    detail=f"spread {sp_txt} bps > {spread_cap} bps",
                 )
                 continue
 

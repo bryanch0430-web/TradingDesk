@@ -52,6 +52,9 @@ class Desk:
         self.cfg["profitability"]["eod_exit_minutes_before_close"] = 0
         self.cfg["profitability"]["default_take_profit_pct"] = 12.0
         self.cfg["exit_incidents"] = dict(incident)
+        # fix C raised the SELL spread cap to 150 bps; these tests replay the 12-18 LABU rejection (58.51 bps) under
+        # the cap it met then
+        self.cfg.setdefault("intraday", {})["sell_max_spread_bps"] = 50
         self.clock = lg._Clock(start)
         self.bidask = WIDE
         self.qty: str | None = "10"
@@ -671,7 +674,9 @@ def test_a_non_retryable_failure_on_a_marker_review_drops_the_marker(desk, case)
 
 
 def _risk(tmp_path, st, *, quote, started_s=0, cfg=None):
-    cfg = cfg or lg._cfg()
+    if cfg is None:
+        cfg = lg._cfg()
+        cfg.setdefault("intraday", {})["sell_max_spread_bps"] = 50  # the pre-fix-C SELL cap (the 12-18 LABU rejection)
     now = dt.datetime(2026, 12, 18, 18, 0, tzinfo=UTC)
     snap = lg._snap(now)
     snap["positions"] = [{"symbol": SYM, "quantity": "10", "avg_cost": "100", "sec_type": "STK"}]

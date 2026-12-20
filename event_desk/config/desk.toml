@@ -86,7 +86,9 @@ new_position_cutoff_minutes = 30  # Phase 3: no new BUY in the last N minutes be
                               # a negative or non-numeric value is logged as an ERROR and refuses every BUY (the desk still loads).
 
 [intraday]
-max_spread_bps = 50           # max (ask - bid) / mid in bps allowed for intraday marketable limit orders
+max_spread_bps = 50           # max (ask - bid) / mid in bps allowed for intraday marketable limit orders (BUY)
+# sell_max_spread_bps = 150   # the same cap for SELLs; default 150 (risk.INTRADAY_SELL_MAX_SPREAD_BPS). Each SELL
+#                             # reduces a long and its limit is a floor; wider = broken quote. Uncomment to change.
 max_quote_age_seconds = 15    # quote older than this is rejected; never falls back to yesterday's close
 proposal_ttl_seconds = 60     # AI decision older than this is expired for intraday execution
 limit_slippage_bps = 25       # collar added to ask (BUY) or subtracted from bid (SELL)
