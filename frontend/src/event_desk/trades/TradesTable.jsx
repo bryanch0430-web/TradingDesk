@@ -19,7 +19,7 @@ function formatQty(t) {
   return num(t.bought_qty)
 }
 
-export default function TradesTable({ items, onOpenTrade }) {
+export default function TradesTable({ items, onOpenTrade, onLocateChart }) {
   if (!Array.isArray(items) || items.length === 0) return null
 
   return (
@@ -27,8 +27,8 @@ export default function TradesTable({ items, onOpenTrade }) {
       <table className="wl">
         <thead>
           <tr>
+            <th>ETF</th>
             <th>開倉 (台北)</th>
-            <th>標的</th>
             <th>狀態</th>
             <th className="num">股數</th>
             <th className="num">進場均價</th>
@@ -50,17 +50,38 @@ export default function TradesTable({ items, onOpenTrade }) {
               ? formatMonthDay(t.mark_date)
               : null
             return (
-              <tr key={t.trade_id || `${t.symbol || 'trade'}-${t.opened_utc || idx}`}>
-                <td className="nowrap">
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() => t.trade_id && onOpenTrade?.(t.trade_id)}
-                  >
-                    {formatTaipei(t.opened_utc)}
-                  </button>
+              <tr
+                key={t.trade_id || `${t.symbol || 'trade'}-${t.opened_utc || idx}`}
+                className={t.trade_id ? 'row-clickable' : undefined}
+                tabIndex={t.trade_id ? 0 : undefined}
+                title={t.trade_id ? '開啟交易詳情' : undefined}
+                onClick={() => t.trade_id && onOpenTrade?.(t.trade_id)}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget || !t.trade_id) return
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onOpenTrade?.(t.trade_id)
+                  }
+                }}
+              >
+                <td>
+                  {onLocateChart && t.symbol ? (
+                    <button
+                      type="button"
+                      className="link-btn"
+                      title="在 K 線圖查看"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onLocateChart({ symbol: t.symbol })
+                      }}
+                    >
+                      <b>{t.symbol}</b>
+                    </button>
+                  ) : (
+                    <b>{show(t.symbol)}</b>
+                  )}
                 </td>
-                <td><b>{show(t.symbol)}</b></td>
+                <td className="nowrap">{formatTaipei(t.opened_utc)}</td>
                 <td>
                   <Chip tone={tradeStatusView(t).tone} role={tradeStatusView(t).running ? 'status' : undefined}>
                     {tradeStatusView(t).label}

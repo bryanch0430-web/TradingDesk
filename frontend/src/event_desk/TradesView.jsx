@@ -24,6 +24,7 @@ export default function TradesView({
   onOpenTrade,
   onCloseTrade,
   onOpenDecision,
+  onLocateChart,
 }) {
   // The last choice is kept in this browser (localStorage); 實際成交 when nothing valid is stored.
   const [ledger, setLedgerState] = useState(storedLedger)
@@ -39,6 +40,8 @@ export default function TradesView({
   // What the payload says it is, not the switch: a stale answer never gets the simulation notes.
   const counterfactual = d?.counterfactual === true
   const excludedLine = counterfactual ? simulatedExcludedLine(d?.excluded_counts) : null
+  const guard = d?.release_guard
+  const guardNote = guard && Number(guard.hidden_trade_count) > 0 && guard.note ? guard.note : null
 
   return (
     <>
@@ -74,12 +77,17 @@ export default function TradesView({
         >
           {d && (
             <>
+              {guardNote && (
+                <div className="notice strong" role="status">
+                  {guardNote}（合計只含可見列）
+                </div>
+              )}
               <TradeSummary
                 summary={d.summary}
                 counterfactual={counterfactual}
                 excludedLine={excludedLine}
               />
-              <TradesTable items={items} onOpenTrade={onOpenTrade} />
+              <TradesTable items={items} onOpenTrade={onOpenTrade} onLocateChart={onLocateChart} />
             </>
           )}
         </StateBlock>

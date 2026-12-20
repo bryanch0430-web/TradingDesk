@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { num, signed, pct, tone, show, formatTaipei, formatTaipeiTime, formatMonthDay } from '../../format.js'
 import { BACKFILL_NOTE, reasonText } from '../../labels.js'
 import useElementWidth from '../../useElementWidth.js'
@@ -6,7 +6,15 @@ import SyncStatus from '../../components/SyncStatus.jsx'
 import StateBlock from '../../components/StateBlock.jsx'
 import KpiTile from '../../components/KpiTile.jsx'
 import TableScroll from '../../components/TableScroll.jsx'
-import { mergeDailyRows, buildDailyChartBars } from './dailyRows.js'
+import {
+  mergeDailyRows,
+  buildDailyChartBars,
+  chartExtremes,
+  chartSlots,
+  hasAnyTradePnl,
+  stepSlot,
+  xTickIndices,
+} from './dailyRows.js'
 
 const TRADE_SUBTITLE = '僅計交易・不含利息・未扣佣金'
 
@@ -37,27 +45,69 @@ function numToneClass(v) {
   return t ? `num ${t}` : 'num'
 }
 
-function chartBarTitle(r) {
-  const dateText = show(r.date)
+function readoutParts(r) {
+  if (!r) return null
   const usdText = signed(r.tradePnlUsd)
-  if (usdText === '—') {
-    const reason = formatReasons(r.reasons)
-    return reason ? `${dateText}: — (${reason})` : `${dateText}: —`
-  }
+  if (usdText === '—') return { date: show(r.date), value: '—', tone: '', note: formatReasons(r.reasons) }
   const pctText = pct(r.tradePnlPct, { sign: true })
-  return pctText === '—' ? `${dateText}: USD ${usdText}` : `${dateText}: USD ${usdText} (${pctText})`
+  return {
+    date: show(r.date),
+    value: pctText === '—' ? `USD ${usdText}` : `USD ${usdText} (${pctText})`,
+    tone: tone(r.tradePnlUsd),
+    note: '',
+  }
 }
+
+const CHART_H = 150
+const PAD_L = 84
+const PAD_R = 8
+const PAD_T = 10
+const PAD_B = 22
+const LABEL_GAP = 13
 
 function DailyPnlChartInner({ items }) {
   const measureRef = useRef(null)
   const W = useElementWidth(measureRef)
+  const [selected, setSelected] = useState(null)
+  const [hovered, setHovered] = useState(null)
   const { count, maxAbs, bars } = buildDailyChartBars(items)
-  const H = 120
-  const PAD_X = 8
-  const midY = H / 2
-  const plotW = Math.max(1, W - PAD_X * 2)
+  const slots = chartSlots(items)
+  const { maxBar, minBar } = chartExtremes(bars)
+  const H = CHART_H
+  const plotBottom = H - PAD_B
+  const midY = (PAD_T + plotBottom) / 2
+  const half = midY - PAD_T
+  const plotW = Math.max(1, W - PAD_L - PAD_R)
   const step = plotW / count
   const barW = Math.max(1, step * 0.7)
+  // pixel scaling only: a bar's height is its share of the largest absolute value
+  const barGeom = (value) => {
+    const barH = Math.max(2, (Math.abs(value) / maxAbs) * half)
+    return { barH, y: value >= 0 ? midY - barH : midY }
+  }
+  const slotX = (i) => PAD_L + i * step
+  const sel = selected != null && selected < count ? selected : null
+  const shownIdx = hovered != null && hovered < count ? hovered : sel != null ? sel : count - 1
+  const readout = readoutParts(slots[shownIdx])
+
+  const yTicks = [{ key: 'zero', y: midY, text: '0' }]
+  if (maxBar) {
+    const top = barGeom(maxBar.value).y
+    yTicks.push({ key: 'max', y: Math.min(top, midY - LABEL_GAP), lineY: top, text: signed(maxBar.row.tradePnlUsd) })
+  }
+  if (minBar) {
+    const g = barGeom(minBar.value)
+    const bottom = g.y + g.barH
+    yTicks.push({ key: 'min', y: Math.max(bottom, midY + LABEL_GAP), lineY: bottom, text: signed(minBar.row.tradePnlUsd) })
+  }
+
+  const onKeyDown = (e) => {
+    const next = stepSlot(sel, e.key, count)
+    if (next === null) return
+    e.preventDefault()
+    setHovered(null)
+    setSelected(next)
+  }
 
   return (
     <div className="pnl-chart-wrap">
@@ -67,32 +117,75 @@ function DailyPnlChartInner({ items }) {
             width={W}
             height={H}
             viewBox={`0 0 ${W} ${H}`}
-            className="pnl-svg"
-            role="img"
-            aria-label={`每日交易損益，最近 ${count} 天`}
+            className="pnl-svg pnl-chart-interactive"
+            tabIndex={0}
+            aria-label={`每日交易損益，最近 ${count} 天；以左右鍵選擇日期`}
+            onKeyDown={onKeyDown}
+            onFocus={() => { if (sel === null) setSelected(count - 1) }}
+            onMouseLeave={() => setHovered(null)}
           >
-            <line x1={PAD_X} x2={W - PAD_X} y1={midY} y2={midY} style={{ stroke: 'var(--grid)' }} strokeDasharray="3,3" />
-            {bars.map(({ index, value, row }) => {
-              const barH = Math.max(2, (Math.abs(value) / maxAbs) * (midY - 14))
-              const x = PAD_X + index * step + (step - barW) / 2
-              const y = value >= 0 ? midY - barH : midY
-              const col = value > 0 ? 'var(--up)' : value < 0 ? 'var(--down)' : 'var(--text-faint)'
+            <line x1={PAD_L} x2={W - PAD_R} y1={midY} y2={midY} style={{ stroke: 'var(--grid)' }} strokeDasharray="3,3" />
+            {yTicks.map((t) => (
+              <g key={t.key}>
+                {t.lineY != null && (
+                  <line x1={PAD_L - 4} x2={W - PAD_R} y1={t.lineY} y2={t.lineY} style={{ stroke: 'var(--grid)' }} strokeDasharray="1,4" />
+                )}
+                <text x={PAD_L - 6} y={t.y} dy="0.35em" textAnchor="end" className="pnl-axis-label">{t.text}</text>
+              </g>
+            ))}
+            {xTickIndices(count).map((i, k, arr) => {
+              const anchor = arr.length > 1 && k === 0 ? 'start' : k === arr.length - 1 && arr.length > 1 ? 'end' : 'middle'
+              const x = anchor === 'start' ? slotX(i) : anchor === 'end' ? slotX(i) + step : slotX(i) + step / 2
               return (
-                <g key={row.date}>
-                  <title>{chartBarTitle(row)}</title>
-                  <rect x={x} y={y} width={barW} height={barH} rx="1" style={{ fill: col }} />
-                </g>
+                <text key={`x-${i}`} x={x} y={H - 6} textAnchor={anchor} className="pnl-axis-label">
+                  {show(slots[i]?.date)}
+                </text>
               )
             })}
+            {sel != null && (
+              <rect
+                x={slotX(sel)}
+                y={PAD_T}
+                width={step}
+                height={plotBottom - PAD_T}
+                className="pnl-slot-selected"
+              />
+            )}
+            {bars.map(({ index, value, row }) => {
+              const { barH, y } = barGeom(value)
+              const x = slotX(index) + (step - barW) / 2
+              const col = value > 0 ? 'var(--up)' : value < 0 ? 'var(--down)' : 'var(--text-faint)'
+              return <rect key={row.date} x={x} y={y} width={barW} height={barH} rx="1" style={{ fill: col }} />
+            })}
+            {slots.map((r, i) => (
+              <rect
+                key={`hit-${r?.date ?? i}`}
+                x={slotX(i)}
+                y={PAD_T}
+                width={step}
+                height={plotBottom - PAD_T}
+                fill="transparent"
+                onMouseEnter={() => setHovered(i)}
+                onClick={() => setSelected(i)}
+              />
+            ))}
           </svg>
         )}
       </div>
+      {readout && (
+        <div className="kline-tooltip pnl-readout" aria-live="polite">
+          <span>{readout.date}</span>
+          <span className={readout.tone || undefined}>交易損益 {readout.value}</span>
+          {readout.note && <span className="muted">{readout.note}</span>}
+        </div>
+      )}
     </div>
   )
 }
 
 function DailyPnlChart({ items }) {
   if (!Array.isArray(items) || items.length === 0) return null
+  if (!hasAnyTradePnl(items)) return <p className="muted">無每日盈虧資料</p>
   return <DailyPnlChartInner items={items} />
 }
 

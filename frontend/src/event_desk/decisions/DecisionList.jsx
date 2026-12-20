@@ -1,5 +1,7 @@
 import { num, show, formatTaipei } from '../../format.js'
-import { OUTCOME_LABELS, TRIGGER_LABELS, BACKFILL_LABEL, isBackfillDecision } from '../../labels.js'
+import {
+  OUTCOME_LABELS, TRIGGER_LABELS, BACKFILL_LABEL, isBackfillDecision, orderStatusText, runSymbols,
+} from '../../labels.js'
 import StateBlock from '../../components/StateBlock.jsx'
 import SyncStatus from '../../components/SyncStatus.jsx'
 import Chip from '../../components/Chip.jsx'
@@ -36,6 +38,19 @@ export default function DecisionList({
   onSelectRow,
   onJumpArrivals,
 }) {
+  const FILTER_KEYS = ['date', 'symbol', 'trigger_type', 'outcome']
+  const activeFilterKeys = FILTER_KEYS.filter((k) => filters?.[k])
+  const clearFilters = () => {
+    for (const k of activeFilterKeys) onChangeFilter(k, '')
+  }
+  const onRowKeyDown = (e, id) => {
+    if (e.target !== e.currentTarget) return // keys on an inner button / tip act on that control only
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      onSelectRow(id)
+    }
+  }
+
   const listRes = listMissing
     ? { ...list, data: null, loading: false, error: '資料缺少此欄位' }
     : list
@@ -81,6 +96,9 @@ export default function DecisionList({
               ))}
             </select>
           </label>
+          {activeFilterKeys.length > 0 && (
+            <button type="button" onClick={clearFilters}>清除篩選</button>
+          )}
           <SyncStatus res={list} />
           <button type="button" onClick={() => list.reload()} disabled={list.loading || list.manual}>
             重新整理
@@ -98,6 +116,7 @@ export default function DecisionList({
           <table className="wl">
             <thead>
               <tr>
+                <th className="nowrap">ETF</th>
                 <th className="nowrap">時間 (台北)</th>
                 <th>決策摘要</th>
                 <th className="center">觸發來源</th>
@@ -114,12 +133,17 @@ export default function DecisionList({
                   ? OUTCOME_LABELS.RUNNING
                   : (OUTCOME_LABELS[r.outcome] || { label: show(r.outcome), tone: 'neutral' })
                 const isSel = activeId === r.research_id
+                const syms = runSymbols(r)
                 return (
                   <tr
                     key={r.research_id}
                     className={isSel ? 'desk-row-selected row-clickable' : 'row-clickable'}
                     onClick={() => onSelectRow(r.research_id)}
+                    onKeyDown={(e) => onRowKeyDown(e, r.research_id)}
+                    tabIndex={0}
+                    aria-selected={isSel}
                   >
+                    <td className="nowrap"><b>{syms.length ? syms.join(', ') : '—'}</b></td>
                     <td className="nowrap">{formatTaipei(r.started_utc)}</td>
                     <td className="wrap-cell">
                       <div className="decision-summary-cell">
@@ -144,7 +168,7 @@ export default function DecisionList({
                       {isRunning
                         ? '等待決策…'
                         : r.orders?.length
-                          ? r.orders.map((o) => `${o.symbol} ${o.action} [${o.status}]`).join(', ')
+                          ? r.orders.map((o) => `${o.symbol} ${o.action} [${orderStatusText(o.status)}]`).join(', ')
                           : '無送單'}
                     </td>
                     <td className="center nowrap">

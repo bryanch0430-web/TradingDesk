@@ -175,3 +175,46 @@ test('rejects tampered or invalid tradeId in trades route', () => {
   assert.equal(formatHash({ ...defaultRoute(), view: 'trades', tradeId: '../x' }), '#/trades')
   assert.equal(formatHash({ ...defaultRoute(), view: 'trades', tradeId: 'tna-20261211T160700Z' }), '#/trades')
 })
+
+test('chart route carries the highlighted decision as rid and round-trips it', () => {
+  const hash = '#/chart/FAZ?tf=5m&at=2026-12-14T18%3A23%3A31Z&rid=r%2F1%3Fx'
+  const r = parseHash(hash)
+  assert.equal(r.view, 'chart')
+  assert.equal(r.symbol, 'FAZ')
+  assert.equal(r.researchId, 'r/1?x')
+  assert.equal(formatHash(r), hash)
+
+  const without = parseHash('#/chart/FAZ?tf=5m')
+  assert.equal(without.researchId, null)
+  assert.equal(formatHash(without), '#/chart/FAZ?tf=5m')
+
+  const full = '#/chart/FAZ?tf=5m&range=90&at=2026-12-14T18%3A23%3A31Z&rid=abc&hide=NEWS_ARRIVAL'
+  assert.equal(formatHash(parseHash(full)), full)
+})
+
+test('rid only applies to the chart view', () => {
+  assert.equal(parseHash('#/trades?rid=abc').researchId, null)
+  assert.equal(parseHash('#/positions?rid=abc').researchId, null)
+  assert.equal(parseHash('#/decisions?rid=abc').researchId, null)
+  assert.equal(formatHash({ ...defaultRoute(), view: 'trades', researchId: 'abc' }), '#/trades')
+  assert.equal(formatHash({ ...defaultRoute(), view: 'positions', researchId: 'abc' }), '#/positions')
+})
+
+test('mergeRoute keeps researchId within a view and clears it on view or symbol change', () => {
+  const dec = parseHash('#/decisions/abc')
+  const toChart = mergeRoute(dec, { view: 'chart', symbol: 'FAZ' })
+  assert.equal(toChart.researchId, null)
+  assert.equal(formatHash(toChart), '#/chart/FAZ')
+
+  const located = mergeRoute(dec, { view: 'chart', symbol: 'FAZ', researchId: 'abc' })
+  assert.equal(formatHash(located), '#/chart/FAZ?rid=abc')
+
+  assert.equal(mergeRoute(located, { tf: '1h' }).researchId, 'abc')
+  assert.equal(mergeRoute(located, { symbol: 'FAZ', tf: '1h' }).researchId, 'abc')
+  assert.equal(mergeRoute(located, { symbol: 'TNA' }).researchId, null)
+
+  const back = mergeRoute(located, { view: 'decisions' })
+  assert.equal(back.researchId, null)
+  assert.equal(formatHash(back), '#/decisions')
+  assert.equal(formatHash(mergeRoute(located, { view: 'decisions', researchId: 'xyz' })), '#/decisions/xyz')
+})

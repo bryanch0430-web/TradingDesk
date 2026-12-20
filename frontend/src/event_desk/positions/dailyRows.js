@@ -88,3 +88,58 @@ export function buildDailyChartBars(rows) {
   }
   return { count: ordered.length, maxAbs, bars }
 }
+
+/** True when at least one merged row has a usable trade P&L figure (the chart has something to draw). */
+export function hasAnyTradePnl(rows) {
+  return Array.isArray(rows) && rows.some((r) => r && typeof r === 'object' && parseFinite(r.tradePnlUsd) !== null)
+}
+
+/** Oldest-first chart slots (the same order and indices as buildDailyChartBars). */
+export function chartSlots(rows) {
+  return Array.isArray(rows) ? [...rows].reverse() : []
+}
+
+/**
+ * The bars that carry the Y-axis labels: the highest positive and the lowest negative bar (null when there is none).
+ * The labels show those rows' own API strings; nothing is computed from the money values.
+ */
+export function chartExtremes(bars) {
+  let maxBar = null
+  let minBar = null
+  if (Array.isArray(bars)) {
+    for (const b of bars) {
+      if (!b || typeof b.value !== 'number') continue
+      if (b.value > 0 && (maxBar === null || b.value > maxBar.value)) maxBar = b
+      if (b.value < 0 && (minBar === null || b.value < minBar.value)) minBar = b
+    }
+  }
+  return { maxBar, minBar }
+}
+
+/** Slot indices for the X-axis date labels: first, middle and last (deduplicated, ascending). */
+export function xTickIndices(count) {
+  if (!Number.isInteger(count) || count <= 0) return []
+  return [...new Set([0, Math.floor((count - 1) / 2), count - 1])]
+}
+
+/**
+ * Keyboard step through chart slots. ArrowLeft/ArrowRight move one slot, Home/End jump to the ends; a missing
+ * current index starts from the newest slot. Returns the new index, or null for a key that does not move.
+ */
+export function stepSlot(current, key, count) {
+  if (!Number.isInteger(count) || count <= 0) return null
+  const last = count - 1
+  const cur = Number.isInteger(current) && current >= 0 && current <= last ? current : null
+  switch (key) {
+    case 'ArrowLeft':
+      return cur === null ? last : Math.max(0, cur - 1)
+    case 'ArrowRight':
+      return cur === null ? last : Math.min(last, cur + 1)
+    case 'Home':
+      return 0
+    case 'End':
+      return last
+    default:
+      return null
+  }
+}

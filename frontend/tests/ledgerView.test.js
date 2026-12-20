@@ -7,19 +7,29 @@ import {
   simulatedRowLabel,
   simulatedExcludedLine,
 } from '../src/event_desk/trades/ledgerView.js'
+import { LEDGER_OPTIONS } from '../src/labels.js'
 
-test('normalizeLedger keeps the two switch values and falls back to actual fills', () => {
-  assert.equal(normalizeLedger('OBSERVED_STRATEGY_LEDGER'), 'OBSERVED_STRATEGY_LEDGER')
-  assert.equal(normalizeLedger('COUNTERFACTUAL_LEDGER'), 'COUNTERFACTUAL_LEDGER')
-  // the broker ledger is not a switch option of the trades tab
-  assert.equal(normalizeLedger('BROKER_PAPER_LEDGER'), 'OBSERVED_STRATEGY_LEDGER')
+test('normalizeLedger keeps every switch option and falls back to actual fills', () => {
+  // the switch has three segments: actual fills, the broker paper account, actual fills + AI simulation
+  assert.deepEqual(LEDGER_OPTIONS.map((o) => o.value), [
+    'OBSERVED_STRATEGY_LEDGER',
+    'BROKER_PAPER_LEDGER',
+    'COUNTERFACTUAL_LEDGER',
+  ])
+  for (const o of LEDGER_OPTIONS) assert.equal(normalizeLedger(o.value), o.value)
+  // a stored value that is not an option (old, mistyped, other case, not a string) -> the default
   assert.equal(normalizeLedger(undefined), 'OBSERVED_STRATEGY_LEDGER')
+  assert.equal(normalizeLedger(null), 'OBSERVED_STRATEGY_LEDGER')
+  assert.equal(normalizeLedger(''), 'OBSERVED_STRATEGY_LEDGER')
   assert.equal(normalizeLedger('counterfactual_ledger'), 'OBSERVED_STRATEGY_LEDGER')
+  assert.equal(normalizeLedger('SOME_OLD_LEDGER'), 'OBSERVED_STRATEGY_LEDGER')
+  assert.equal(normalizeLedger(42), 'OBSERVED_STRATEGY_LEDGER')
 })
 
 test('tradesListUrl carries the ledger', () => {
   assert.equal(tradesListUrl('OBSERVED_STRATEGY_LEDGER', 200), '/api/desk/trades?limit=200&ledger=OBSERVED_STRATEGY_LEDGER')
   assert.equal(tradesListUrl('COUNTERFACTUAL_LEDGER', 200), '/api/desk/trades?limit=200&ledger=COUNTERFACTUAL_LEDGER')
+  assert.equal(tradesListUrl('BROKER_PAPER_LEDGER', 200), '/api/desk/trades?limit=200&ledger=BROKER_PAPER_LEDGER')
   assert.equal(tradesListUrl(null), '/api/desk/trades?limit=200&ledger=OBSERVED_STRATEGY_LEDGER')
 })
 

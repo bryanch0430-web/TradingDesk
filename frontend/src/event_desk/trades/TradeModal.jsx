@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import useFetch from '../../useFetch.js'
 import { num, signed, pct, tone, show, formatTaipei, formatDuration, formatMonthDay } from '../../format.js'
-import { MARKER_META, reasonText, markerMeta, tradeStatusView } from '../../labels.js'
+import { COMMISSION_STATUS_LABELS, MARKER_META, labelOf, reasonText, markerMeta, tradeStatusView } from '../../labels.js'
 import { placeMarkers } from '../../chartLogic.js'
 import StateBlock from '../../components/StateBlock.jsx'
 import Chip from '../../components/Chip.jsx'
@@ -52,6 +52,17 @@ function formatPnlSummary(usd, pctVal) {
   if (s === '—') return '—'
   const p = pct(pctVal, { sign: true, arrow: true })
   return p === '—' ? `USD ${s}` : `USD ${s} (${p})`
+}
+
+// The headline figure (pnl_usd) is gross of commission (event_desk/trades.py); the note adds the trade's
+// commission status and, for a CLOSED trade only, its observed net figure (an OPEN trade's net figure covers its
+// realized part only, so it is not set beside a headline that includes the unrealized part).
+function commissionNote(trade) {
+  const status = trade?.commission_status
+  if (status == null || status === '') return '不含利息・未扣佣金'
+  const net = trade.status === 'CLOSED' ? signed(trade.observed_net_trading_pnl) : '—'
+  const netText = net === '—' ? '' : `・扣佣淨額 USD ${net}`
+  return `不含利息・未扣佣金（${labelOf(COMMISSION_STATUS_LABELS, status).label}${netText}）`
 }
 
 function formatQty(trade) {
@@ -271,7 +282,7 @@ export default function TradeModal({ tradeId, ledger, autoRefresh = true, onClos
                   {formatPnlSummary(trade.pnl_usd, trade.pnl_pct)}
                 </span>
                 <span className="muted" aria-hidden="true">·</span>
-                <span className="muted">不含利息・未扣佣金</span>
+                <span className="muted">{commissionNote(trade)}</span>
               </>
             ) : (
               <span>交易詳情</span>

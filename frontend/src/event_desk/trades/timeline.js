@@ -39,7 +39,20 @@ function legActionLabel(action, rawAction) {
   return show(rawAction)
 }
 
-const ACTIVE_ORDER_STATUSES = new Set(['PENDING_SEND', 'PRE_SUBMITTED', 'SUBMITTED', 'PARTIALLY_FILLED'])
+// Order statuses that are still working (event_desk active set); a backfill close in one of them reads 已送出.
+export const ACTIVE_ORDER_STATUSES = new Set([
+  'PENDING_SEND',
+  'PRE_SUBMITTED',
+  'SUBMITTED',
+  'PARTIALLY_FILLED',
+  'PENDING_RECONCILE',
+  'CANCEL_REQUESTED',
+])
+
+/** True for an order status that is still working (not terminal). */
+export function isActiveOrderStatus(status) {
+  return typeof status === 'string' && ACTIVE_ORDER_STATUSES.has(status)
+}
 
 function uniqueKey(seen, rawKey) {
   const count = seen.get(rawKey) || 0
@@ -162,7 +175,7 @@ export function buildTimeline(legs, decisions, backfill = null) {
       stillHeld: true,
     }
     // R36: a DAY limit is working now; an OPG close (or an unknown tif) waits for the next open
-    if (ACTIVE_ORDER_STATUSES.has(backfill.close_status)) {
+    if (isActiveOrderStatus(backfill.close_status)) {
       row.note = backfill.close_tif === 'DAY' ? BACKFILL_CLOSE_SENT : BACKFILL_CLOSE_SCHEDULED
     }
     sorted.push(row)

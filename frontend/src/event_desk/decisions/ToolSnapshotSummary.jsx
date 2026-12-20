@@ -2,6 +2,8 @@ import { num, pct, show, signed, formatTaipei } from '../../format.js'
 import {
   BIAS_LABELS,
   CROWDING_LABELS,
+  LIQUIDITY_FLAG_LABELS,
+  LIQUIDITY_SESSION_LABELS,
   SENTIMENT_LABELS,
   SESSION_LABELS,
   VERDICT_LABELS,
@@ -30,6 +32,14 @@ const pctOrDash = (v) => {
   const s = signed(v)
   return s === '—' ? s : `${s}%`
 }
+
+const usdText = (v) => (num(v) === '—' ? null : `USD ${num(v)}`)
+const bpsText = (v) => (num(v) === '—' ? null : `${num(v)} bps`)
+const minutesText = (v) => (num(v) === '—' ? null : `${num(v)} 分`)
+const flagsText = (flags) => (Array.isArray(flags) && flags.length
+  ? flags.map((f) => LIQUIDITY_FLAG_LABELS[f] || String(f)).join('、')
+  : '無')
+const unavailable = (text) => <p className="muted tool-note">{show(text)}</p>
 
 const TOOL_RENDERERS = {
   get_market_regime: (s) => (
@@ -343,6 +353,115 @@ const TOOL_RENDERERS = {
           </div>
         )}
         {cot.available && <KvItems items={[cotRow('CFTC 黃金淨多', cot.gold), cotRow('CFTC 白銀淨多', cot.silver)]} />}
+      </div>
+    )
+  },
+
+  get_portfolio_risk: (s) => {
+    if (!s.available) return unavailable(s.reason || '無法評估組合風險')
+    const top = Array.isArray(s.by_theme) ? s.by_theme[0] : null
+    const cl = Array.isArray(s.clusters) ? s.clusters : []
+    const st = s.stress && typeof s.stress === 'object' ? s.stress : {}
+    const dd = s.drawdown
+    const rooms = Array.isArray(s.candidate_room) ? s.candidate_room : []
+    const warns = Array.isArray(s.data_warnings) ? s.data_warnings : []
+    return (
+      <div className="tool-summary-body">
+        <KvItems items={[
+          ['總淨值 (USD)', s.nav != null ? num(s.nav) : null],
+          ['持倉檔數', `${(s.positions || []).length} 檔`],
+          top ? ['最大主題淨曝險', `${show(top.theme)} ${pctOrDash(top.net_eff_pct)}（槓桿調整）`] : null,
+          cl.length ? ['高相關群組', `${cl.length} 組（最大 ${(cl[0].members || []).join('+')} · ${pct(cl[0].weight_pct)}）`] : null,
+          ['壓力 -3% / +3%（佔淨值）', `${pctOrDash(st['-3'])} / ${pctOrDash(st['+3'])}`],
+          dd ? ['回撤 / 距停機', `${pct(dd.dd_pct)} / ${pct(dd.room_to_stop_pct)}`] : null,
+          warns.length ? ['資料警示', `${warns.length} 則`, 'caution'] : null,
+        ]} />
+        {rooms.length > 0 && (
+          <div className="tool-mini-list spaced-top">
+            {rooms.slice(0, 4).map((r) => (
+              <Chip key={r.symbol} className="metric-pill">
+                <b>{show(r.symbol)}</b> · 上限空間 {pct(r.cap_room_pct)} · 波動目標上限 {pct(r.vol_target_max_pct)}
+                {r.max_corr_to_book ? ` · 最高相關 ${show(r.max_corr_to_book.symbol)} ${num(r.max_corr_to_book.corr)}` : ''}
+              </Chip>
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  },
+
+  get_implied_move: (s) => {
+    if (!s.available) return unavailable(s.reason || '無法取得選擇權隱含波動')
+    return (
+      <KvItems items={[
+        ['標的 / 基準', `${show(s.symbol)} / ${show(s.underlying)}`],
+        ['期間', s.horizon_days != null ? `${num(s.horizon_days)} 日` : null],
+        ['期間隱含波動率', s.iv_horizon_pct != null ? pct(s.iv_horizon_pct) : null],
+        ['基準 1σ', s.underlying_1sigma_pct != null ? `±${pct(s.underlying_1sigma_pct)}` : null],
+        ['槓桿 / 方向', `${num(s.leverage)}x ${show(s.side)}`],
+        ['ETF 1σ（約）', s.etf_1sigma_abs_pct != null ? `±${pct(s.etf_1sigma_abs_pct)}` : null],
+        ['基準 +1σ / -1σ 時 ETF', `${pctOrDash(s.etf_pct_if_underlying_up_1sigma)} / ${pctOrDash(s.etf_pct_if_underlying_down_1sigma)}`],
+      ]} />
+    )
+  },
+
+  get_rebalance_flow: (s) => {
+    const themes = s.themes && typeof s.themes === 'object' ? Object.entries(s.themes) : []
+    if (!s.available && themes.length === 0) return unavailable(s.reason || '無法估算再平衡資金流')
+    return (
+      <div className="tool-summary-body">
+        <KvItems items={[
+          ['性質', s.estimate ? '估算值' : null],
+          ['距收盤', minutesText(s.minutes_to_close)],
+        ]} />
+        <div className="tool-mini-list spaced-top">
+          {themes.slice(0, 4).map(([theme, t]) => (
+            <div key={theme} className="tool-mini-row">
+              <b>{theme}</b>
+              <span>
+                {t.direction ? `${show(t.direction)} ${num(t.total_flow_usd_m) === '—' ? '—' : `USD ${num(t.total_flow_usd_m)}M`}` : '無估算'}
+                {t.flow_pct_of_theme_aum != null ? `（佔主題 AUM ${pct(t.flow_pct_of_theme_aum)}）` : ''}
+                {Array.isArray(t.funds_missing) && t.funds_missing.length ? ` · 缺資料 ${t.funds_missing.length} 檔` : ''}
+              </span>
+              {t.interpretation && <span className="muted">{t.interpretation}</span>}
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  },
+
+  get_liquidity: (s) => {
+    if (!s.available) return unavailable(s.reason || '無法評估流動性')
+    const sess = LIQUIDITY_SESSION_LABELS[s.session] || show(s.session)
+    const flags = Array.isArray(s.flags) ? s.flags : []
+    return (
+      <KvItems items={[
+        ['標的 / 時段', `${show(s.symbol)} (${sess})`],
+        ['Bid / Ask', `${num(s.bid)} / ${num(s.ask)}${s.quote_live === false ? '（非即時）' : ''}`],
+        ['價差 / 上限', s.spread_bps != null ? `${bpsText(s.spread_bps)} / ${bpsText(s.max_spread_bps) || '—'}` : null],
+        ['掛單量 Bid / Ask', s.bid_size != null || s.ask_size != null ? `${num(s.bid_size)} / ${num(s.ask_size)} 股` : null],
+        ['20 日均成交額', usdText(s.adv20_usd)],
+        ['佔日均量 / 倍掛單', s.pct_of_adv != null || s.x_touch != null ? `${pct(s.pct_of_adv)} / ${num(s.x_touch)}x` : null],
+        ['距收盤', minutesText(s.minutes_to_close)],
+        ['警示', flagsText(flags), flags.length ? 'caution' : ''],
+      ]} />
+    )
+  },
+
+  get_etf_nav: (s) => {
+    if (!s.available) return unavailable(s.reason || s.note || '無 ETF 淨值資料')
+    return (
+      <div className="tool-summary-body">
+        <KvItems items={[
+          ['標的', s.symbol],
+          ['盤中淨值', s.nav_last != null ? num(s.nav_last) : (s.nav_bid != null ? `${num(s.nav_bid)} / ${num(s.nav_ask)}` : null)],
+          ['市價中間價', s.mid != null ? num(s.mid) : null],
+          ['溢價 / 折價', s.premium_bps != null ? `${signed(s.premium_bps)} bps` : null],
+          ['淨值時間', s.nav_utc ? formatTaipei(s.nav_utc) : null],
+          ['來源', `${show(s.source)}${s.is_delayed ? '（延遲）' : ''}`],
+        ]} />
+        {s.note && <p className="muted tool-note-spaced">{s.note}</p>}
       </div>
     )
   },

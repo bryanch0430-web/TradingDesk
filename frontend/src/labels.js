@@ -24,6 +24,7 @@ export const ORDER_STATUS_LABELS = {
   EXPIRED: { label: '已過期', tone: 'neutral' },
   REJECTED: { label: '遭拒絕', tone: 'bad' },
   BLOCKED: { label: '風控/開關攔截', tone: 'bad' },
+  CANCEL_REQUESTED: { label: '撤單處理中', tone: 'waiting' },
 }
 
 export const CROWDING_LABELS = {
@@ -99,6 +100,29 @@ export const TOOL_META = {
   cancel_kline_watch: { title: '取消 AI K 線追蹤', short: '取消K線追蹤' },
   list_universe: { title: '列出全觀察池概況', short: '觀察池概況' },
   get_symbol: { title: '查詢單一 ETF 完整日線特徵', short: '單一標的' },
+  get_portfolio_risk: { title: '檢查整體持倉風險（主題曝險／相關群組／壓力測試）', short: '組合風險' },
+  get_implied_move: { title: '查詢選擇權隱含 1σ 波動幅度', short: '隱含波動幅度' },
+  get_rebalance_flow: { title: '估算槓桿 ETF 收盤再平衡資金流', short: '再平衡資金流' },
+  get_liquidity: { title: '檢查成交流動性（價差／掛單深度／日均量）', short: '流動性' },
+  get_etf_nav: { title: '查詢 ETF 盤中淨值與溢價／折價', short: 'ETF 淨值溢價' },
+}
+
+// get_liquidity flags (event_desk/liquidity.py); an unknown flag is shown as is.
+export const LIQUIDITY_FLAG_LABELS = {
+  WIDE_SPREAD: '價差過寬',
+  THIN_TOUCH: '掛單深度不足',
+  LARGE_VS_ADV: '佔日均量偏高',
+  NO_ADV: '無日均量資料',
+  NO_LIVE_QUOTE: '無即時報價',
+}
+
+// get_liquidity `session` (PRE / RTH / POST / CLOSED / UNKNOWN in New York time).
+export const LIQUIDITY_SESSION_LABELS = {
+  PRE: '盤前',
+  RTH: '盤中',
+  POST: '盤後',
+  CLOSED: '休市',
+  UNKNOWN: '時段不明',
 }
 
 export const RISK_STATUS_META = {
@@ -109,6 +133,7 @@ export const RISK_STATUS_META = {
   REJECTED: { label: '風控攔截（禁止送單）', tone: 'bad' },
   BLOCKED: { label: '安全開關／模式攔截', tone: 'bad' },
   DUPLICATE: { label: '重複事件已略過', tone: 'neutral' },
+  REJECTED_DUPLICATE_INTENT: { label: '重複意圖已拒（不重複送單）', tone: 'neutral' },
   REPLAY_LOG_ONLY: { label: '回放模式僅紀錄', tone: 'neutral' },
 }
 
@@ -117,6 +142,7 @@ export const RISK_POLICY_META = {
   EXTENDED_LMT: '盤前盤後限價單',
   NEXT_SESSION_MOO: '次日開盤市價單 (MKT/OPG)',
   MOO_NEXT_OPEN: '次日開盤市價單 (MKT/OPG)',
+  DEFER_TO_RTH: '延至正常時段再驗證',
   NONE: '無需下單',
 }
 
@@ -290,10 +316,12 @@ export const BACKFILL_TRIGGER_SOURCE = 'downtime_backfill'
 
 // Ledger switch of the 交易紀錄 tab (the API's ?ledger= values; OBSERVED is the API default).
 export const LEDGER_OBSERVED = 'OBSERVED_STRATEGY_LEDGER'
+export const LEDGER_BROKER_PAPER = 'BROKER_PAPER_LEDGER'
 export const LEDGER_COUNTERFACTUAL = 'COUNTERFACTUAL_LEDGER'
 export const LEDGER_SWITCH_LABEL = '帳本'
 export const LEDGER_OPTIONS = [
   { value: LEDGER_OBSERVED, label: '實際成交', title: '只含實際成交' },
+  { value: LEDGER_BROKER_PAPER, label: '券商 Paper 帳', title: 'IBKR Paper 帳戶的全部成交紀錄（每筆成交取最新修訂）' },
   { value: LEDGER_COUNTERFACTUAL, label: '含 AI 模擬', title: '實際成交加上系統關閉期間已套用的 AI 模擬平倉' },
 ]
 
@@ -312,12 +340,95 @@ export function isBackfillDecision(d) {
   return Boolean(d && (d.trigger_source === BACKFILL_TRIGGER_SOURCE || d.is_backfill === true))
 }
 
-const EXIT_REASON_LABELS = {
+export const EXIT_REASON_LABELS = {
   STOP_LOSS: '停損',
   TRAILING_STOP: '移動停損',
   TAKE_PROFIT: '停利',
   TIME_STOP: '持有期滿',
   EOD_EXIT: '收盤前出場',
+}
+
+// Exit incident fields of the positions API (event_desk/exits.py). Tones use the Chip vocabulary.
+export const EXIT_INCIDENT_STATE_LABELS = {
+  TRIGGERED: { label: '已觸發', tone: 'caution' },
+  UNDER_REVIEW: { label: 'AI 重審中', tone: 'waiting' },
+  ORDER_WORKING: { label: '出場單處理中', tone: 'waiting' },
+  PARTIALLY_FILLED: { label: '部分成交', tone: 'waiting' },
+  HOLD_REASSESS: { label: '續抱待重審', tone: 'caution' },
+  ESCALATED: { label: '已升級（需人工處理）', tone: 'bad' },
+  RESOLVED: { label: '已解除', tone: 'neutral' },
+}
+
+export const EXIT_RESOLUTION_LABELS = {
+  POSITION_CLOSED: '已平倉',
+  CONDITION_CLEARED: '觸發條件已解除',
+}
+
+export const PLAN_SOURCE_LABELS = {
+  entry: '進場計畫',
+  update: '計畫已更新',
+}
+
+// commission_status: REPORTED | UNAVAILABLE; estimated_commission_status: REPORTED | ESTIMATED | UNAVAILABLE.
+export const COMMISSION_STATUS_LABELS = {
+  REPORTED: { label: '已回報佣金', tone: 'ok' },
+  ESTIMATED: { label: '估算佣金', tone: 'caution' },
+  UNAVAILABLE: { label: '佣金未知', tone: 'neutral' },
+}
+
+/**
+ * Look up `key` in a label map: a string entry -> { label, tone: 'neutral' }, an object entry as is.
+ * A missing or unknown key -> { label: raw key (or '—'), tone: 'neutral' }. Own keys only ('toString' is unknown).
+ */
+export function labelOf(map, key) {
+  if (map && typeof map === 'object' && (typeof key === 'string' || typeof key === 'number') && Object.hasOwn(map, key)) {
+    const v = map[key]
+    if (typeof v === 'string') return { label: v, tone: 'neutral' }
+    if (v && typeof v === 'object') return v
+  }
+  return { label: key == null || key === '' ? '—' : String(key), tone: 'neutral' }
+}
+
+/** Order status chip text: the label, or the raw status when unknown. */
+export function orderStatusText(status) {
+  return labelOf(ORDER_STATUS_LABELS, status).label
+}
+
+/** The ETF symbols of a research run: decisions[].symbol first, then target_symbols, deduplicated, in order. */
+export function runSymbols(run) {
+  const out = []
+  const add = (s) => {
+    const t = typeof s === 'string' ? s.trim().toUpperCase() : ''
+    if (t && !out.includes(t)) out.push(t)
+  }
+  for (const d of Array.isArray(run?.decisions) ? run.decisions : []) add(d?.symbol)
+  for (const s of Array.isArray(run?.target_symbols) ? run.target_symbols : []) add(s)
+  return out
+}
+
+export const PLAN_FIELD_INVALID = '<invalid>'
+const PLAN_INVALID_TEXT = '無效值（已忽略）'
+
+/**
+ * A HOLD's requested plan update (decision items' new_holding_days / new_stop_pct, raw as the model sent them):
+ * null when not a HOLD or when neither field is a request (absent or null), else { holdingDays, stopPct } texts.
+ * Only a finite number is a value; any string ('<invalid>' included) or bool is shown as invalid; null as '—'.
+ * new_stop_pct has the same units as stop_pct (percent), so it is shown with pct().
+ */
+export function planUpdateView(dec) {
+  if (!dec || dec.action !== 'HOLD') return null
+  const h = dec.new_holding_days
+  const s = dec.new_stop_pct
+  if (h == null && s == null) return null
+  const text = (v, fmt) => {
+    if (v == null) return '—'
+    if (typeof v === 'number' && Number.isFinite(v)) return fmt(v)
+    return PLAN_INVALID_TEXT
+  }
+  return {
+    holdingDays: text(h, (v) => `${num(v)} 交易日`),
+    stopPct: text(s, (v) => pct(v)),
+  }
 }
 
 /** Exit rule code -> 「收盤前出場（EOD_EXIT）」; an unknown code is shown as is. */

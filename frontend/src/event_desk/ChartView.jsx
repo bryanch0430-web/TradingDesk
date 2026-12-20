@@ -199,6 +199,12 @@ export default function ChartView({
     setSelectedMarkerKey(key)
     if (barIndex >= 0) setCrosshairIdx(barIndex)
   }
+  // Manual refresh reloads the bars and the overlays (trade levels, watches) together.
+  const handleRefresh = () => {
+    chart.reload()
+    if (!overlays.loading && !overlays.manual) overlays.reload()
+  }
+  const planUpdatedUtc = d?.position?.plan_update?.created_utc || null
   const handleSelectEvent = (event, barIndex) => {
     setSelectedEventId((cur) => (cur === event.id ? null : event.id))
     if (barIndex >= 0) setCrosshairIdx(barIndex)
@@ -252,7 +258,7 @@ export default function ChartView({
             </select>
           </label>
           <SyncStatus res={chart} />
-          <button type="button" onClick={() => chart.reload()} disabled={!symbolValid || chart.loading || chart.manual}>
+          <button type="button" onClick={handleRefresh} disabled={!symbolValid || chart.loading || chart.manual}>
             重新整理
           </button>
         </div>
@@ -301,6 +307,15 @@ export default function ChartView({
                       持有第 {num(d.position.trading_days_held)} / {num(d.position.holding_days)} 個交易日
                       {d.position.time_stop_due ? ' · 時間停損已到' : ''}
                     </Chip>
+                  )}
+                  {d.position.plan_source === 'update' && (
+                    <span className="inline-tip-wrap">
+                      <Chip className="chip-plan-updated">計畫已更新</Chip>
+                      <InfoTip
+                        text={`持有期間的 HOLD 決策更新了計畫：持有天數或停損已改為更新後的值，圖上的停損線與持有天數依更新後的計畫顯示。${planUpdatedUtc ? `更新時間：${formatTaipei(planUpdatedUtc)}。` : ''}`}
+                        label="計畫已更新說明"
+                      />
+                    </span>
                   )}
                   {d.position.exit_by_utc && (
                     <span className="inline-tip-wrap">

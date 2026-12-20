@@ -46,11 +46,11 @@ export default function DecisionsView({
     }
   }, [selectedResearchId, topId, onSelectResearchId])
 
-  useEffect(() => {
-    if (seenTopId === null && topId) {
-      setSeenTop({ url: listUrl, id: topId })
-    }
-  }, [listUrl, seenTopId, topId])
+  // First top of this list URL becomes the "seen" top: adjusted during render (React's derived-state pattern), so the
+  // new-arrivals count starts from it without a set-state-in-effect pass.
+  if (seenTopId === null && topId) {
+    setSeenTop({ url: listUrl, id: topId })
+  }
 
   const arrivals = countArrivals(items, seenTopId)
 

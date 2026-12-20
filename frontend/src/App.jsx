@@ -130,7 +130,7 @@ export default function App() {
     })
   }, [navigate])
 
-  const locateChart = useCallback(({ symbol, focusTimeUtc = null, timeframe = null }) => {
+  const locateChart = useCallback(({ symbol, focusTimeUtc = null, timeframe = null, researchId = null }) => {
     if (!symbol) return
     navigate({
       view: 'chart',
@@ -138,6 +138,7 @@ export default function App() {
       tf: timeframe || lastChartRef.current.tf || null,
       range: lastChartRef.current.range || null,
       at: focusTimeUtc || null,
+      researchId: researchId || null,
       hidden: lastChartRef.current.hidden || [],
     })
   }, [navigate])
@@ -151,7 +152,7 @@ export default function App() {
   }, [navigate])
 
   const handleChangeSymbol = useCallback((sym) => {
-    navigate({ symbol: sym, at: null })
+    navigate({ symbol: sym, at: null, researchId: null })
   }, [navigate])
 
   const handleChangeTimeframe = useCallback((tf) => {
@@ -179,8 +180,9 @@ export default function App() {
     timeframe: route.tf || '1d',
     range: route.range || '90',
     focusTimeUtc: route.at,
+    researchId: route.view === 'chart' ? route.researchId : null,
     hidden: route.hidden,
-  }), [route.symbol, route.tf, route.range, route.at, route.hidden])
+  }), [route.view, route.symbol, route.tf, route.range, route.at, route.researchId, route.hidden])
 
   return (
     <div className="app">
@@ -280,6 +282,7 @@ export default function App() {
               onOpenTrade={handleOpenTrade}
               onCloseTrade={handleCloseTrade}
               onOpenDecision={openDecision}
+              onLocateChart={locateChart}
             />
           </ErrorBoundary>
         )}

@@ -76,3 +76,48 @@ export function placeMarkers(bars, markers, timeframe, zone) {
 export function focusIndex(bars, atUtc, timeframe, zone) {
   return indexFor(bars, atUtc, undefined, timeframe, zone)
 }
+
+// ---------- K-line SVG geometry (pixels only; no prices are computed here) ----------
+
+/**
+ * SVG path for a line series. `points`: one entry per bar, [x, y] or null for a missing value. The path restarts
+ * with M after a gap, so a missing value breaks the line instead of bridging it.
+ */
+export function linePath(points) {
+  const parts = []
+  let pen = false
+  for (const p of Array.isArray(points) ? points : []) {
+    if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) {
+      pen = false
+      continue
+    }
+    parts.push(`${pen ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`)
+    pen = true
+  }
+  return parts.join(' ')
+}
+
+/**
+ * x of each badge in a cluster of `count` side-by-side badges for one bar at `x`, `spacing` apart. A cluster that
+ * would run past `maxX` starts further left so the whole cluster fits; it never starts left of `minX`.
+ */
+export function badgeClusterXs(x, count, { spacing = 17, minX = -Infinity, maxX = Infinity } = {}) {
+  const n = Math.max(0, Math.floor(count))
+  if (n === 0) return []
+  const width = (n - 1) * spacing
+  let start = Math.min(x, maxX - width)
+  start = Math.max(start, minX)
+  return Array.from({ length: n }, (_, k) => start + k * spacing)
+}
+
+/**
+ * y of each glyph in a marker stack of `count` above a bar: the first at `baseY`, each next `rowH` higher. A stack
+ * whose top would rise above `bandTop` (into the event badge row) moves down as a whole, keeping its spacing.
+ */
+export function markerStackYs(baseY, count, { bandTop = 0, rowH = 15 } = {}) {
+  const n = Math.max(0, Math.floor(count))
+  if (n === 0) return []
+  const topY = baseY - (n - 1) * rowH
+  const shift = topY < bandTop ? bandTop - topY : 0
+  return Array.from({ length: n }, (_, k) => baseY - k * rowH + shift)
+}

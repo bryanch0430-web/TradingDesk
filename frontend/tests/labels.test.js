@@ -178,10 +178,13 @@ test('labels export the trades ledger switch copy and API values', async () => {
   const m = await import('../src/labels.js')
   assert.equal(m.LEDGER_OBSERVED, 'OBSERVED_STRATEGY_LEDGER')
   assert.equal(m.LEDGER_COUNTERFACTUAL, 'COUNTERFACTUAL_LEDGER')
+  assert.equal(m.LEDGER_BROKER_PAPER, 'BROKER_PAPER_LEDGER')
   assert.deepEqual(m.LEDGER_OPTIONS.map((o) => [o.value, o.label]), [
     ['OBSERVED_STRATEGY_LEDGER', '實際成交'],
+    ['BROKER_PAPER_LEDGER', '券商 Paper 帳'],
     ['COUNTERFACTUAL_LEDGER', '含 AI 模擬'],
   ])
+  for (const o of m.LEDGER_OPTIONS) assert.equal(typeof o.title, 'string', o.value)
   assert.deepEqual(Object.keys(m.SIMULATED_EXCLUSION_LABELS).sort(), [
     'BAD_SIMULATED_ROW_VALUES',
     'DECISION_UTC_AFTER_FILL_UTC',
@@ -244,4 +247,117 @@ test('tradeStatusView: an open trade under a running downtime backfill reads AI 
   assert.deepEqual(tradeStatusView({ status: 'INCOMPLETE' }), { label: '紀錄不完整', tone: 'caution', running: false })
   assert.deepEqual(tradeStatusView({ status: 'WEIRD' }), { label: 'WEIRD', tone: 'neutral', running: false })
   assert.deepEqual(tradeStatusView(null), { label: '—', tone: 'neutral', running: false })
+})
+
+// ---- backend vocabulary coverage (event_desk orders / risk / ledgers / exits / commissions / tools) ----
+
+const CHIP_TONES = new Set(['ok', 'bad', 'caution', 'waiting', 'neutral', 'up', 'down'])
+const assertLabelTone = (map, keys, name) => {
+  assert.deepEqual(Object.keys(map).sort(), [...keys].sort(), name)
+  for (const k of keys) {
+    assert.equal(typeof map[k].label, 'string', `${name}.${k}.label`)
+    assert.ok(map[k].label.length > 0, `${name}.${k}.label`)
+    assert.ok(CHIP_TONES.has(map[k].tone), `${name}.${k}.tone=${map[k].tone}`)
+  }
+}
+
+test('every backend order status has a label with a chip tone', async () => {
+  const m = await import('../src/labels.js')
+  const backend = [
+    'PENDING_SEND', 'PRE_SUBMITTED', 'SUBMITTED', 'PARTIALLY_FILLED', 'PENDING_RECONCILE', 'CANCEL_REQUESTED',
+    'FILLED', 'CANCELLED', 'REJECTED', 'RECONCILE_NOT_FOUND', 'BLOCKED', 'EXPIRED',
+  ]
+  for (const st of backend) {
+    const meta = m.ORDER_STATUS_LABELS[st]
+    assert.ok(meta, st)
+    assert.ok(CHIP_TONES.has(meta.tone), st)
+  }
+  assert.deepEqual(m.ORDER_STATUS_LABELS.CANCEL_REQUESTED, { label: '撤單處理中', tone: 'waiting' })
+  // CANCEL_REQUESTED is still working: the detail keeps polling
+  assert.equal(m.FINAL_ORDER_STATUSES.has('CANCEL_REQUESTED'), false)
+  assert.equal(m.detailPollMs({ status: 'OK', orders: [{ status: 'CANCEL_REQUESTED' }] }), 4000)
+  assert.equal(m.orderStatusText('CANCEL_REQUESTED'), '撤單處理中')
+  assert.equal(m.orderStatusText('SOMETHING_NEW'), 'SOMETHING_NEW')
+  assert.equal(m.orderStatusText(null), '—')
+})
+
+test('risk decision statuses and execution policies have labels', async () => {
+  const m = await import('../src/labels.js')
+  for (const st of ['APPROVED', 'HOLD_NO_ORDER', 'DEFERRED', 'EXPIRED', 'REJECTED', 'BLOCKED', 'DUPLICATE',
+    'REJECTED_DUPLICATE_INTENT', 'REPLAY_LOG_ONLY']) {
+    assert.ok(m.RISK_STATUS_META[st], st)
+    assert.ok(CHIP_TONES.has(m.RISK_STATUS_META[st].tone), st)
+  }
+  for (const p of ['INTRADAY_LMT', 'EXTENDED_LMT', 'NEXT_SESSION_MOO', 'DEFER_TO_RTH', 'NONE']) {
+    assert.equal(typeof m.RISK_POLICY_META[p], 'string', p)
+  }
+  const r = m.resolveRiskMeta({ action: 'BUY', decision_status: 'REJECTED_DUPLICATE_INTENT', execution_policy: 'DEFER_TO_RTH' }, new Set())
+  assert.equal(r.st.label, m.RISK_STATUS_META.REJECTED_DUPLICATE_INTENT.label)
+  assert.equal(r.policy, m.RISK_POLICY_META.DEFER_TO_RTH)
+})
+
+test('exit incident, reason, resolution, plan source and commission labels', async () => {
+  const m = await import('../src/labels.js')
+  assertLabelTone(m.EXIT_INCIDENT_STATE_LABELS, [
+    'TRIGGERED', 'UNDER_REVIEW', 'ORDER_WORKING', 'PARTIALLY_FILLED', 'HOLD_REASSESS', 'ESCALATED', 'RESOLVED',
+  ], 'EXIT_INCIDENT_STATE_LABELS')
+  assert.equal(m.EXIT_INCIDENT_STATE_LABELS.ESCALATED.tone, 'bad')
+  assert.equal(m.EXIT_INCIDENT_STATE_LABELS.RESOLVED.tone, 'neutral')
+  assert.deepEqual(m.EXIT_REASON_LABELS, {
+    STOP_LOSS: '停損', TRAILING_STOP: '移動停損', TAKE_PROFIT: '停利', TIME_STOP: '持有期滿', EOD_EXIT: '收盤前出場',
+  })
+  assert.deepEqual(Object.keys(m.EXIT_RESOLUTION_LABELS).sort(), ['CONDITION_CLEARED', 'POSITION_CLOSED'])
+  for (const v of Object.values(m.EXIT_RESOLUTION_LABELS)) assert.equal(typeof v, 'string')
+  assert.deepEqual(m.PLAN_SOURCE_LABELS, { entry: '進場計畫', update: '計畫已更新' })
+  assertLabelTone(m.COMMISSION_STATUS_LABELS, ['REPORTED', 'ESTIMATED', 'UNAVAILABLE'], 'COMMISSION_STATUS_LABELS')
+})
+
+test('labelOf reads string and object maps and falls back to the raw key', async () => {
+  const { labelOf, EXIT_REASON_LABELS, COMMISSION_STATUS_LABELS } = await import('../src/labels.js')
+  assert.deepEqual(labelOf(EXIT_REASON_LABELS, 'STOP_LOSS'), { label: '停損', tone: 'neutral' })
+  assert.deepEqual(labelOf(COMMISSION_STATUS_LABELS, 'ESTIMATED'), COMMISSION_STATUS_LABELS.ESTIMATED)
+  assert.deepEqual(labelOf(EXIT_REASON_LABELS, 'NEW_CODE'), { label: 'NEW_CODE', tone: 'neutral' })
+  assert.deepEqual(labelOf(EXIT_REASON_LABELS, 'toString'), { label: 'toString', tone: 'neutral' })
+  assert.deepEqual(labelOf(EXIT_REASON_LABELS, null), { label: '—', tone: 'neutral' })
+  assert.deepEqual(labelOf(null, 'X'), { label: 'X', tone: 'neutral' })
+})
+
+test('the five new research tools have TOOL_META entries', async () => {
+  const { TOOL_META } = await import('../src/labels.js')
+  for (const name of ['get_portfolio_risk', 'get_implied_move', 'get_rebalance_flow', 'get_liquidity', 'get_etf_nav']) {
+    assert.equal(typeof TOOL_META[name]?.title, 'string', name)
+    assert.equal(typeof TOOL_META[name]?.short, 'string', name)
+  }
+})
+
+test('liquidity flag and session labels cover the backend values', async () => {
+  const { LIQUIDITY_FLAG_LABELS, LIQUIDITY_SESSION_LABELS } = await import('../src/labels.js')
+  for (const f of ['WIDE_SPREAD', 'THIN_TOUCH', 'LARGE_VS_ADV', 'NO_ADV', 'NO_LIVE_QUOTE']) {
+    assert.equal(typeof LIQUIDITY_FLAG_LABELS[f], 'string', f)
+  }
+  for (const s of ['PRE', 'RTH', 'POST', 'CLOSED', 'UNKNOWN']) assert.equal(typeof LIQUIDITY_SESSION_LABELS[s], 'string', s)
+})
+
+test('runSymbols lists decision symbols then target symbols, deduplicated', async () => {
+  const { runSymbols } = await import('../src/labels.js')
+  assert.deepEqual(runSymbols({ decisions: [{ symbol: 'SOXL' }, { symbol: 'tna' }, { symbol: 'SOXL' }], target_symbols: ['TNA', 'FAS'] }),
+    ['SOXL', 'TNA', 'FAS'])
+  assert.deepEqual(runSymbols({ status: 'RUNNING', target_symbols: ['UPRO'] }), ['UPRO'])
+  assert.deepEqual(runSymbols({ decisions: [{ symbol: '' }, {}], target_symbols: null }), [])
+  assert.deepEqual(runSymbols(null), [])
+})
+
+test('planUpdateView shows a HOLD plan request; invalid and null values are explicit', async () => {
+  const { planUpdateView } = await import('../src/labels.js')
+  assert.equal(planUpdateView({ action: 'HOLD' }), null)
+  assert.equal(planUpdateView({ action: 'HOLD', new_holding_days: null, new_stop_pct: null }), null)
+  assert.equal(planUpdateView({ action: 'BUY', new_holding_days: 3, new_stop_pct: 2 }), null)
+  assert.deepEqual(planUpdateView({ action: 'HOLD', new_holding_days: 3, new_stop_pct: 2.5 }),
+    { holdingDays: '3 交易日', stopPct: '2.5%' })
+  assert.deepEqual(planUpdateView({ action: 'HOLD', new_holding_days: '<invalid>', new_stop_pct: null }),
+    { holdingDays: '無效值（已忽略）', stopPct: '—' })
+  assert.deepEqual(planUpdateView({ action: 'HOLD', new_stop_pct: '5' }),
+    { holdingDays: '—', stopPct: '無效值（已忽略）' })
+  assert.deepEqual(planUpdateView({ action: 'HOLD', new_holding_days: true }),
+    { holdingDays: '無效值（已忽略）', stopPct: '—' })
 })

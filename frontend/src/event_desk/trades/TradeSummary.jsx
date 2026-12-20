@@ -1,5 +1,5 @@
 import { num, signed, pct, tone, formatMonthDay } from '../../format.js'
-import { BACKFILL_NOTE, reasonText } from '../../labels.js'
+import { BACKFILL_NOTE, COMMISSION_STATUS_LABELS, labelOf, reasonText } from '../../labels.js'
 import KpiTile from '../../components/KpiTile.jsx'
 
 function formatMoney(usd) {
@@ -12,6 +12,11 @@ function formatMoneyWithPct(usd, pctVal) {
   if (s === '—') return '—'
   const p = pct(pctVal, { sign: true, arrow: true })
   return p === '—' ? `USD ${s}` : `USD ${s} (${p})`
+}
+
+function commissionSub(status) {
+  if (status == null || status === '') return undefined
+  return labelOf(COMMISSION_STATUS_LABELS, status).label
 }
 
 export default function TradeSummary({ summary, counterfactual = false, excludedLine = null }) {
@@ -47,6 +52,7 @@ export default function TradeSummary({ summary, counterfactual = false, excluded
         <KpiTile
           label="交易損益合計"
           value={formatMoneyWithPct(summary.cumulative_usd, summary.cumulative_pct)}
+          sub="含未實現・未扣佣金"
           tone={tone(summary.cumulative_usd)}
         />
         <KpiTile
@@ -55,7 +61,27 @@ export default function TradeSummary({ summary, counterfactual = false, excluded
           tone={tone(summary.today_usd)}
         />
       </div>
-      <p className="muted">不含利息、股息・未扣佣金</p>
+      <div className="desk-kpi-grid cols-3">
+        <KpiTile
+          label="毛交易盈虧"
+          value={formatMoney(summary.gross_trading_pnl)}
+          sub="未扣佣金"
+          tone={tone(summary.gross_trading_pnl)}
+        />
+        <KpiTile
+          label="實際淨額"
+          value={formatMoney(summary.observed_net_trading_pnl)}
+          sub={commissionSub(summary.commission_status)}
+          tone={tone(summary.observed_net_trading_pnl)}
+        />
+        <KpiTile
+          label="估計淨額"
+          value={formatMoney(summary.estimated_net_trading_pnl)}
+          sub={commissionSub(summary.estimated_commission_status)}
+          tone={tone(summary.estimated_net_trading_pnl)}
+        />
+      </div>
+      <p className="muted">毛額 / 實際淨額 / 估計淨額只計已實現部分（持倉中的交易不計未實現）・不含利息、股息{summary.scope === 'VISIBLE_ROWS_ONLY' ? '・合計只含可見列' : ''}</p>
       {(counterfactual || summary.includes_backfill === true) && <p className="muted">{BACKFILL_NOTE}</p>}
       {excludedLine && <p className="muted">{excludedLine}</p>}
       {reasons.length > 0 && (

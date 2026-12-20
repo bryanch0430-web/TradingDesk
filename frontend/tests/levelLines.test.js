@@ -101,3 +101,73 @@ test('levelPlacement: in range at its price; off scale pinned to the edge only w
   assert.equal(levelPlacement(null, 40, 42, true), null)
   assert.equal(levelPlacement('x', 40, 42, true), null)
 })
+
+const GEOM = {
+  yPrice: (p) => 10 + (50 - Number(p)) * 10, // 50 -> y 10, 40 -> y 110
+  xCenter: (i) => 60 + i * 10 + 5,
+  lo: 40,
+  hi: 50,
+  xLeft: 60,
+  xRight: 560,
+  step: 10,
+  top: 10,
+}
+
+test('watchLine maps an active watch; none without a target price', async () => {
+  const { watchLine } = await import('../src/event_desk/chart/levelLines.js')
+  const w = watchLine({ watch_id: 7, timeframe: '5m', condition: '向上突破', target_price: '45.10' })
+  assert.equal(w.key, 'watch:7')
+  assert.equal(w.price, '45.10')
+  assert.equal(w.label, 'AI追蹤 [5m] 向上突破')
+  assert.equal(w.labelSide, 'end')
+  assert.equal(watchLine({ watch_id: 8, target_price: null }), null)
+  assert.equal(watchLine(null), null)
+})
+
+test('layoutLevelLines: labels of position lines, trade levels and watches share one collision pass', async () => {
+  const { layoutLevelLines, watchLine } = await import('../src/event_desk/chart/levelLines.js')
+  const lines = [
+    { key: 'pos:stop', price: '45.00', label: '停損', color: 'c', dash: '', labelSide: 'end' },
+    { key: 't1:exit-0', price: '45.02', label: '賣出價', color: 'c', dash: '', labelSide: 'end' },
+    watchLine({ watch_id: 1, timeframe: '1d', condition: '跌破', target_price: '45.01' }),
+  ]
+  const out = layoutLevelLines(lines, GEOM)
+  assert.equal(out.length, 3)
+  const ys = out.map((o) => o.textY)
+  for (let i = 0; i < ys.length; i += 1) {
+    for (let j = i + 1; j < ys.length; j += 1) assert.ok(Math.abs(ys[i] - ys[j]) >= 12, `labels ${i} and ${j} overlap`)
+  }
+  // Lines stay at their own price; only labels move.
+  assert.equal(out[0].y, GEOM.yPrice('45.00'))
+  assert.equal(out[2].line.kind, 'watch')
+})
+
+test('layoutLevelLines pins an off-scale watch at the edge with 圖外 instead of dropping it', async () => {
+  const { layoutLevelLines, watchLine } = await import('../src/event_desk/chart/levelLines.js')
+  const out = layoutLevelLines([
+    watchLine({ watch_id: 1, timeframe: '1d', condition: '突破', target_price: '55' }),
+    watchLine({ watch_id: 2, timeframe: '1d', condition: '跌破', target_price: '30' }),
+  ], GEOM)
+  assert.equal(out.length, 2)
+  assert.equal(out[0].off, 'above')
+  assert.equal(out[0].suffix, ' ↑ 圖外')
+  assert.equal(out[0].y, GEOM.yPrice(50))
+  assert.ok(out[0].textY > out[0].y, 'label of a line pinned at the top prints below it')
+  assert.equal(out[1].off, 'below')
+  assert.equal(out[1].suffix, ' ↓ 圖外')
+  assert.equal(out[1].y, GEOM.yPrice(40))
+  // pin: false still drops off-scale lines.
+  assert.equal(layoutLevelLines([{ key: 'x', price: '55' }], { ...GEOM, pin: false }).length, 0)
+})
+
+test('layoutLevelLines: span narrower than its label keeps the line, drops the label, and frees the row', async () => {
+  const { layoutLevelLines } = await import('../src/event_desk/chart/levelLines.js')
+  const out = layoutLevelLines([
+    { key: 'narrow', price: '45', label: 'a', fromIdx: 3, toIdx: 4, labelSide: 'end' },
+    { key: 'full', price: '45', label: 'b', labelSide: 'start' },
+  ], GEOM)
+  assert.equal(out[0].showLabel, false)
+  assert.equal(out[1].showLabel, true)
+  assert.equal(out[1].textY, GEOM.yPrice(45) - 4)
+  assert.equal(out[1].anchor, 'start')
+})

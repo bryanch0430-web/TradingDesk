@@ -19,6 +19,8 @@ function normalizeWatchId(id) {
 export default function WatchesTable({ watches, onLocateChart }) {
   const [cancelling, setCancelling] = useState({})
   const [cancelErrors, setCancelErrors] = useState({})
+  // Two-step cancel: the first click asks in the row (確認取消 / 返回); only 確認取消 sends the cancel.
+  const [confirmingId, setConfirmingId] = useState(null)
 
   const watchesMissing = watches.data != null && !Array.isArray(watches.data.items)
   const activeWatches = Array.isArray(watches.data?.items) ? watches.data.items : []
@@ -26,7 +28,7 @@ export default function WatchesTable({ watches, onLocateChart }) {
   const handleCancelWatch = async (w) => {
     const id = normalizeWatchId(w.watch_id)
     if (!id || cancelling[id]) return
-    if (!window.confirm(`取消追蹤 ${show(w.symbol)} ${show(w.condition)}？`)) return
+    setConfirmingId(null)
     setCancelling((prev) => ({ ...prev, [id]: true }))
     setCancelErrors((prev) => {
       if (!(id in prev)) return prev
@@ -81,6 +83,7 @@ export default function WatchesTable({ watches, onLocateChart }) {
                 const hasWatchId = Boolean(watchId)
                 const isPending = hasWatchId && Boolean(cancelling[watchId])
                 const rowError = hasWatchId ? cancelErrors[watchId] : null
+                const isConfirming = hasWatchId && confirmingId === watchId
                 return (
                   <tr key={watchId || `watch-${idx}`}>
                     <td>
@@ -101,14 +104,29 @@ export default function WatchesTable({ watches, onLocateChart }) {
                     <td className="wrap-cell">{show(w.note)}</td>
                     <td className="nowrap">{formatTaipei(w.expires_utc)}</td>
                     <td className="center">
-                      <button
-                        type="button"
-                        className="link-btn"
-                        disabled={!hasWatchId || isPending}
-                        onClick={() => handleCancelWatch(w)}
-                      >
-                        {isPending ? '取消中…' : '取消追蹤'}
-                      </button>
+                      {isConfirming && !isPending ? (
+                        <span className="inline-confirm" role="group" aria-label={`取消追蹤 ${show(w.symbol)} ${show(w.condition)}？`}>
+                          <button
+                            type="button"
+                            className="link-btn danger"
+                            onClick={() => handleCancelWatch(w)}
+                          >
+                            確認取消
+                          </button>
+                          <button type="button" className="link-btn" onClick={() => setConfirmingId(null)}>
+                            返回
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="link-btn"
+                          disabled={!hasWatchId || isPending}
+                          onClick={() => setConfirmingId(watchId)}
+                        >
+                          {isPending ? '取消中…' : '取消追蹤'}
+                        </button>
+                      )}
                       {rowError && (
                         <div className="down" role="alert">
                           取消失敗：{rowError}

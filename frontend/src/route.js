@@ -100,6 +100,8 @@ export function parseHash(hash) {
       tf: rawTf && VALID_TIMEFRAMES.has(rawTf) ? rawTf : null,
       range: rawRange && VALID_RANGES.has(rawRange) ? rawRange : null,
       at: params.get('at') || null,
+      // `rid`: the decision whose marker the chart highlights (set by "locate on chart"; one-shot like `at`).
+      researchId: params.get('rid') || null,
       hidden,
     }
   } catch {
@@ -139,6 +141,7 @@ export function formatHash(route) {
   if (typeof r.tf === 'string' && VALID_TIMEFRAMES.has(r.tf)) qs.push(`tf=${encodeURIComponent(r.tf)}`)
   if (typeof r.range === 'string' && VALID_RANGES.has(r.range)) qs.push(`range=${encodeURIComponent(r.range)}`)
   if (typeof r.at === 'string' && r.at) qs.push(`at=${encodeURIComponent(r.at)}`)
+  if (typeof r.researchId === 'string' && r.researchId) qs.push(`rid=${encodeURIComponent(r.researchId)}`)
   const hidden = Array.isArray(r.hidden)
     ? [...new Set(r.hidden.filter((k) => typeof k === 'string' && k))]
     : []
@@ -161,10 +164,14 @@ export function mergeRoute(current, patch) {
       }
     : { ...emptyFilters(), ...baseFilters }
 
+  const view = p.view !== undefined ? p.view : base.view
+  // researchId belongs to the view it was set in (a decision's detail, or the chart's highlighted decision):
+  // switching view or chart symbol without naming one clears it, so it never leaks into the other view.
+  const keepResearchId = view === base.view && (p.symbol === undefined || (p.symbol || null) === base.symbol)
   const next = {
-    view: p.view !== undefined ? p.view : base.view,
+    view,
     tradeId: p.tradeId !== undefined ? (p.tradeId || null) : base.tradeId,
-    researchId: p.researchId !== undefined ? (p.researchId || null) : base.researchId,
+    researchId: p.researchId !== undefined ? (p.researchId || null) : (keepResearchId ? base.researchId : null),
     symbol: p.symbol !== undefined ? (p.symbol || null) : base.symbol,
     tf: p.tf !== undefined ? (p.tf || null) : base.tf,
     range: p.range !== undefined ? (p.range || null) : base.range,

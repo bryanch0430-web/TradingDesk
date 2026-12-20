@@ -28,8 +28,8 @@ export default function OrdersTable({ overview, onOpenDecision, onLocateChart })
           <table className="wl">
             <thead>
               <tr>
-                <th>建立時間 (台北)</th>
                 <th>代號</th>
+                <th>建立時間 (台北)</th>
                 <th>方向</th>
                 <th>單別</th>
                 <th className="num">數量</th>
@@ -45,7 +45,6 @@ export default function OrdersTable({ overview, onOpenDecision, onLocateChart })
                 const st = ORDER_STATUS_LABELS[o.status] || { label: show(o.status), tone: 'neutral' }
                 return (
                   <tr key={o.order_ref}>
-                    <td className="nowrap">{formatTaipei(o.created_utc)}</td>
                     <td>
                       <button
                         type="button"
@@ -55,6 +54,7 @@ export default function OrdersTable({ overview, onOpenDecision, onLocateChart })
                         <b>{o.symbol}</b>
                       </button>
                     </td>
+                    <td className="nowrap">{formatTaipei(o.created_utc)}</td>
                     <td>{o.action}</td>
                     <td>{o.order_type}/{o.tif}</td>
                     <td className="num">{num(o.quantity)}</td>

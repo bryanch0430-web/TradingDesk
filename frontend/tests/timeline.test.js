@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildTimeline } from '../src/event_desk/trades/timeline.js'
+import { buildTimeline, ACTIVE_ORDER_STATUSES, isActiveOrderStatus } from '../src/event_desk/trades/timeline.js'
 
 test('buildTimeline maps 3 FAZ legs with found, unfound, and missing decisions', () => {
   const legs = [
@@ -239,4 +239,24 @@ test('buildTimeline simulated leg without matching decision is not linkable', ()
   const rows = buildTimeline(SIM_LEGS, [], bfBase)
   assert.equal(rows[1].linkable, false)
   assert.equal(rows[1].badge, '系統關閉 · AI 模擬補登')
+})
+
+test('ACTIVE_ORDER_STATUSES is the backend active set (PENDING_RECONCILE and CANCEL_REQUESTED included)', () => {
+  assert.deepEqual([...ACTIVE_ORDER_STATUSES].sort(), [
+    'CANCEL_REQUESTED', 'PARTIALLY_FILLED', 'PENDING_RECONCILE', 'PENDING_SEND', 'PRE_SUBMITTED', 'SUBMITTED',
+  ])
+  for (const st of ['FILLED', 'CANCELLED', 'REJECTED', 'RECONCILE_NOT_FOUND', 'BLOCKED', 'EXPIRED', null, undefined, '']) {
+    assert.equal(isActiveOrderStatus(st), false, String(st))
+  }
+  assert.equal(isActiveOrderStatus('CANCEL_REQUESTED'), true)
+  assert.equal(isActiveOrderStatus('PENDING_RECONCILE'), true)
+})
+
+test('buildTimeline close note also shows for PENDING_RECONCILE and CANCEL_REQUESTED', () => {
+  for (const st of ['PENDING_RECONCILE', 'CANCEL_REQUESTED']) {
+    const day = buildTimeline(SIM_LEGS, [], { ...bfBase, still_held_qty: '3', close_status: st, close_tif: 'DAY' })
+    assert.equal(day[2].note, '平倉單已送出', st)
+    const opg = buildTimeline(SIM_LEGS, [], { ...bfBase, still_held_qty: '3', close_status: st, close_tif: 'OPG' })
+    assert.equal(opg[2].note, '已排程於下次開盤平倉', st)
+  }
 })

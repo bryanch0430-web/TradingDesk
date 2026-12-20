@@ -1,6 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeDailyRows, buildDailyChartBars } from '../src/event_desk/positions/dailyRows.js'
+import {
+  mergeDailyRows,
+  buildDailyChartBars,
+  hasAnyTradePnl,
+  chartSlots,
+  chartExtremes,
+  xTickIndices,
+  stepSlot,
+} from '../src/event_desk/positions/dailyRows.js'
 
 test('mergeDailyRows joins matching dates and fills null for missing trade side, newest first', () => {
   const rows = mergeDailyRows(
@@ -216,4 +224,59 @@ test('buildDailyChartBars handles empty, all-null, and malformed inputs', () => 
   assert.equal(allNull.count, 3)
   assert.equal(allNull.maxAbs, 1)
   assert.deepEqual(allNull.bars, [])
+})
+
+test('hasAnyTradePnl is false when every row lacks a usable trade P&L', () => {
+  assert.equal(hasAnyTradePnl([{ tradePnlUsd: null }, { tradePnlUsd: '' }, { tradePnlUsd: 'NaN' }]), false)
+  assert.equal(hasAnyTradePnl([]), false)
+  assert.equal(hasAnyTradePnl(null), false)
+  assert.equal(hasAnyTradePnl([{ tradePnlUsd: null }, { tradePnlUsd: '0.00' }]), true)
+})
+
+test('chartSlots is oldest-first and does not mutate the input', () => {
+  const rows = [{ date: '2026-12-15' }, { date: '2026-12-14' }]
+  assert.deepEqual(chartSlots(rows).map((r) => r.date), ['2026-12-14', '2026-12-15'])
+  assert.deepEqual(rows.map((r) => r.date), ['2026-12-15', '2026-12-14'])
+  assert.deepEqual(chartSlots(undefined), [])
+})
+
+test('chartExtremes picks the highest positive and lowest negative bars, null when absent', () => {
+  const { bars } = buildDailyChartBars([
+    { date: '2026-12-15', tradePnlUsd: '12.00' },
+    { date: '2026-12-14', tradePnlUsd: '233.47' },
+    { date: '2026-12-11', tradePnlUsd: '0.00' },
+    { date: '2026-12-10', tradePnlUsd: '-42.10' },
+    { date: '2026-12-09', tradePnlUsd: '-5.00' },
+  ])
+  const ex = chartExtremes(bars)
+  assert.equal(ex.maxBar.row.tradePnlUsd, '233.47')
+  assert.equal(ex.minBar.row.tradePnlUsd, '-42.10')
+
+  const onlyUp = chartExtremes(buildDailyChartBars([{ date: 'a', tradePnlUsd: '1.00' }, { date: 'b', tradePnlUsd: '0.00' }]).bars)
+  assert.equal(onlyUp.maxBar.row.tradePnlUsd, '1.00')
+  assert.equal(onlyUp.minBar, null)
+  assert.deepEqual(chartExtremes([]), { maxBar: null, minBar: null })
+  assert.deepEqual(chartExtremes(null), { maxBar: null, minBar: null })
+})
+
+test('xTickIndices gives start / middle / end without duplicates', () => {
+  assert.deepEqual(xTickIndices(0), [])
+  assert.deepEqual(xTickIndices(1), [0])
+  assert.deepEqual(xTickIndices(2), [0, 1])
+  assert.deepEqual(xTickIndices(3), [0, 1, 2])
+  assert.deepEqual(xTickIndices(90), [0, 44, 89])
+  assert.deepEqual(xTickIndices(null), [])
+})
+
+test('stepSlot moves with arrows, jumps with Home/End, starts at the newest slot', () => {
+  assert.equal(stepSlot(null, 'ArrowLeft', 5), 4)
+  assert.equal(stepSlot(null, 'ArrowRight', 5), 4)
+  assert.equal(stepSlot(2, 'ArrowLeft', 5), 1)
+  assert.equal(stepSlot(0, 'ArrowLeft', 5), 0)
+  assert.equal(stepSlot(4, 'ArrowRight', 5), 4)
+  assert.equal(stepSlot(2, 'Home', 5), 0)
+  assert.equal(stepSlot(2, 'End', 5), 4)
+  assert.equal(stepSlot(9, 'ArrowLeft', 5), 4)
+  assert.equal(stepSlot(2, 'Enter', 5), null)
+  assert.equal(stepSlot(2, 'ArrowLeft', 0), null)
 })

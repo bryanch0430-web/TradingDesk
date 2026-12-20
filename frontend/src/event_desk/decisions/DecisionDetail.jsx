@@ -3,7 +3,7 @@ import useFetch from '../../useFetch.js'
 import { asPercent, num, pct, show, formatTaipei } from '../../format.js'
 import {
   ORDER_STATUS_LABELS, TOOL_META, TRIGGER_LABELS, BACKFILL_LABEL,
-  detailPollMs, formatToolArgs, resolveRiskMeta, isBackfillDecision,
+  detailPollMs, formatToolArgs, resolveRiskMeta, isBackfillDecision, orderStatusText, planUpdateView,
 } from '../../labels.js'
 import StateBlock from '../../components/StateBlock.jsx'
 import SyncStatus from '../../components/SyncStatus.jsx'
@@ -132,6 +132,20 @@ function RedoControl({ d, onDone, onSelectResearch }) {
   )
 }
 
+// A HOLD's requested plan update (raw model values; whether it was applied is shown on the position's plan).
+function PlanUpdateBlock({ dec }) {
+  const v = planUpdateView(dec)
+  if (!v) return null
+  return (
+    <div className="proposal-metrics">
+      <b>計畫更新（AI 要求）</b>
+      <span className="metric-pill">新持有天數 {v.holdingDays}</span>
+      <span className="metric-pill">新停損 {v.stopPct}</span>
+      <span className="muted">是否採用以持倉計畫為準</span>
+    </div>
+  )
+}
+
 function heroToneOf(status, action) {
   if (status === 'FAILED' || status === 'TIMEOUT') return 'hero-bad'
   if (action === 'BUY') return 'hero-buy'
@@ -239,6 +253,7 @@ export default function DecisionDetail({ researchId, onLocateChart, onSelectRese
                         <span className="metric-pill">預計持有 {show(dec.holding_days)} 交易日</span>
                         <span className="metric-pill">參考停損 {pct(dec.stop_pct)}</span>
                       </div>
+                      <PlanUpdateBlock dec={dec} />
                       <p className="hero-rationale">{show(dec.rationale)}</p>
                       {(dec.evidence || []).length > 0 && (
                         <div className="citation-row">
@@ -400,7 +415,7 @@ export default function DecisionDetail({ researchId, onLocateChart, onSelectRese
                   <div key={o.order_ref} className="order-card">
                     <p>
                       <b>{o.symbol} {o.action} {num(o.quantity)} 股</b> ({o.order_type}/{o.tif}) ·
-                      狀態：<b>{o.status}</b> · 已成 {num(o.filled_qty)} / 剩餘 {num(o.remaining_qty)} ·
+                      狀態：<b>{orderStatusText(o.status)}</b> · 已成 {num(o.filled_qty)} / 剩餘 {num(o.remaining_qty)} ·
                       決策參考價 <b>{num(o.decision_ref_price)}</b> · 實際成交均價 <b>{num(o.avg_fill_price)}</b>
                     </p>
                     {o.messages?.length > 0 && <p className="muted">訊息：{o.messages.join(' | ')}</p>}
