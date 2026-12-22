@@ -16,9 +16,9 @@ def _prompt() -> str:
     return agent.event_system_prompt(25, 8, "PAPER_SUBMIT", 90)
 
 
-def test_version_is_v39():
-    assert agent.PROMPT_VERSION == "desk-agent-v3.9"
-    assert "Prompt version: desk-agent-v3.9." in _prompt()
+def test_version_is_v41():
+    assert agent.PROMPT_VERSION == "desk-agent-v4.1"  # v4.1 keeps the v3.9 text
+    assert "Prompt version: desk-agent-v4.1." in _prompt()
 
 
 def test_the_re_review_paragraph_names_the_real_payload_flag_and_lifts_the_price_exit_rule():

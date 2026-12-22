@@ -14,7 +14,20 @@ from collections.abc import Callable, Mapping
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
-from event_desk import authz, backup, buy_caps_wiring, exit_incident, lease, ledger, order_state, positions, release_guard, settings, sqlite_guard
+from event_desk import (
+    authz,
+    backup,
+    buy_caps_wiring,
+    exit_incident,
+    lease,
+    ledger,
+    order_state,
+    positions,
+    practice,
+    release_guard,
+    settings,
+    sqlite_guard,
+)
 from event_desk import commission as commission_mod
 
 logger = logging.getLogger(__name__)
@@ -1545,6 +1558,39 @@ class DeskStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
+    def pending_old_news(self, now_utc: dt.datetime, max_age_minutes: float) -> list[dict]:
+        """PENDING live NEWS events published (or, without a publish time, received) more than max_age_minutes ago.
+        A redo the user asked for keeps the original publish time, so it is never listed."""
+        cutoff_s = _iso(now_utc - dt.timedelta(minutes=float(max_age_minutes))) or ""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM events
+                WHERE status = 'PENDING' AND event_type = 'NEWS' AND replay_mode = 0
+                  AND COALESCE(NULLIF(published_utc, ''), received_utc) < ?
+                """,
+                (cutoff_s,),
+            ).fetchall()
+        return [ev for ev in (self._row_to_event(r) for r in rows) if ev and not (ev.get("payload") or {}).get("redo_of_event_id")]
+
+    def expire_old_news(self, event_ids: list[str], now_utc: dt.datetime) -> int:
+        """EXPIRED_BACKLOG for the given events that are still PENDING (a claimed event is left alone)."""
+        now_s = _iso(now_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                n = 0
+                for eid in event_ids:
+                    n += self._conn.execute(
+                        "UPDATE events SET status = 'EXPIRED_BACKLOG', updated_utc = ? WHERE event_id = ? AND status = 'PENDING'",
+                        (now_s, eid),
+                    ).rowcount
+                self._conn.execute("COMMIT")
+                return n
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
     @_rollback_on_error
     def mark_event_status(
         self,
@@ -1822,7 +1868,7 @@ class DeskStore:
                         "trigger_source": r["trigger_source"],
                         "status": r["status"],
                         "market_view": r["market_view"],
-                        "decisions": _jload(r["decisions_json"], []),
+                        "decisions": practice.as_the_ai_sized(_jload(r["decisions_json"], [])),
                         "no_trade_reason": r["no_trade_reason"],
                         "orders": [dict(o) for o in orows],
                     }
@@ -1986,9 +2032,14 @@ class DeskStore:
 
     @_rollback_on_error
     def save_holdings_snapshot(self, snap: dict) -> int:
+        """Store a snapshot. In a practice run it is first converted IN PLACE to the practice account (practice.apply),
+        here because every reader and every order size goes through a saved snapshot."""
+        practice.apply(self, snap)
         vals = dict(snap.get("values") or snap.get("account_values") or {})
         if snap.get("currency_info"):
             vals["_currency_info"] = snap["currency_info"]
+        if snap.get("practice"):
+            vals["_practice"] = snap["practice"]
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             cur = self._conn.execute(
@@ -2140,6 +2191,8 @@ class DeskStore:
         for r in rows:
             vals = _jload(r["values_json"], {})
             ccy_info = vals.pop("_currency_info", None) if isinstance(vals, dict) else None
+            if isinstance(vals, dict):
+                vals.pop("_practice", None)
             self.upsert_daily_pnl_from_snapshot(
                 {
                     "source": r["source"],
@@ -2161,7 +2214,9 @@ class DeskStore:
     def _snapshot_row_to_dict(row: sqlite3.Row) -> dict:
         vals = _jload(row["values_json"], {})
         ccy_info = vals.pop("_currency_info", None) if isinstance(vals, dict) else None
+        practice_info = vals.pop("_practice", None) if isinstance(vals, dict) else None
         return {
+            "practice": practice_info,
             "id": row["id"],
             "snapshot_id": f"snap_{row['id']}",
             "taken_utc": row["taken_utc"],
@@ -3351,6 +3406,15 @@ class DeskStore:
             " ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_utc = excluded.updated_utc",
             (key, _jdump(value), now_s),
         )
+
+    def get_desk_run(self) -> dict | str | None:
+        """The DESK_RUN record (practice.new_run), None when this database has none; '<unreadable>' when it is damaged."""
+        return self._get_control(practice.RUN_KEY)[1]
+
+    def put_desk_run(self, run: dict) -> None:
+        practice.account_of(run)  # refuses an unusable record
+        with self._lock:
+            self._put_control_tx(practice.RUN_KEY, run, run["started_utc"])
 
     def get_reconciliation_lock(self) -> dict | None:
         """The RECONCILIATION_REQUIRED lock, or None when it is not set. Fail closed: a stored value that is not a
@@ -4929,6 +4993,8 @@ class DeskStore:
         from event_desk import taxonomy
 
         imported = {"news": 0, "decisions": 0}
+        if self.get_desk_run() is not None:
+            return imported  # started empty on purpose (new-run): the old files stay out
         news_path = data_dir / "news" / "news.jsonl"
         dec_path = data_dir / "decisions" / "decisions.jsonl"
         with self._lock:

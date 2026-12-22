@@ -22,6 +22,8 @@ python -m event_desk backup [--dest=DIR]
     online consistent SQLite backup (safe while worker/API run; verifies integrity + SHA-256)
 python -m event_desk restore <BACKUP_DB> [--force]
     restore SQLite backup while desk is stopped (preserves/creates STOP_ORDERS kill switch)
+python -m event_desk.new_run [--practice-hkd=10000 --size-multiplier=5] [--yes]
+    archive the database and start an empty one, optionally as a small practice account (preview without --yes)
 python -m event_desk holdings      print the IBKR paper snapshot (read-only connection)
 python -m event_desk kill          create the kill-switch file: no order is sent until `python -m event_desk unkill`
 python -m event_desk unkill
@@ -390,6 +392,7 @@ def worker_cmd(argv: list[str], out=print) -> int:
                     exp_n = store.expire_stale_pending_news(w.clock(), max_age_hours=max_pend_h)
                     if exp_n:
                         out(f"Expired stale pending news: {exp_n}")
+                w.skip_old_news_once()
                 w.raise_if_lease_lost()
                 proc = w.process_pending_events(no_submit=no_submit)
                 w.raise_if_lease_lost()

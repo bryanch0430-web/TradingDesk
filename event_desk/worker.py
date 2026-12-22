@@ -232,6 +232,21 @@ class DeskWorker:
             self.executor.lease_generation_getter = self.current_lease_generation  # recorded on each reconcile run
         return acquired
 
+    def wait_for_lease(self, *, sleep_fn=time.sleep, poll_seconds: float = 5.0) -> lease.Lease:
+        """acquire_lease, but wait for a worker whose window was closed: it never released its lease, which then runs out
+        after lease_ttl_seconds. A holder that renews the lease is alive: LeaseHeld at once, it is never taken over."""
+        expires: str | None = None
+        while True:
+            try:
+                return self.acquire_lease()
+            except lease.LeaseHeld as exc:
+                if expires is not None and exc.expires_utc != expires:
+                    raise
+                if expires is None:
+                    logger.warning("the previous worker did not close cleanly; waiting for its lease to end at %s UTC", exc.expires_utc)
+                expires = exc.expires_utc
+            sleep_fn(poll_seconds)
+
     def current_lease_generation(self) -> int | None:
         held = self.active_lease
         return held.lease_generation if held is not None else None
@@ -600,6 +615,38 @@ class DeskWorker:
             self.store.save_holdings_snapshot(snap)
             self._last_holdings_snap = snap
             return snap
+
+    def _held_symbols(self) -> set[str] | None:
+        """Funds held by the broker or, in case its position list came back incomplete, by the desk's own records.
+        None when the holdings are not known."""
+        snap = self.refresh_holdings_snapshot(max_age_seconds=HEARTBEAT_SNAPSHOT_MAX_AGE_S)
+        connected, _age = exits.snapshot_connected_and_age(snap, self.clock())
+        qty = store_mod.snapshot_stk_quantities(snap) if connected else None
+        if qty is None:
+            return None
+        held = {sym for sym, q in qty.items() if not isinstance(q, Decimal) or q != 0}  # an unreadable quantity counts as held
+        return held | {str(e["symbol"]).upper() for e in self.store.list_position_epochs() if not e.get("closed_utc")}
+
+    def skip_old_news_once(self) -> int:
+        """Expire queued news older than [news] max_ai_news_age_minutes before the AI reads it, unless it names a held
+        fund (user decision 2026-12-22). Missing or unusable setting = off. Unknown holdings or any error = nothing is
+        skipped here (max_pending_news_age_hours still applies). The article stays in news_items, where the AI can find it."""
+        raw = self.cfg.get("news", {}).get("max_ai_news_age_minutes", 0)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 < raw < float("inf"):
+            return 0
+        try:
+            old = self.store.pending_old_news(self.clock(), raw)
+            held = self._held_symbols() if old else None
+            if held is None:
+                return 0
+            ids = [ev["event_id"] for ev in old if not held & {str(s).upper() for s in ev.get("symbols") or []}]
+            n = self.store.expire_old_news(ids, self.clock()) if ids else 0
+        except Exception:
+            logger.warning("old-news filter failed; no news was skipped", exc_info=True)
+            return 0
+        if n:
+            logger.info("old news skipped without an AI review: %d (older than %s min, no held fund)", n, raw)
+        return n
 
     def _note_lease_lost(self, exc: BaseException) -> None:
         """G3: a LeaseLost seen on ANY thread (e.g. the submit fence inside a research pool thread) sets the same
@@ -1762,7 +1809,10 @@ class DeskWorker:
         stale_secs = agent.stale_cutoff_seconds(self.cfg)
         self._no_submit = bool(no_submit)
         self._stopping = False
-        self.acquire_lease()
+        if once:
+            self.acquire_lease()
+        else:
+            self.wait_for_lease(sleep_fn=sleep_fn)
         pool: concurrent.futures.ThreadPoolExecutor | None = None
         in_flight: dict[concurrent.futures.Future, dict] = {}
         # A3: every startup step runs under the finally that releases the lease. Order: acquire -> heartbeat ->
@@ -1863,6 +1913,7 @@ class DeskWorker:
                 max_pend_h = float(self.cfg.get("news", {}).get("max_pending_news_age_hours", 4))
                 if max_pend_h > 0:
                     self.store.expire_stale_pending_news(self.clock(), max_age_hours=max_pend_h)
+                self.skip_old_news_once()
                 if pool is not None:
                     while len(in_flight) < workers:
                         self.raise_if_lease_lost()

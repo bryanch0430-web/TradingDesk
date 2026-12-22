@@ -178,6 +178,8 @@ default_trailing_stop_pct = 6.0  # used when the entry has no decision stop or t
 default_take_profit_pct = 12.0 # 0 disables automatic take-profit exit trigger
 inverse_max_holding_days = 3   # short/inverse 3x ETFs decay rapidly; cap holding horizon
 eod_exit_minutes_before_close = 30  # last planned day: EOD_EXIT window [close - 30 min, close - 2 min) (0 = off; 5-120; 30 since 2026-12-18, was 15)
+overnight_lean = true          # show the AI the tested overnight average on a time-exit review (event_desk/overnight.py, prompt
+                               # v4.0). A fact only: no order, size, stop or exit rule changes. OFF SWITCH: false
 # Plan update from an AI HOLD on an EOD_EXIT / TIME_STOP review (event_desk/plan_update.py, prompt v3.8; RISK_POLICY.md):
 # only the HOLD's explicit new_holding_days / new_stop_pct (never its holding_days / stop_pct; null = not requested; a
 # bad value refuses that field only). new_holding_days: 1..max_plan_extension_days trading days from the review's New
@@ -226,6 +228,7 @@ allow_yfinance_fallback = true
 [news]
 max_trigger_news_age_hours = 6
 max_pending_news_age_hours = 4
+max_ai_news_age_minutes = 30      # older news skips the AI unless it names a held fund (0 or missing = off); read at start-up
 noise_sources = [
   "the motley fool",
   "zacks investment research",

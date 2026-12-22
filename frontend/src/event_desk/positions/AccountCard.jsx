@@ -74,6 +74,22 @@ function ExitIncidentBadges({ info }) {
   )
 }
 
+function PracticeNotice({ practice }) {
+  return (
+    <>
+      <div className="notice" role="note">
+        練習帳戶：以 HKD {num(practice.start_hkd)} 起步（{formatTaipei(practice.started_utc)} 開始），AI 的買入比例會放大{' '}
+        {num(practice.size_multiplier)} 倍。下列金額是練習帳戶；IBKR 模擬帳戶實際為 USD {num(practice.broker_nlv_usd)}。
+      </div>
+      <div className="desk-kpi-grid cols-3">
+        <KpiTile label="練習淨值" value={`HKD ${num(practice.nlv_hkd)}`} />
+        <KpiTile label="開始至今盈虧（已扣手續費）" value={`HKD ${num(practice.pnl_hkd)} (${pct(practice.pnl_pct)})`} />
+        <KpiTile label={practice.fees_estimated ? '已付手續費（部分為估計）' : '已付手續費'} value={`HKD ${num(practice.fees_hkd)}`} />
+      </div>
+    </>
+  )
+}
+
 export default function AccountCard({ overview, onRefresh, children }) {
   const d = overview.data
   const connInfo = d ? (CONN_LABELS[d.connection_status] || [show(d.connection_status), 'off']) : ['—', 'off']
@@ -131,7 +147,8 @@ export default function AccountCard({ overview, onRefresh, children }) {
             {!d.readonly_only && d.connection_note && (
               <div className="notice">{d.connection_note}</div>
             )}
-            {d.currency_info?.base_currency && d.currency_info.base_currency !== 'USD' && (
+            {d.practice && <PracticeNotice practice={d.practice} />}
+            {!d.practice && d.currency_info?.base_currency && d.currency_info.base_currency !== 'USD' && (
               <p className="muted">
                 帳戶基準幣別：<b>{d.currency_info.base_currency}</b>
                 （1 USD = {num(d.currency_info.fx_base_per_usd)} {d.currency_info.base_currency}），

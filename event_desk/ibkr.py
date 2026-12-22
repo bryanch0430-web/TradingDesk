@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
-from event_desk import authz, calendar, data_freshness, lease, ledger, order_state, release_guard, settings
+from event_desk import authz, calendar, data_freshness, lease, ledger, order_state, practice, release_guard, settings
 from event_desk import commission as commission_mod
 from event_desk.market_data import IntradayBarsResult, Quote
 
@@ -1676,13 +1676,17 @@ class PaperExecutor:
         return ok, _merge_fills([*exec_fills, *session_fills])
 
     def _record_executions(self, store, merged: list, now_s: str, summary: dict, mismatches: list) -> None:
-        """Every execution of a desk order (any status) and every desk: execution the desk has no row for."""
+        """Every execution of a desk order (any status) and every desk: execution the desk has no row for (except a trade
+        the archived run finished before this database was started, practice.is_archived_execution)."""
+        run = store.get_desk_run()
         for fl in merged:
             ref = str(getattr(fl.execution, "orderRef", "") or "")
             if not ref:
                 continue
             if store.get_order(ref) is None:
-                if ref.startswith("desk:"):
+                if practice.is_archived_execution(run, ref, getattr(fl, "time", None)):
+                    summary["archived_run_executions"] = summary.get("archived_run_executions", 0) + 1
+                elif ref.startswith("desk:"):
                     mismatches.append({"kind": "UNKNOWN_DESK_EXECUTION", "order_ref": ref, "exec_id": str(getattr(fl.execution, "execId", ""))})
                 continue
             res = self._record_ib_fill(store, ref, fl, now_s)

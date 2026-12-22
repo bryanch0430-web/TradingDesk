@@ -38,7 +38,7 @@ import datetime as dt
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from pathlib import Path
 
-from event_desk import authz, buy_caps_wiring, calendar, data_freshness, exits, ibkr, llm, release_guard, settings
+from event_desk import authz, buy_caps_wiring, calendar, data_freshness, exits, ibkr, llm, practice, release_guard, settings
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
 
@@ -577,6 +577,11 @@ def evaluate_and_reserve(
 
         if act == "BUY" and sym not in universe:
             record_reject(sym, act, policy, "REJECTED", [f"{sym} 不在核准的 ETF 觀察池清單內"])
+            continue
+
+        unconverted = practice.refusal(store, holdings_snapshot) if act == "BUY" else None
+        if unconverted:
+            record_reject(sym, act, policy, "REJECTED", [unconverted])
             continue
 
         acct_snap = {

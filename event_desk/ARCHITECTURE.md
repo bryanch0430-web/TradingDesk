@@ -60,6 +60,11 @@ at the same files.
   The guards in `llm.py` can only turn a BUY into a smaller BUY or a HOLD; they never touch SELL or HOLD.
 - Exits are not automatic. The exit monitor only enqueues a `POSITION_EXIT` event; the model decides SELL or HOLD
   (section 11).
+- Old news skips the AI (`worker.skip_old_news_once`, `[news] max_ai_news_age_minutes = 30`, user decision 2026-12-22):
+  before each claim, a PENDING live NEWS event published more than 30 minutes ago becomes `EXPIRED_BACKLOG`, unless it
+  names a held fund (broker snapshot or an open position epoch). Never skipped: any other event type, a replay, a redo the
+  user asked for. Unknown holdings or an error skip nothing; the 4-hour rule (`max_pending_news_age_hours`) still applies.
+  The article stays in `news_items` for the AI's news lookups. 0 or missing = off.
 - Model routing (`llm.select_model`, `[llm]` in `desk.toml`): routine media NEWS / REVALIDATE_RTH -> `fast_model`
   (Haiku); MTF_SETUP, KLINE_WATCH and official high-impact news -> `intraday_model`; KLINE_ALERT and price
   POSITION_EXITs -> `postclose_model` (Sonnet); a POSITION_EXIT whose own `payload.reason_code` is `EOD_EXIT` /
@@ -592,6 +597,47 @@ All are GET and need no parameters. They are served by the API process, which op
 - `GET /api/desk/trades?ledger=<NAME>` and `/api/desk/trades/<id>`: no parameter is `OBSERVED_STRATEGY_LEDGER`; an unknown name is 422. Read `ledger`, `commission_status`, and the three P&L figures together; `ledger_totals.complete: false`
   means a filtered subset.
 - `GET /api/desk/overview`: holdings from the latest stored snapshot; it calls the broker (and saves a snapshot) only if there is none or a refresh is forced.
+
+### Overnight lean (`overnight.py`, prompt v4.0)
+
+`agent._build_preloaded_context` calls `overnight.lean_for` for the position under a `POSITION_EXIT` review and adds `overnight_lean` to it. The module is pure and a failure in it is logged and ignored, so an exit review never depends on it. Rules, evidence and the off switch: `RISK_POLICY.md`.
+
+### AI versus no-AI comparison (`shadow.py`)
+
+`python -m event_desk.shadow --since <freeze date> [--trades]` prints whether the AI's BUYs beat simple rules on the same triggers.
+
+- It opens `desk.db` with `mode=ro`, writes nothing and calls no model, broker, network or API. The worker does not import it, so it needs no restart and may run while the desk runs.
+- Arms: AI (every BUY decided, filled or not), RULE (the entry playbooks read mechanically), RANDOM (the average universe fund at each AI entry), IBS (information only), cash (0).
+- All arms: first 5m open after the decision, same-day last 5m close, first position per underlying per day, 7.5 bps a side. Stops are not simulated, and prices are bars, not fills.
+- RULE approximates two playbooks: news direction is taken from the fund's chart, and every upside watch counts as a confirmation. RANDOM is an average, so its win rate and t are not comparable with the others.
+- Status: `NOT_ENOUGH_DATA` below 60 entry days; `PASS` needs t >= 2 after 10 bps a side extra and a higher mean than RULE and RANDOM; otherwise `NOT_SHOWN`, which is not proof that the AI has no value.
+- Bars come from the desk's own cache. Days whose 5m bars were never stored are listed as "bars missing" and are not guessed.
+
+### Recording a missed SELL fill (`missed_fill.py`)
+
+For an order that filled while the desk or IB Gateway was off and whose execution the broker no longer returns: the desk stays at `MISMATCH` and every BUY is refused.
+
+1. `python -m event_desk.missed_fill` lists the orders it can fix.
+2. Add `--order-ref`, `--price`, `--time` (with its UTC offset) and `--commission` from the broker's statement: a read-only preview, safe while the desk runs. It prints a code.
+3. Stop the desk (worker and API), then run the same line with `--confirm=<code>`. It takes the worker lease, writes a verified backup to `backups/` next to `desk.db`, records the fill through `store.record_fill_ex` and appends to `manual_fills.jsonl`.
+4. Start IB Gateway, then the desk. Its first reconcile clears the lock if everything matches.
+
+It refuses unless the newest full-coverage reconcile run names the order as unresolved and the desk counts exactly the missing quantity more than the broker. It also refuses while any other order is working. It imports no broker module and never touches the lock.
+
+### Clean start and the practice account (`new_run.py`, `practice.py`)
+
+`python -m event_desk.new_run --practice-hkd=10000 --size-multiplier=5` previews a clean start; `--yes` does it. Stop the worker and the API first and leave IB Gateway on.
+
+- It takes the worker lease, reads the IBKR account (read-only) and refuses while shares are held, while the desk counts an order as open (`--gone-at-ibkr=<order ref>` after checking IBKR's order list), or without a HKD rate.
+- `desk.db` and `paper_baseline.json` move to `data/desk/archive/<UTC time>/`; an error puts them back. The new database holds one `desk_control` row, `DESK_RUN`: start time, the archived run's order refs and the practice account.
+- With `DESK_RUN` present, `migrate_legacy_files` imports nothing.
+- Reconcile ignores a broker execution only when its ref belongs to the archived run AND it happened before the start. An archived order that fills later sets the lock as `UNKNOWN_DESK_EXECUTION`.
+- `store.save_holdings_snapshot` converts every snapshot in place, so the worker, risk engine, AI, `daily_pnl` and screen share one account view. Rules: `RISK_POLICY.md` section 2E.
+- To go back to the whole paper account, run the command without `--practice-hkd` (again a clean database). An archived database can be brought back with `restore`.
+
+### Reports in DuckDB (`deskreports/`)
+
+`deskreports\.venv\Scripts\python.exe deskreports\build.py` copies the desk's records into `data/desk/reports/desk.duckdb` (read-only on `desk.db`, safe while the desk runs) and prints a summary. `--db=<path>` reads an archived run. It has its own environment because the root `.venv` belongs to S3. SQLite stays the only database the desk trades from.
 
 ## 11. Known limits and unverified broker facts
 

@@ -30,8 +30,10 @@ from event_desk import (
     market_pulse,
     mtf,
     news,
+    overnight,
     plan_update,
     portfolio_risk,
+    practice,
     rebalance_flow,
     release_guard,
     risk_review,
@@ -46,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v3.9"
+PROMPT_VERSION = "desk-agent-v4.1"  # after v3.9: tests compare these as strings, so never "v3.10"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -243,6 +245,13 @@ Rules:
     record yet: size at most
     half of suggested_max_pct and within candidate_room.vol_target_max_pct; set stop_pct near one implied sigma
     (get_implied_move) or the distance to 5m VWAP / ORL.
+- TRADING COSTS: Preloaded trading_costs.round_trip_commission_pct gives, for each size_pct you may answer, the least
+  commission of buying and later selling, as a % of the money in the position. It already counts how this account sizes
+  the order, so do not change size_pct for that. The spread (spread_bps) is paid on top. For every entry, WATCH_CONFIRM included:
+  BUY only when the move you realistically expect by the planned exit clearly exceeds commission plus spread, and name
+  the cost in the rationale; otherwise HOLD. Never raise size_pct or holding_days, or widen a stop, to make the cost look
+  smaller. Costs are never a reason to delay or skip a SELL: that commission is paid whenever you sell. If
+  trading_costs is missing, the commission is unknown, not zero.
 - Symbols in Preloaded PIT context `not_preloaded` have no preloaded stats/MTF: call get_signal_stats or
   get_mtf_summary for them before judging; do not HOLD them for "missing data" without calling a tool.
 - Query only the remaining tools you actually need, in whatever order fits the event.
@@ -275,6 +284,18 @@ Rules:
   equal or wider value is ignored). A bad value of one field is ignored and the other still applies. Not while a
   STOP_LOSS, TRAILING_STOP or TAKE_PROFIT is also true. Leave both null to change nothing, in which case the position
   is simply reviewed again at the next time trigger.
+- OVERNIGHT LEAN: under EOD_EXIT or TIME_STOP the reviewed position may carry overnight_lean, a tested average, not an
+  order. Without it, decide as above. It never applies to a price exit and is not a reason to BUY anything.
+  * HOLD_TO_NEXT_OPEN (bull fund, index above its 200-day mean, before the close): HOLD is the default. For this one
+    review it replaces the "losing or stalled is a SELL" rule and the "5m below VWAP while 1H turns BEAR" rule: nights
+    after a weak close were not worse. SELL instead on a fresh contrary catalyst, on a
+    high-impact release before the next open (macro_calendar), or when the position is too large for a bad night: 1 night
+    in 100 lost over 6%. Stops do not protect overnight. Leave new_holding_days null, so the TIME_STOP review comes
+    before the next open.
+  * SELL_AT_OPEN (TIME_STOP while the market is closed): the overnight gain is over by the open, so SELL is the default (it goes out
+    market-on-open). HOLD only for a specific new reason, and name it.
+  * SELL_BEFORE_CLOSE (inverse fund, its index in an uptrend): SELL is the default. HOLD only for a fresh catalyst that
+    supports the inverse fund overnight, and name it.
 - EXIT RE-REVIEW (a POSITION_EXIT whose payload.sell_review_retry is true): an earlier SELL of this position was
   approved but not executed (spread, quote or order expiry; see payload.detail), and the original trigger has since
   cleared. reason_code names that original exit, but the price-exit rule "SELL unless a new reason" does not apply.
@@ -1122,6 +1143,21 @@ def _build_preloaded_context(
                 item.update({k: v for k, v in plan.items() if k != "symbol" and v is not None})
             except Exception as exc:
                 logger.info("position plan for %s failed: %s", p.get("symbol"), exc)
+        held = str(p.get("symbol") or "").upper()
+        if event.get("event_type") == "POSITION_EXIT" and held in all_syms:
+            try:
+                note = overnight.lean_for(
+                    symbol=held,
+                    payload=event.get("payload") or {},
+                    position=item,
+                    cfg=cfg,
+                    now_utc=as_of_utc,
+                    load_bars=lambda s: market_data.get_daily_bars(s, as_of_date=as_of_ny, as_of_utc=daily_cut_utc),
+                )
+                if note:
+                    item["overnight_lean"] = note
+            except Exception as exc:  # a missing lean must never stop an exit review
+                logger.info("overnight lean for %s failed: %s", held, exc)
         pos.append(item)
     holdings_compact = {
         "source": holdings_for_model.get("source"),
@@ -1265,9 +1301,18 @@ def _build_preloaded_context(
         logger.info("market pulse unavailable: %s", exc)
         pulse = {"available": False, "risk_label": "UNKNOWN"}
 
+    try:  # a replay is not the practice account: its sizes are not multiplied either
+        costs = practice.trading_costs(
+            vals.get("NetLiquidation"), None if is_replay else store.get_desk_run(), cfg, int(cfg.get("llm", {}).get("max_position_pct", 25))
+        )
+    except Exception as exc:
+        logger.info("trading costs unavailable: %s", exc)
+        costs = None
+
     return {
         "market_pulse": pulse,
         "holdings": holdings_compact,
+        **({"trading_costs": costs} if costs else {}),
         "market_regime": regime_compact,
         "macro_calendar": cal_compact,
         "active_watches": active_watches,
@@ -1323,7 +1368,7 @@ def run_research(
 
     # Mask/strip exact account id before giving holdings snapshot to the model
     holdings_for_model = {
-        k: v for k, v in holdings_snapshot.items() if k not in ("account_exact", "account")
+        k: v for k, v in holdings_snapshot.items() if k not in ("account_exact", "account", "practice")
     }
     trigger_snapshot = {
         "event_id": event["event_id"],
@@ -1559,6 +1604,8 @@ def run_research(
             clean, data_texts=g_texts, called_tools=g_tools, universe=set(universe_symbols), raw_final=final_obj
         )
         errors.extend(ground_errors)
+        if not is_replay:  # practice account: bigger % sizes, before the reviewer so it judges the size that would be bought
+            clean = practice.scale_buys(clean, store.get_desk_run(), max_pct)
         clean, rr_errors, rr_meta = _risk_review_step(
             clean,
             caller=caller,
