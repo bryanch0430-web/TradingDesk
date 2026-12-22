@@ -1,0 +1,3 @@
+# reports only: same rules as the root project, same line length as event_desk.
+extend = "../pyproject.toml"
+line-length = 150

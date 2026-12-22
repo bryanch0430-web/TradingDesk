@@ -1,0 +1,8 @@
+# deskreports environment (Python 3.13). Install: deskreports/.venv/Scripts/python.exe -m pip install -r deskreports/requirements.lock
+colorama==0.4.6
+duckdb==2.0.1
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
