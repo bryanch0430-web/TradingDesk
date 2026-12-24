@@ -48,8 +48,9 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-# v5.1 = the v5.0 text, but the user's own Claude settings no longer reach the model (llm.call_claude_cli)
-PROMPT_VERSION = "desk-agent-v5.1"  # after v3.9: tests compare these as strings, so never "v3.10"
+# v5.1: the user's own Claude settings no longer reach the model (llm.call_claude_cli). v5.2: the hourly review must set
+# a watch where only the entry confirmation is missing
+PROMPT_VERSION = "desk-agent-v5.2"  # after v3.9: tests compare these as strings, so never "v3.10"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -310,9 +311,12 @@ Rules:
   1. Held funds first: apply the HELD POSITIONS rule.
   2. A fund whose own preloaded target_mtf shows a trend setup_code may be bought under TREND_PULLBACK; a digest headline
      under NEWS_MOMENTUM only if it meets that playbook's age limit. At most one BUY.
-  3. Otherwise pick at most 2 funds whose 1D and 1H trend agree and that lack only an entry confirmation, and call
-     set_kline_watch for each (RECLAIM_VWAP, RECLAIM_SMA20, or BREAK_HIGH with its target_price), with a note naming the setup and what would
-     cancel it. No good candidate means no watch. Do not duplicate active_watches.
+  3. Whether or not you buy, set watches for the next hour. A watch buys nothing and costs nothing: when it fires, a new
+     research run decides with fresh data, so the BUY rules and the commission do not apply to setting one. Pick the best
+     1 or 2 funds whose 1H trend is BULL and whose 1D trend is BULL or neutral, and call set_kline_watch for the missing
+     entry confirmation (RECLAIM_VWAP, RECLAIM_SMA20, or BREAK_HIGH with its target_price), with a note naming the setup
+     and what would cancel it. If you answer HOLD on a fund only because its confirmation is missing, that fund needs a
+     watch. Set none only when no fund has such a trend. Do not duplicate active_watches.
   Return decisions only for held funds, a BUY and the funds you set a watch on, not for every candidate.
 - Use get_mtf_summary to check 1D + 1H + 5m 20MA resonance before entering: full 1D+1H+5m alignment is needed for
   multi-day holds, while a same-day playbook entry needs 1H + 5m agreement; avoid chasing 5m OVEREXTENDED_UP spikes

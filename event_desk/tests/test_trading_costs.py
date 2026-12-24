@@ -102,7 +102,7 @@ def test_a_cost_failure_never_stops_the_run(tmp_path, monkeypatch):
 
 def test_prompt_uses_costs_for_buys_only():
     text = " ".join(agent.event_system_prompt(25, 8, "PAPER_SUBMIT", 90).split())
-    assert agent.PROMPT_VERSION == "desk-agent-v5.1"
+    assert agent.PROMPT_VERSION == "desk-agent-v5.2"
     rule = text[text.index("TRADING COSTS") :][:1300]
     for part in (
         "round_trip_commission_pct",

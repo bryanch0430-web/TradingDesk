@@ -241,7 +241,7 @@ def test_r1_llm_validate_drops_the_two_fields_silently_on_buy_and_sell():
 
 
 def test_prompt_v38_tells_the_ai_how_to_set_a_plan():
-    assert agent.PROMPT_VERSION == "desk-agent-v5.1"  # v5.0 keeps the v3.8 plan text
+    assert agent.PROMPT_VERSION == "desk-agent-v5.2"  # v5.0 keeps the v3.8 plan text
     p = agent.event_system_prompt(25, 8, "PAPER_SUBMIT", 90)
     assert "On an EOD_EXIT or TIME_STOP HOLD you may set a new plan" in p
     assert "holding_days and stop_pct of a HOLD are never read" in p
