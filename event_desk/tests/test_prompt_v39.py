@@ -17,8 +17,8 @@ def _prompt() -> str:
 
 
 def test_version_is_v41():
-    assert agent.PROMPT_VERSION == "desk-agent-v5.2"  # v5.0 keeps the v3.9 text
-    assert "Prompt version: desk-agent-v5.2." in _prompt()
+    assert agent.PROMPT_VERSION == "desk-agent-v5.3"  # v5.0 keeps the v3.9 text
+    assert "Prompt version: desk-agent-v5.3." in _prompt()
 
 
 def test_the_re_review_paragraph_names_the_real_payload_flag_and_lifts_the_price_exit_rule():

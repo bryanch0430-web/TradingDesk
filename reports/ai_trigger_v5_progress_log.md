@@ -288,3 +288,31 @@ Not changed: `cost_refusal` (off) and the P&L fee estimates still leave the cap 
 0.63% is the round-trip fee at the 25% limit of this account, about 2% that of a small position. Buying every setup would have lost before cost, so the HOLDs on setups were right on average. 17 watches on 10 days say nothing solid, and funds move together, so the real number of cases is smaller. No change to the desk.
 
 **Checks (watch rule):** the new test failed before the change and passes after; all 94 desk test files pass (first run was void: wrong path, nothing collected; the second is the one that counts); `ruff check event_desk` clean. Only the timing of AI calls changes: no order, size, stop or limit rule.
+
+## Iteration 7: the AI reads the fee table by days instead of by size (rules written before the test)
+
+**Fault.** The table is keyed by the size the AI may answer (1, 2, 3, 5). In 9 of the 12 places where it quoted the size-1 fee since v5.0 it called it the fee "at 1 day" ("3.14% at holding_days=1"). The fee does not depend on the holding time: the same trade at size 5 pays 0.63%. So the AI weighed moves against up to five times the real cost. This is a bigger error than the missing 1% cap, which changed the size-1 figure only.
+
+**Change (prompt v5.3).** Keys now read `size_pct=1` and so on, and the prompt says: read it at the size you would answer; it is the same for any holding_days. No size, cap, stop or order rule changes.
+
+**Test.** The real AI answers the live runs of 2026-12-24, 15:00 to 17:05 UTC again, 2 times with v5.2 and 2 times with v5.3 (`ai_trigger_v5_code/fee_replay.py`). v5.3 goes live only if all three hold:
+
+1. every run completes;
+2. at most 1 in 10 of its fee quotes ties the fee to the holding time;
+3. at most a quarter of its answers to automatic setups are BUY, because those setups lost 0.31% on average before cost.
+
+If not, v5.2 stays and the other fixes go live without it. The runs are the ones that showed the fault, so this tests the reading, not profit.
+
+**Result (17:05 UTC): v5.3 passes all three.** 8 runs, 2 repeats per text (`fee_replay_results/`):
+
+| | v5.2 | v5.3 |
+|---|---|---|
+| Runs completed | 15 of 16 (1 invalid JSON) | 16 of 16 |
+| Runs that tie the fee to the holding time | 3 of 16 | 0 of 16 |
+| BUY answers | 0 | 0 |
+
+- The answers did not change: all HOLD with both texts. So the misreading did not cost a trade in these 8 runs. The AI now names 0.63% at size 5 and still finds the move before the early close too small, or the setup broken.
+- The v5.2 arm here showed the fault less often than the live runs did. 16 runs per text is a small test, on the runs that showed the fault, on one half day.
+- What it is worth: a right figure in front of the AI on full days with larger moves. No profit claim.
+
+**Checks and safety review (`trading-safety-review`):** all 94 desk test files pass, `ruff check event_desk` clean. The relabelled table is only shown to the AI; no code reads its keys back (`cost_refusal` works the fee out itself and is off). No size, cap, stop, order or fail-closed rule changes. Possible effect: more paper BUYs on full days, within the existing limits. No findings. Safe for paper: yes. Safe for live: not assessed.

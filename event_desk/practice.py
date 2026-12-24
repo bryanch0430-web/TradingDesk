@@ -252,9 +252,9 @@ def trading_costs(nlv, run, cfg: Mapping, max_pct: int) -> dict | None:
     pct = {}
     for size in COST_SIZES:
         position = base * min(Decimal(max_pct), size * multiplier) / 100
-        pct[str(size)] = _round_trip_pct(model, position)
+        pct[f"size_pct={size}"] = _round_trip_pct(model, position)  # a bare "1" was read as 1 day
     return {
-        "round_trip_commission_pct": pct,  # keyed by size_pct
+        "round_trip_commission_pct": pct,
         "commission_usd_per_order_at_least": str(model.per_order_min.quantize(_CENT)),
         "commission_usd_per_share": str(model.per_share),
         "not_included": "spread and slippage",

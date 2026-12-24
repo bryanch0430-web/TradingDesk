@@ -33,7 +33,7 @@ def _run(mult="5", **kw):
 def test_practice_account_costs_count_the_enlarged_order():
     out = practice.trading_costs(Decimal("1276.57"), _run(), CFG, max_pct=25)
     # 3% x 5 = 15% of 1276.57 = 191.49; USD 2 for both orders = 1.04%
-    assert out["round_trip_commission_pct"] == {"1": "2.00", "2": "1.57", "3": "1.04", "5": "0.63"}
+    assert out["round_trip_commission_pct"] == {"size_pct=1": "2.00", "size_pct=2": "1.57", "size_pct=3": "1.04", "size_pct=5": "0.63"}
     assert out["commission_usd_per_order_at_least"] == "1.00"
 
 
@@ -45,18 +45,18 @@ def test_the_fee_is_never_more_than_one_percent_of_an_order():
 
 def test_the_enlarged_order_stops_at_the_per_fund_limit():
     out = practice.trading_costs(Decimal("1276.57"), _run("10"), CFG, max_pct=25)
-    assert out["round_trip_commission_pct"]["3"] == out["round_trip_commission_pct"]["5"] == "0.63"
+    assert out["round_trip_commission_pct"]["size_pct=3"] == out["round_trip_commission_pct"]["size_pct=5"] == "0.63"
 
 
 def test_without_a_practice_account_the_configured_fee_and_the_plain_size_are_used():
     out = practice.trading_costs("128000", None, CFG, max_pct=25)
-    assert out["round_trip_commission_pct"] == {"1": "0.16", "2": "0.08", "3": "0.05", "5": "0.03"}
+    assert out["round_trip_commission_pct"] == {"size_pct=1": "0.16", "size_pct=2": "0.08", "size_pct=3": "0.05", "size_pct=5": "0.03"}
 
 
 def test_the_practice_accounts_own_fee_settings_win():
     out = practice.trading_costs("1276.57", _run(fee_per_order_min="0.35"), CFG, max_pct=25)
     assert out["commission_usd_per_order_at_least"] == "0.35"
-    assert out["round_trip_commission_pct"]["5"] == "0.22"
+    assert out["round_trip_commission_pct"]["size_pct=5"] == "0.22"
 
 
 @pytest.mark.parametrize(
@@ -90,14 +90,14 @@ def test_every_run_shows_the_ai_the_costs(tmp_path):
     with store_mod.DeskStore(tmp_path / "desk.db") as store:
         store.put_desk_run(_run())
         costs = json.loads(json.dumps(_preload(store)["trading_costs"]))
-    assert costs["round_trip_commission_pct"]["3"] == "1.04"
+    assert costs["round_trip_commission_pct"]["size_pct=3"] == "1.04"
 
 
 def test_a_replay_does_not_use_todays_practice_account(tmp_path):
     with store_mod.DeskStore(tmp_path / "desk.db") as store:
         store.put_desk_run(_run())
         costs = _preload(store, is_replay=True)["trading_costs"]
-    assert costs["round_trip_commission_pct"]["3"] == "2.00"  # 3% as answered; multiplied it is 1.04
+    assert costs["round_trip_commission_pct"]["size_pct=3"] == "2.00"  # 3% as answered; multiplied it is 1.04
 
 
 def test_a_cost_failure_never_stops_the_run(tmp_path, monkeypatch):
@@ -108,8 +108,9 @@ def test_a_cost_failure_never_stops_the_run(tmp_path, monkeypatch):
 
 def test_prompt_uses_costs_for_buys_only():
     text = " ".join(agent.event_system_prompt(25, 8, "PAPER_SUBMIT", 90).split())
-    assert agent.PROMPT_VERSION == "desk-agent-v5.2"
-    rule = text[text.index("TRADING COSTS") :][:1300]
+    assert agent.PROMPT_VERSION == "desk-agent-v5.3"
+    rule = text[text.index("TRADING COSTS") :][:1400]
+    assert "the same for any holding_days" in rule  # the AI read the size-1 fee as the fee of a one-day trade
     for part in (
         "round_trip_commission_pct",
         "WATCH_CONFIRM included",

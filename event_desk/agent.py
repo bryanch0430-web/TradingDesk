@@ -50,7 +50,7 @@ MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
 # v5.1: the user's own Claude settings no longer reach the model (llm.call_claude_cli). v5.2: the hourly review must set
 # a watch where only the entry confirmation is missing
-PROMPT_VERSION = "desk-agent-v5.2"  # after v3.9: tests compare these as strings, so never "v3.10"
+PROMPT_VERSION = "desk-agent-v5.3"  # after v3.9: tests compare these as strings, so never "v3.10"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -248,9 +248,10 @@ Rules:
     half of suggested_max_pct and within candidate_room.vol_target_max_pct; set stop_pct near one implied sigma
     (get_implied_move) or the distance to 5m VWAP / ORL.
 - TRADING COSTS: Preloaded trading_costs.round_trip_commission_pct gives, for each size_pct you may answer, the least
-  commission of buying and later selling, as a % of the money in the position. It already counts how this account sizes
-  the order, so do not change size_pct for that. The spread (spread_bps) is paid on top. For every entry, WATCH_CONFIRM included:
-  BUY only when the move you realistically expect by the planned exit clearly exceeds commission plus spread, and name
+  commission of buying and later selling, as a % of the money in the position. Read it at the size_pct you would answer;
+  it is the same for any holding_days. It already counts how this account sizes the order, so do not change
+  size_pct for that. The spread (spread_bps) is paid on top. For every entry, WATCH_CONFIRM included: BUY only
+  when the move you realistically expect by the planned exit clearly exceeds commission plus spread, and name
   the cost in the rationale; otherwise HOLD. Never raise size_pct or holding_days, or widen a stop, to make the cost look
   smaller. Costs are never a reason to delay or skip a SELL: that commission is paid whenever you sell. If
   trading_costs is missing, the commission is unknown, not zero.
