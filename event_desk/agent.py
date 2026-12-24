@@ -303,14 +303,14 @@ Rules:
   Decide SELL or HOLD from this run's data, as for EOD_EXIT: how close the price still is to the stop, the 1D / 1H /
   5m trend, and whether the reason for the original exit still holds. The earlier SELL is context, not an
   instruction. A losing position still near its stop with nothing new behind it is a SELL.
-- SCHEDULED_REVIEW trigger: one look at the whole board an hour. payload.digest lists the media headlines, daily candle
-  alerts and counter-trend setups held back since the last review, newest first (age_minutes); each alone was too weak
+- SCHEDULED_REVIEW trigger: one look at the whole board an hour. payload.digest lists the daily candle alerts and
+  counter-trend setups, then the media headlines, held back since the last review, newest first (age_minutes); each alone was too weak
   to start research. It is background, not a list of things to trade, and old headlines are already in the price.
   1. Held funds first: apply the HELD POSITIONS rule.
   2. A fund whose own preloaded target_mtf shows a trend setup_code may be bought under TREND_PULLBACK; a digest headline
      under NEWS_MOMENTUM only if it meets that playbook's age limit. At most one BUY.
   3. Otherwise pick at most 2 funds whose 1D and 1H trend agree and that lack only an entry confirmation, and call
-     set_kline_watch for it (RECLAIM_VWAP, RECLAIM_SMA20 or BREAK_HIGH), with a note naming the setup and what would
+     set_kline_watch for each (RECLAIM_VWAP, RECLAIM_SMA20, or BREAK_HIGH with its target_price), with a note naming the setup and what would
      cancel it. No good candidate means no watch. Do not duplicate active_watches.
   Return decisions only for held funds, a BUY and the funds you set a watch on, not for every candidate.
 - Use get_mtf_summary to check 1D + 1H + 5m 20MA resonance before entering: full 1D+1H+5m alignment is needed for

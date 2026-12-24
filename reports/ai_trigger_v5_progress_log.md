@@ -75,16 +75,24 @@ Range over the five possible start days, 514 to 586 trades each, after 0.73% cos
 2. Context: the review gets the held-back items without duplicates, held funds first, and the cost limit.
 3. Functions: `trigger_gate.py`, the review scan, a BUY commission limit (1.0% round trip), and a fair no-AI comparison.
 
-**Evidence (replay of the archived run, `gate_replay.py`).** 1,874 runs on 12 days = 156 a day. With the gate: 30 a day at once, plus at most 6 reviews (77% fewer). Of 22 BUY decisions, 20 still go at once; 1 media-news BUY and 1 counter-trend BUY would have waited.
-This does not show more profit. It also assumes the reviews set as many watches as the news runs did, which only live running can show.
+**Evidence (replay of the archived run, `gate_replay.py`).** 1,874 runs on 12 days = 156 a day. With the gate: 30 a day at once, plus at most 6 reviews (77% fewer).
+- Of 22 BUY decisions, 2 would have been held back directly (1 media news, 1 counter-trend setup).
+- 9 more came from watches, and **all 9 watches were set during runs the gate now holds back** (8 media news, 1 counter-trend). They depend on the hourly review setting equally good watches.
+- So only 11 of the 22 BUYs do not depend on the review.
+- **There is no profit figure for this iteration.** It has only saved AI runs on paper. A past-data test cannot settle it, because replays are not allowed to set watches.
 
-**Cost limit.** The desk's first 22 BUYs gained 0.97% on average to the same close, before costs. The practice BUY of 2026-12-22 (2 TMV) had a round-trip cost of about 2%. It would now be refused. Only 5 of the 24 BUY decisions so far had an AI size of 3.5% or more, so expect few BUYs at this account size.
+**Commission limit: built, not active.** A BUY can be refused when buy plus sell commission is above a set % of the position. The key `max_round_trip_commission_pct` is commented out in `desk.toml`. At 1.0% it would refuse about 19 of the 24 BUY decisions so far, which conflicts with the user's x5 sizing, so the user decides. The 1.0 comes from only 22 trades (0.97% average gain to the same close, before costs).
+
+**Found while testing**
+- `BREAK_HIGH` watches need a `target_price`; the new prompt did not say so. Fixed.
+- Candle alerts from Friday evening would have been dropped before Monday's review. Fixed: only headlines age out.
+- An error in the commission check could have stopped a SELL in the same run. Fixed: it refuses that BUY only.
+- Not fixed, separate work: the text "OAuth session expired and could not be refreshed" is treated as a short glitch, not a login failure (`llm_health._CLI_AUTH_RE`), so the desk keeps retrying the Claude CLI.
 
 **To judge it live**
 - Watches set per review, and BUYs per watch.
 - `python -m event_desk.shadow --since <restart date>`: AI minus RULE, net. 60 entry days are needed for a verdict.
+- Confound: the restart puts prompt v4.1 (costs shown to the AI) and v5.0 live together, so their effects cannot be separated.
 
-**Tests.** 94 desk test files run one by one: 92 pass. `test_phase4_buy_freshness` fails against `main` with and without this change, because `main` does not have the practice-account commits; against the branch point (`DESK_DIFF_BASELINE=676971a`) it passes. `test_phase4_wave2_sell_diff` needs longer than 9 minutes on this PC, with and without this change; see the next entry for its result. `ruff check` is clean.
-**Safety review (`trading-safety-review`).** No blocker. Exits and SELLs are unchanged; every risk change can only refuse a BUY. LOW: without the key the commission limit is off, as before. Safe for paper: yes. Safe for live: not assessed (the desk has no live path).
-**Not tested: the AI itself.** Three past reviews were sent to the AI on scratch databases and all failed: "OAuth session expired and could not be refreshed". No review has produced a watch or a decision yet.
-**Restart: not done.** It needs a Claude CLI login and IB Gateway on port 4002; neither was available on 2026-12-24. With an expired login the BUY reviewer refuses every BUY, and exit reviews depend on the fallback models.
+**Not tested: the real AI.** Three past reviews were sent to the AI on scratch databases and all failed on the expired Claude login. The path was tested with a scripted AI instead: 22 funds in, one watch and two decisions out.
+**Restart: not done.** It needs a Claude CLI login and IB Gateway on port 4002; neither was available on 2026-12-24.

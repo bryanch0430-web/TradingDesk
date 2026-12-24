@@ -14,6 +14,7 @@ import pytest
 from event_desk import agent, practice, risk, settings, shadow, trigger_gate, worker
 from event_desk import store as store_mod
 from event_desk.market_data import MarketDataService
+from event_desk.tests import test_kline_watches as kw
 from event_desk.tests import test_phase1_lease_gate as lg
 from event_desk.tests import test_phase4_wave2_caps as caps
 from event_desk.tests import test_practice as pr
@@ -151,6 +152,53 @@ def test_the_next_review_only_shows_what_is_new(desk):
     assert [i["text"] for i in items] == ["second"]
 
 
+def test_a_friday_evening_candle_alert_reaches_mondays_review_but_old_headlines_do_not(desk):
+    friday = dt.datetime(2026, 12, 18, 21, 30, tzinfo=UTC)
+    w, st, clock = desk(now=friday)
+    _add(st, "alert", "KLINE_ALERT", payload={"title": "SMA50 cross"}, now=friday)
+    _add(st, "news", payload={"title": "stale"}, now=friday)
+    w.gate_weak_triggers_once()
+    clock.now = dt.datetime(2026, 12, 21, 15, 1, tzinfo=UTC)
+    _add(st, "fresh", payload={"title": "fresh"}, now=clock.now)
+    w.gate_weak_triggers_once()
+    items = st.get_event(w.scan_scheduled_review_once())["payload"]["digest"]["items"]
+    assert [i["text"] for i in items] == ["SMA50 cross", "fresh"]
+
+
+def test_the_review_runs_through_the_agent_and_sets_a_watch(desk):
+    """The whole path with a scripted AI: 22 funds in, a watch and two decisions out."""
+    w, st, clock = desk()
+    _add(st, "a", symbols=["FAS", "FAZ"], payload={"news_id": "n1abc", "title": "Bank news"})
+    w.gate_weak_triggers_once()
+    ev = st.get_event(w.scan_scheduled_review_once())
+    md = MarketDataService(store=st, daily_bars_override={e.symbol: kw._daily_bars(e.symbol) for e in w.cfg["etfs"]})
+    snap = {"source": "ibkr_paper", "account": "DU****567", "account_exact": "DU1234567", "port": 4002, "readonly_only": False,
+            "positions": [], "taken_utc": clock().isoformat(timespec="seconds"), "values": {"NetLiquidation": "100000", "AvailableFunds": "50000"}}
+    hold = {"action": "HOLD", "size_pct": 0, "holding_days": 1, "stop_pct": 0, "conviction": 0.4,
+            "evidence": ["watch"], "rationale": "wait"}
+    watch = {"symbol": "FAS", "timeframe": "5m", "condition": "BREAK_HIGH", "target_price": "120.5", "ttl_hours": 4, "note": "uptrend"}
+    final = {"outcome": "HOLD", "market_view": "Quiet.", "decisions": [{"symbol": "FAS", **hold}, {"symbol": "UPRO", **hold}],
+             "no_trade_reason": "waiting"}
+    replies, prompts = iter([{"tool": "set_kline_watch", "args": watch, "why": "x"}, {"final": final}]), []
+
+    def ai(_system, user):
+        prompts.append(user)
+        return {"text": json.dumps(next(replies)), "models": ["claude-sonnet-5-5"]}
+
+    res = agent.run_research(event=ev, store=st, market_data=md, holdings_snapshot=snap, cfg=w.cfg, caller=ai, clock=clock)
+    assert res["status"] == "OK", res.get("errors")
+    assert "Bank news" in prompts[0]
+    active = st.list_kline_watches(status="ACTIVE")
+    assert [(a["symbol"], a["source_research_id"]) for a in active] == [("FAS", res["research_id"])]
+    assert {d["symbol"]: d["action"] for d in res["decisions"]}["FAS"] == "HOLD"
+    assert not any(d["action"] != "HOLD" for d in res["decisions"])
+
+
+def test_a_buy_from_a_review_is_a_limit_order_in_the_session(tmp_path):
+    out = caps.run(tmp_path / "a.db", [caps.buy()], event_type="SCHEDULED_REVIEW")
+    assert out["risk"]["BUY"]["execution_policy"] == "INTRADAY_LMT" and len(out["placed"]) == 1
+
+
 def test_a_held_fund_is_reviewed_even_without_news_and_comes_first(desk):
     w, st, _ = desk(positions=[_pos("TMV")])
     ev = st.get_event(w.scan_scheduled_review_once())
@@ -230,8 +278,21 @@ def test_the_ai_is_told_the_limit():
     assert "buy_refused_above_pct" not in practice.trading_costs("1276.57", None, {**CFG, "trigger_policy": {}}, 25)
 
 
-def _practice_order(path, proposals, **kw):
-    return caps.run(path, proposals, before=lambda st: st.put_desk_run(pr._run_row()), **kw)
+def _practice_order(path, proposals, limit=1.0, **kw):
+    cfg = caps.make_cfg()
+    cfg["trigger_policy"] = {**cfg.get("trigger_policy", {}), "max_round_trip_commission_pct": limit}
+    return caps.run(path, proposals, cfg=cfg, before=lambda st: st.put_desk_run(pr._run_row()), **kw)
+
+
+def test_the_limit_is_off_until_the_user_sets_it():
+    assert practice.max_cost_pct(settings.load()) is None
+
+
+def test_a_broken_cost_check_stops_only_the_buy(tmp_path, monkeypatch):
+    monkeypatch.setattr(practice, "_fee_model", lambda *a: (_ for _ in ()).throw(RuntimeError("bug")))
+    out = _practice_order(tmp_path / "a.db", [caps.buy(size=20), caps.sell()], snap=caps.make_snap(positions=[("SOXL", 1, 40)]))
+    assert [p[:2] for p in out["placed"]] == [("SOXL", "SELL")]
+    assert any("BUY_COST_UNKNOWN" in r for r in out["risk"]["BUY"]["reasons"])
 
 
 def test_a_dear_order_is_not_sent_and_a_large_enough_one_is(tmp_path):

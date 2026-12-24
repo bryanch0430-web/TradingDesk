@@ -17,3 +17,9 @@ for r in c.execute("select e.*,r.research_id rid from events e join research_run
     w=g.gate_reason(e,held(e['received_utc']),off) or 'at once';n[w]+=1;b[w]+=buys[e['event_id']];days.add(e['received_utc'][:10])
 print('runs by route',dict(n));print('BUY decisions by route',dict(b));t=sum(n.values())
 print(f"{t} runs on {len(days)} days = {t/len(days):.0f} a day; at once {n['at once']} = {n['at once']/len(days):.0f} a day, plus at most 6 reviews")
+arm=collections.Counter()  # BUYs that came from a watch, by the route of the run that had set the watch
+for (rid,) in c.execute("select w.source_research_id from risk_checks k join research_runs r using(research_id) join events e on e.event_id=r.event_id join kline_watches w on w.watch_id=json_extract(e.payload_json,'$.watch_id') where k.action='BUY' and r.trigger_type='KLINE_WATCH'"):
+    e=dict(c.execute("select e.* from events e join research_runs r using(event_id) where r.research_id=?",(rid,)).fetchone())
+    e['symbols']=json.loads(e['symbols_json'] or '[]');e['payload']=json.loads(e['payload_json'] or '{}')
+    arm[g.gate_reason(e,held(e['received_utc']),off) or 'at once']+=1
+print('watch BUYs by the route of the run that set the watch',dict(arm))

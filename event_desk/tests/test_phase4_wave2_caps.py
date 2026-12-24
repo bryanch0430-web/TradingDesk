@@ -182,6 +182,7 @@ def run(
     research_id: str = "res_w2",
     submit: bool = True,
     before=None,
+    event_type: str = "NEWS",
 ) -> dict:
     cfg = cfg if cfg is not None else make_cfg()
     snap = snap if snap is not None else make_snap()
@@ -205,7 +206,7 @@ def run(
         st.save_holdings_snapshot(snap)
         res = risk.evaluate_and_reserve(
             research_run={"research_id": research_id, "status": "OK", "started_utc": NOW.isoformat(timespec="seconds")},
-            event={"event_id": f"ev_{research_id}", "event_type": "NEWS", "source": "cnbc_top", "payload": {}},
+            event={"event_id": f"ev_{research_id}", "event_type": event_type, "source": "cnbc_top", "payload": {}},
             proposals=proposals,
             holdings_snapshot=snap,
             market_data=md,

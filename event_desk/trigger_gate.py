@@ -26,6 +26,7 @@ EVENT_TYPE = "SCHEDULED_REVIEW"
 TREND_SETUPS = frozenset({"MTF_PULLBACK_LONG", "MTF_VWAP_CONFLUENCE", "ORB_30M_BREAKOUT", "MTF_VOL_SQUEEZE_BREAKOUT"})
 MIN_MINUTES_BEFORE_CUTOFF = 10  # a review this close to the end of BUYs could not act on what it finds
 TEXT_CHARS = 160
+MAX_SIGNAL_AGE = dt.timedelta(days=5)  # a candle alert or setup outlives a long weekend
 
 
 def policy(cfg: Mapping) -> dict | None:
@@ -87,10 +88,13 @@ def due_slot(pol: Mapping, now_utc: dt.datetime, cutoff_minutes: float) -> str |
     return f"{day.isoformat()} {max(due):%H:%M}" if due else None
 
 
-def digest(gated: Iterable[Mapping], now_utc: dt.datetime, max_items: int) -> dict:
-    """The gated events in a short form, newest first. `gated` is newest first."""
+def digest(gated: Iterable[Mapping], now_utc: dt.datetime, max_items: int, news_max_age: dt.timedelta | None = None) -> dict:
+    """The gated events in a short form: candle alerts and setups first, then headlines, each newest first. `gated` is newest
+    first. Headlines received more than news_max_age ago are left out."""
     items, seen, counts = [], set(), Counter()
-    for ev in gated:
+    for ev in sorted(gated, key=lambda e: e.get("event_type") == "NEWS"):
+        if news_max_age is not None and ev.get("event_type") == "NEWS" and now_utc - settings.parse_utc(ev["received_utc"]) > news_max_age:
+            continue
         payload = ev.get("payload") or {}
         text = str(payload.get("title") or ev.get("headline") or "")[:TEXT_CHARS]
         key = (ev.get("event_type"), text.casefold())

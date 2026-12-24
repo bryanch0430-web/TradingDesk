@@ -782,7 +782,12 @@ def evaluate_and_reserve(
             "expires_utc": expires_utc,
         }
 
-        run_record = store.get_desk_run() if act == "BUY" else None
+        run_record = None
+        if act == "BUY":
+            try:
+                run_record = store.get_desk_run()
+            except Exception:  # noqa: BLE001 - refuses this BUY when a limit is set; a SELL in the same run must go on
+                run_record = "<unreadable>"
 
         def _buy_cost_check(final_qty: int, price: Decimal, _run=run_record) -> str | None:
             return practice.cost_refusal(_run, cfg, final_qty, price)

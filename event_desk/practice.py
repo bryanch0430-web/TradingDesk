@@ -222,7 +222,7 @@ def cost_refusal(run, cfg: Mapping, qty: int, price: Decimal) -> str | None:
             return None
         model = _fee_model(account_of(run), cfg)
         pct = 2 * max(model.per_order_min, model.per_share * qty) / (_positive("price", price) * qty) * 100
-    except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+    except Exception as exc:  # noqa: BLE001 - runs inside the reservation of a run that may also hold a SELL: never raise
         return f"BUY_COST_UNKNOWN: 無法計算來回手續費，拒絕買進 ({type(exc).__name__})"
     if pct <= limit:
         return None

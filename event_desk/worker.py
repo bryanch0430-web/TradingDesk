@@ -681,9 +681,10 @@ class DeskWorker:
             key = f"review:{slot}"
             if slot is None or self.store.has_event_key(key):
                 return None
-            since = now_utc - pol["digest_age"]
+            since = now_utc - trigger_gate.MAX_SIGNAL_AGE
             last = self.store.last_scheduled_review_utc()
-            shown = trigger_gate.digest(self.store.gated_events_since(max(since, last) if last else since), now_utc, pol["digest_items"])
+            gated = self.store.gated_events_since(max(since, last) if last else since)
+            shown = trigger_gate.digest(gated, now_utc, pol["digest_items"], pol["digest_age"])
             held = sorted(self._held_symbols() or ())
             if not shown["items"] and not held:
                 return None
