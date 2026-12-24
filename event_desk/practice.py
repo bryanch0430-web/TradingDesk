@@ -262,9 +262,9 @@ def review_sizing(nlv, run, cfg: Mapping) -> dict | None:
         acct = account_of(run)
         model = _fee_model(acct, cfg)
         base = _positive("nlv", nlv)
-    except (KeyError, TypeError, ValueError):
+        pct = {str(s): str((2 * model.per_order_min / (base * s / 100) * 100).quantize(_CENT)) for s in REVIEW_SIZES}
+    except Exception:  # noqa: BLE001 - runs in every AI run, also one that holds a SELL: never raise
         return None
-    pct = {str(s): str((2 * model.per_order_min / (base * s / 100) * 100).quantize(_CENT)) for s in REVIEW_SIZES}
     return {
         **({"owner_size_multiplier": acct["size_multiplier"]} if acct else {}),
         "round_trip_commission_pct_by_size_pct": pct,
