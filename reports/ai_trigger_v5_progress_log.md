@@ -316,3 +316,16 @@ If not, v5.2 stays and the other fixes go live without it. The runs are the ones
 - What it is worth: a right figure in front of the AI on full days with larger moves. No profit claim.
 
 **Checks and safety review (`trading-safety-review`):** all 94 desk test files pass, `ruff check event_desk` clean. The relabelled table is only shown to the AI; no code reads its keys back (`cost_refusal` works the fee out itself and is off). No size, cap, stop, order or fail-closed rule changes. Possible effect: more paper BUYs on full days, within the existing limits. No findings. Safe for paper: yes. Safe for live: not assessed.
+
+## First session closed, desk restarted on v5.3 (2026-12-24, half day)
+
+`live_score.py` for the whole day (v5.0 to v5.2): 27 AI runs, 1 not OK (the correct `STALE_DATA` refusal of ERX). 41 items held back for the review. 3 reviews, 3 watches set, 2 fired (0.67 per review; replays 0.26 to 0.50). **No BUY proposed.** One order: the TMV sale, fee 1.00%. Account 1,274.93 USD, no position, no open order at the close. One half day says nothing about profit.
+
+**Restart:** `event-desk/ai-trigger-v5` and `main` were fast-forwarded to `20d4ec2` (user request) after the 18:00 UTC close. Worker and API stopped 18:01:57 UTC, restarted 18:03:40 UTC. Paper account `DU...` on port 4002 connected, reconciliation OK without mismatches, API 200, no ERROR lines, prompt v5.3, lease generation 5.
+
+The next session is Monday 2026-12-28, the first with all four fixes. v5.3 starts there; 2026-12-24 belongs to v5.2.
+
+**Looked at, not changed:**
+
+- Invalid JSON from the AI: 2 of about 2,000 live runs.
+- AI calls on signals after the cutoff for new positions, when no BUY is possible: 3 in 11 trading days.
