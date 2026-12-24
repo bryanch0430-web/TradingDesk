@@ -349,3 +349,5 @@ The next session is Monday 2026-12-28, the first with all four fixes. v5.3 start
 **Finding 3: rechecks at the open.** `REVALIDATE_RTH` led to 0 BUYs in 44 runs, and to 5 SELLs of held funds. Not changed: v5 already holds back most of the off-hours news that caused them.
 
 **Not repeated:** longer holding (idea 57) and all price signals. No new idea was spent.
+
+**How late signals are** (raised by the desk screen session, measured read-only): a watch on 5-minute bars fires about 12 minutes after its bar closed (41 cases, 8 days, p10 11, p90 15). IBKR delivers the bars late and they are stored as "not delayed". The price moved +0.19% on average in that time (standard error 0.16, funds move together), so no cost of the delay is shown. Not changed. Alpaca's free feed has fresher bars but covers a small part of the volume, which VWAP and volume rules need.
