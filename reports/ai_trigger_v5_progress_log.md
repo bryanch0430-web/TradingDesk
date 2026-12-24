@@ -113,3 +113,17 @@ Use this for the comparison: `python -m event_desk.shadow --since 2026-12-24`.
 **Not seen yet:** an hourly review with the real AI. The first is due 2026-12-24 15:00 UTC (10:00 New York). It is a half day (close 18:00 UTC), so the reviews planned after the close should not run.
 
 **This is a smoke check, not profit evidence.** The TMV sale closes a trade opened under the old prompt, so it does not count for v5.
+
+## Iteration 3: does the hourly review set watches as good as the old news runs did? (rules fixed 2026-12-24 before any result)
+
+**Why.** All 9 past watch BUYs came from runs the gate now holds back. If the review does not replace them, v5 loses the desk's best trigger.
+
+**Hypothesis.** The hourly review sets enough watches, and they are no worse than the old ones.
+
+**Test.** `reports/ai_trigger_v5_code/review_replay.py` replays the hourly reviews of 2026-12-10, 11, 15, 16, 17 and 18 (the days the old desk set watches) with the real AI on scratch copies: old watches and runs removed, flat account, no broker. `watch_score.py` scores old and new watches with the same rules on stored 5m bars.
+
+**Pass mark**
+- Enough: at least 1 triggered watch a day on average.
+- Not worse: the mean excess return to the next day's close (against the average fund over the same minutes) is not below the old watches' by more than one standard error (clustered by day).
+
+**What it cannot show.** Six days cannot prove a profit, and this scores watches, not the BUYs the AI would make after them. A pass means "no sign of damage", no more. If it fails, one prompt change may be tried on these days, and it then counts as fitted to them.
