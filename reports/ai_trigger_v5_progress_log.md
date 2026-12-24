@@ -253,3 +253,21 @@ Index above its 200-day mean, cost 1.10% a round trip:
 - All 94 desk test files pass on the merged code; `ruff check event_desk` is clean.
 - After the restart: paper account `DU...` on port 4002 connected, reconciliation OK without mismatches, no ERROR lines, TMV sale still PRE_SUBMITTED, 3 rechecks still deferred to 14:31 UTC.
 - No market session ran between the v5.2 restart and this one, so the comparison still starts on 2026-12-24, with v5.2 and `risk-review-v2` together. Their effects cannot be separated.
+
+## First live session with v5.2 and `risk-review-v2`, 2026-12-24 (half day)
+
+- **TMV sale:** 2 at 44.95, 14:30:07 UTC, one order, position 0, exit incident closed, reconciliation OK. Trade result: +0.16 on price, -1.80 commission, **-1.64 USD**. This BUY was made before v5.2.
+- The 4 rechecks deferred to 14:31 UTC ran (all HOLD).
+- **First live review, 15:00 UTC:** OK in 28 s, 27 items held back for it, no BUY (UPRO overextended on 5m), 1 watch set (UPRO 5m `RECLAIM_VWAP`).
+
+## Iteration 6: two faults found in the first live hour (code `b961730`, not live when written)
+
+**1. Setups fired on yesterday's bars.** Just after the open the newest 5m bar is still the previous session's 20:55 UTC bar. The scan took it for a new setup: 6 of the 7 MTF events of this session's first 20 minutes, and 32 on 6 days in both databases (12-10, 15, 17, 18, 22, 24). They used 28 AI runs, all HOLD, so the cost was AI calls. It also started the 60-minute cooldown of that fund and setup, which can hold back a real one. Now a setup counts only when its 5m bar is from today's session.
+
+**2. The commission shown to the AI and the reviewer ignored IBKR's 1% cap** (this corrects "Sizes 2 and up are right" above, which was true for the AI's table, not for the reviewer's). The reviewer saw 15.66, 7.83 and 3.13% at 1, 2 and 5% of the account; the real cost is about 2%. The TMV orders paid 1.007% and 1.002%. In iteration 5 only 1 of 20 vetoes named the commission, and that figure (1.6% at 10%) was right, so there is no sign that it changed a verdict. Not tested again with the AI.
+
+Not changed: `cost_refusal` (off) and the P&L fee estimates still leave the cap out. Both overstate the fee of an order below USD 100.
+
+**Checks:** new tests failed before the change and pass after; all 94 desk test files pass; `ruff` clean. No cap, stop, order or sizing rule changed. No profit claim: this removes wasted calls and a wrong figure.
+
+**Seen, not changed:** a watch can fire on a bar that was already complete when the watch was set (for example TECL 2026-12-18, set 15:42, fired 15:44 UTC). Bars arrive about 15 minutes late, so this is not clearly wrong. Look at it when there are more live watches.
