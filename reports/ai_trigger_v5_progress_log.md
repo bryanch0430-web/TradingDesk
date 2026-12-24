@@ -156,3 +156,9 @@ Use this for the comparison: `python -m event_desk.shadow --since 2026-12-24`.
 - **This is not a profit result.** All the averages are within one standard error of zero, before costs of at least 0.63% to 1% a round trip. v5.2 was also chosen on these same six days.
 - Direct BUYs average +1.3% to +2.6% to the close, but every one is an inverse fund on 2 or 3 sell-off days.
 - Limits of the replay: flat account at every review, and what the AI would do after a watch fires was not replayed.
+
+### Restarted on prompt v5.2, 2026-12-24 08:53 UTC (code `749ecd0`)
+
+- All 94 desk test files pass; `ruff check event_desk` is clean. Order, risk, sizing and store code is identical to the first v5 restart (06:31 UTC).
+- v5.0 was live for 2 hours 20 minutes with the market closed, so every market session since the restart runs on v5.2. The start date for the comparison stays 2026-12-24.
+- Stop tuning on the six replay days: more changes would only fit them better. The next evidence has to come from live paper sessions: watches per review, BUYs per watch, and AI minus RULE.
