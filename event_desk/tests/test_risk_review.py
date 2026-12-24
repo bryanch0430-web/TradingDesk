@@ -68,8 +68,21 @@ def test_approve_keeps_buy_and_calls_once():
     assert d["action"] == "BUY" and d["size_pct"] == 20.0 and d["risk_review"]["verdict"] == "APPROVE"
     assert errs == []
     assert meta["called"] and meta["verdicts"] == {"SOXL": "APPROVE"} and meta["models"] == ["fake-reviewer"]
-    assert meta["prompt_version"] == risk_review.REVIEW_PROMPT_VERSION == "risk-review-v1"
+    assert meta["prompt_version"] == risk_review.REVIEW_PROMPT_VERSION == "risk-review-v2"
     assert len(meta["raw_excerpt"]) <= 300 and meta["latency_ms"] >= 0
+
+
+def test_the_reviewer_sees_the_agents_size_the_loss_at_the_stop_and_the_commission():
+    sizing = {"owner_size_multiplier": "5", "round_trip_commission_pct_by_size_pct": {"10": "1.57", "25": "0.63"}}
+    prompt = risk_review.build_review_prompt(
+        _clean(_dec("SOXL", size=25.0, ai_size_pct=5.0, stop_pct=2.0)), context={**CTX, "sizing": sizing}, cfg=_cfg()
+    )
+    data = json.loads(prompt.split("<<<DATA\n")[1].split("\nDATA>>>")[0])
+    row = data["proposed_buys"][0]
+    assert (row["size_pct"], row["agent_size_pct"], row["loss_at_stop_pct"]) == (25.0, 5.0, 0.5)
+    assert data["sizing"] == sizing
+    plain = risk_review.build_review_prompt(_clean(_dec("SOXL")), context=CTX, cfg=_cfg())
+    assert "agent_size_pct" not in plain and '"sizing"' not in plain
 
 
 def test_reduce_lowers_size():

@@ -43,7 +43,7 @@ from decimal import Decimal
 
 from event_desk import llm, release_guard
 
-REVIEW_PROMPT_VERSION = "risk-review-v1"
+REVIEW_PROMPT_VERSION = "risk-review-v2"
 VERDICTS = ("APPROVE", "REDUCE", "VETO")
 DEFAULT_MAX_PROMPT_CHARS = 6000
 DEFAULT_TIMEOUT_SECONDS = 45  # research (<= ~240 s worst case) + review must stay under the worker stale cutoff (300 s)
@@ -68,6 +68,17 @@ the price straight through the stop.
 size risks a large loss.
 6. Evidence vs size: does the cited evidence really support this direction and this size? A single headline, stale or \
 indirect evidence deserves a smaller size or a veto.
+7. Commission: `sizing.round_trip_commission_pct_by_size_pct` is the fixed commission of buying and selling, as a % of \
+the money in the position, at each size_pct. A smaller size pays a larger share.
+
+Sizes:
+- size_pct is the real size of the order. With `sizing.owner_size_multiplier`, the account owner has decided to multiply \
+the agent's own number (agent_size_pct), up to the cap per fund, because the account is small. The rationale may quote \
+the smaller number. That difference is not an error and not a reason to cut.
+- loss_at_stop_pct is what the account loses if the stop is hit at its price, in % of the account.
+- REDUCE is for a loss that is too large for the account: correlated positions, gap risk, or loss_at_stop_pct. It does \
+not repair weak evidence or a stop inside the noise, and it makes the commission a larger share. If such a flaw makes the \
+trade not worth taking, VETO it. If the trade is worth taking and the loss is acceptable, APPROVE it.
 
 Rules:
 - Use only the numbers in the DATA block. Never invent prices, volatilities, dates or events. If a number you need is \
@@ -94,6 +105,7 @@ _FALSE = ("0", "false", "no", "off")
 # Section order = priority when the prompt budget is tight (later sections are shrunk, then dropped first).
 _SECTION_ORDER = (
     "event",
+    "sizing",
     "portfolio_risk",
     "holdings",
     "symbol_stats",
@@ -283,6 +295,7 @@ def _raw_sections(context: dict, cfg: dict, buy_syms: set[str]) -> dict:
         holdings = {**holdings, "positions": pos}
     sections = {
         "event": event,
+        "sizing": context.get("sizing"),
         "portfolio_risk": context.get("portfolio_risk"),
         "holdings": holdings,
         "symbol_stats": _by_symbol(context.get("target_stats") or context.get("etf_stats"), buy_syms),
@@ -308,6 +321,11 @@ def _buy_rows(buys: list[dict], level: tuple[int, int, int]) -> list[dict]:
             "stop_pct": d.get("stop_pct"),
             "conviction": d.get("conviction"),
         }
+        if d.get("ai_size_pct") is not None:
+            row["agent_size_pct"] = d["ai_size_pct"]
+        size, stop = _num(d.get("size_pct")), _num(d.get("stop_pct"))
+        if size is not None and stop is not None:
+            row["loss_at_stop_pct"] = round(size * stop / 100, 2)
         if n_ev:
             row["evidence"] = [_clip(x, ev_chars) for x in (d.get("evidence") or [])[:n_ev]]
         if rat_chars:

@@ -217,6 +217,7 @@ These run inside the research, after the model's final answer and before `event_
    - Separate from this gate, `risk.py`'s `require_tool_before_trade` still counts any tool call stored with status `OK` (unchanged), including one that returned `"available": false`.
 3. **Pre-trade risk review** (v3.0, `event_desk/risk_review.py`, `[llm.risk_review]` in `desk.toml`):
    - A second, skeptical LLM call sees only the proposed BUYs plus a compact risk context (holdings, `portfolio_risk`, stats, macro calendar, regime). It answers per symbol `APPROVE`, `REDUCE` (with a smaller `size_pct`) or `VETO`.
+   - `risk-review-v2`: it is also told each BUY's own AI size and loss at the stop, the owner's size multiplier and the commission at each real size, so it does not mistake the multiplied size for an error. It can still only lower or refuse.
    - `REDUCE` can only lower the size. A size ≥ the original counts as `APPROVE`; a size ≤ 0 counts as `VETO`.
    - **Fail-closed** (`fail_closed = true`, the default, also used when the key is missing or unreadable): a reviewer error, a timeout, an unparsable reply, an unknown verdict, a missing review, or a crash while building the prompt all turn that BUY into HOLD.
    - **Time budget:** `remaining = stale-run cutoff − 60 s − time since the research started` (counted from the same moment as `started_utc`, preload included). The cutoff is `max(300, 2 × worker.research_timeout_seconds)`; one function, `agent.stale_cutoff_seconds`, serves both the worker and the review.
