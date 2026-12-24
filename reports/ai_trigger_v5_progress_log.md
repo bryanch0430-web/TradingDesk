@@ -225,3 +225,23 @@ One text, no second try. If it fails, the reviewer stays as it is and the user d
 **Checked for tonight's half day.** No new BUYs from 17:30 UTC and the pre-close exit check uses the real 18:00 UTC close (`calendar.new_position_cutoff`, `exits._eod_window`, run for 2026-12-24).
 
 **Live scorecard.** `python reports/ai_trigger_v5_code/live_score.py` follows each day from review to watch, BUY, reviewer, order and fee. Read-only.
+
+## Idea 57: does holding longer pay for the cost? (simulated, daily bars 2010-01 to 2026-11, 7 bull funds)
+
+Rules, script and full tables: `ai_trigger_v5_code/holding_time/`. Every fund-day is an entry at the open, so this measures no skill. Main numbers recomputed separately with a second short script: same results.
+
+Index above its 200-day mean, cost 1.10% a round trip:
+
+| Sold at | Gross | Net | t | 5th percentile, before cost |
+|---|---|---|---|---|
+| Same close | -0.02% | -1.12% | -31.6 | -5% |
+| Close of t+4 | +0.50% | -0.60% | -3.2 | -13% |
+| Close of t+9 | +1.12% | +0.02% | 0.0 | -17% |
+| Close of t+19 | +2.36% | +1.26% | 1.6 | -24% |
+
+- **A same-day trade starts 1.1% behind and gets nothing from the market.** The entry has to supply all of it.
+- Break-even needs about 6, 9 or 17 more trading days at 0.75%, 1.10% or 2.00% cost.
+- No holding time is solid (preset bar: t of 2 in each period and 3.33 pooled). The gain at t+19 is market exposure, with a much larger tail. Stops cut the tail and the gain together.
+- Inverse funds were not studied (no files).
+
+**Decision: no change to the holding plan.** What it does support: lower the cost per trade, or trade only when the expected move is clearly above it.
