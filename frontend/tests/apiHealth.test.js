@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHealth, isApiDown, health } from '../src/apiHealth.js'
+import { createHealth, isApiDown, health, onRecovery } from '../src/apiHealth.js'
 
 test('threshold', () => {
   const h = createHealth()
@@ -56,4 +56,32 @@ test('4xx status does not mark API down while 5xx and null status do', () => {
   const h2 = createHealth()
   h2.report(false, 5000, null)
   assert.equal(h2.snapshot().downSince, 5000)
+})
+
+test('onRecovery fires once per down -> up, not on every success', () => {
+  const h = createHealth()
+  let n = 0
+  const off = onRecovery(h, () => { n += 1 })
+  h.report(true, 1)
+  h.report(true, 2)
+  assert.equal(n, 0)
+  h.report(false, 3)
+  h.report(false, 4)
+  assert.equal(n, 0)
+  h.report(true, 5)
+  h.report(true, 6)
+  assert.equal(n, 1)
+  h.report(false, 7)
+  off()
+  h.report(true, 8)
+  assert.equal(n, 1)
+})
+
+test('onRecovery knows that the API was already down when it was registered', () => {
+  const h = createHealth()
+  h.report(false, 1)
+  let n = 0
+  onRecovery(h, () => { n += 1 })
+  h.report(true, 2)
+  assert.equal(n, 1)
 })

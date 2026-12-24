@@ -38,4 +38,15 @@ export function isApiDown(snapshot, nowMs, thresholdMs = 30000) {
   return since != null && nowMs - since >= thresholdMs
 }
 
+/** Calls `fn` each time the API answers again after failing. Returns the unsubscribe function. */
+export function onRecovery(source, fn) {
+  let wasDown = source.snapshot().downSince !== null
+  return source.subscribe((snap) => {
+    const isDown = snap.downSince !== null
+    const recovered = wasDown && !isDown
+    wasDown = isDown
+    if (recovered) fn()
+  })
+}
+
 export const health = createHealth()
