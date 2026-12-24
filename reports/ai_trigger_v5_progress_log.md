@@ -329,3 +329,23 @@ The next session is Monday 2026-12-28, the first with all four fixes. v5.3 start
 
 - Invalid JSON from the AI: 2 of about 2,000 live runs.
 - AI calls on signals after the cutoff for new positions, when no BUY is possible: 3 in 11 trading days.
+
+## Iteration 8: the desk is switched off before the close (2026-12-24, 19:30 UTC)
+
+**Question.** What can still change without spending another idea on the price history? Looked at operation and cost, not at signals.
+
+**Finding 1: running time.** `ai_trigger_v5_code/coverage.py` (read-only, minutes with a connected account snapshot, 2026-12-07 to 12-24):
+
+- Connected for 47% of US market hours. On 2 of the 13 full trading days it was not connected at all.
+- The same-day exit window (30 to 2 minutes before the close, 04:30 to 04:58 Taipei) was fully covered on 1 of 13 full days and partly on 1 more. The half day of 12-24 was covered.
+- On 5 nights it still held funds when it stopped, so these stayed overnight. The default plan of the playbooks is to leave on the same day.
+- Windows' own records agree: the PC is usually shut down by hand between 01:30 and 04:45 Taipei.
+- The 14:00 and 15:00 New York reviews (03:00 and 04:00 Taipei) are lost on most days too.
+
+**Change.** `shutdown_after_close.bat` / `.ps1`: started before going to bed, it shuts the PC down 15 minutes after the US close, using the desk's calendar. It is optional and changes nothing in the desk. Dry runs are right for a normal day, before the open, after the close, a holiday, a half day, summer time and a bad date. The real shutdown command was not run.
+
+**Finding 2: the fee plan is known.** Reported commissions in `order_fills`: 1.000 USD plus small exchange fees for 7 to 116 shares, 1.86 USD for 357 shares, and 1.0% on the two 90 USD orders. This is IBKR's fixed plan (0.005 USD a share, minimum 1 USD, at most 1%), as the desk assumes. The tiered plan has a minimum of 0.35 USD, so a round trip on the largest position here (about 318 USD) would cost about 0.24% and not 0.63%. Whether the paper account follows a change of plan is unknown.
+
+**Finding 3: rechecks at the open.** `REVALIDATE_RTH` led to 0 BUYs in 44 runs, and to 5 SELLs of held funds. Not changed: v5 already holds back most of the off-hours news that caused them.
+
+**Not repeated:** longer holding (idea 57) and all price signals. No new idea was spent.
