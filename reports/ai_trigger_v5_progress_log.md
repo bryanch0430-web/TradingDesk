@@ -330,7 +330,7 @@ The next session is Monday 2026-12-28, the first with all four fixes. v5.3 start
 - Invalid JSON from the AI: 2 of about 2,000 live runs.
 - AI calls on signals after the cutoff for new positions, when no BUY is possible: 3 in 11 trading days.
 
-## Iteration 8: the desk is switched off before the close (2026-12-24, 19:30 UTC)
+## Iteration 8: the desk is switched off before the close (2026-12-24, 19:15 UTC)
 
 **Question.** What can still change without spending another idea on the price history? Looked at operation and cost, not at signals.
 
