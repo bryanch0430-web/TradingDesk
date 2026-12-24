@@ -2,6 +2,8 @@ import { num, pct, show, formatTaipei, formatTaipeiTime } from '../../format.js'
 import SyncStatus from '../../components/SyncStatus.jsx'
 import StateBlock from '../../components/StateBlock.jsx'
 import KpiTile from '../../components/KpiTile.jsx'
+import { SESSION_LABELS } from '../../labels.js'
+import { oldBrokerBadge } from '../../deskStatus.js'
 import { exitIncidentBadges, reconciliationLockView } from './exitIncidents.js'
 
 const CONN_LABELS = {
@@ -92,7 +94,8 @@ function PracticeNotice({ practice }) {
 
 export default function AccountCard({ overview, onRefresh, children }) {
   const d = overview.data
-  const connInfo = d ? (CONN_LABELS[d.connection_status] || [show(d.connection_status), 'off']) : ['—', 'off']
+  const oldBroker = oldBrokerBadge(d)
+  const connInfo = oldBroker ? [oldBroker, 'warn'] : d ? (CONN_LABELS[d.connection_status] || [show(d.connection_status), 'off']) : ['—', 'off']
   const statusStale = overview.stale || overview.slow
   const reconLock = d ? reconciliationLockView(d.reconciliation) : null
   const exitInfo = d ? exitIncidentBadges(d.exit_incidents) : null
@@ -130,7 +133,7 @@ export default function AccountCard({ overview, onRefresh, children }) {
               {reconLock && <StatusBadge label={`對帳鎖定${staleSuffix}`} tone="danger" stale={statusStale} />}
               <ExitIncidentBadges info={exitInfo} />
               <span className="muted">
-                帳號：{show(d.account)} (Port {show(d.port)}) · 市場時段：{show(d.market_session?.session)} ·
+                帳號：{show(d.account)} (Port {show(d.port)}) · 市場時段：{SESSION_LABELS[d.market_session?.session] || show(d.market_session?.session)} ·
                 快照時間：{formatTaipei(d.snapshot_taken_utc)} · 檢查：{formatTaipei(d.checked_utc)}
               </span>
             </div>

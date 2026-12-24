@@ -19,7 +19,10 @@ export default function DecisionsView({
   const etfs = Array.isArray(universe?.data?.etfs) ? universe.data.etfs.map((e) => e.symbol) : []
 
   const qs = new URLSearchParams()
-  if (filters.date) qs.set('date', filters.date)
+  if (filters.date) {
+    qs.set('date', filters.date)
+    qs.set('tz', 'taipei') // the rows show Taipei time, so the day must be a Taipei day
+  }
   if (filters.symbol) qs.set('symbol', filters.symbol)
   if (filters.trigger_type) qs.set('trigger_type', filters.trigger_type)
   if (filters.outcome) qs.set('outcome', filters.outcome)

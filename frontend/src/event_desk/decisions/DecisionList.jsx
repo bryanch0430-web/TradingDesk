@@ -1,6 +1,6 @@
 import { num, show, formatTaipei } from '../../format.js'
 import {
-  OUTCOME_LABELS, TRIGGER_LABELS, BACKFILL_LABEL, isBackfillDecision, orderStatusText, runSymbols,
+  OUTCOME_LABELS, TRIGGER_LABELS, BACKFILL_LABEL, isBackfillDecision, orderStatusText, runSymbols, symbolsText,
 } from '../../labels.js'
 import StateBlock from '../../components/StateBlock.jsx'
 import SyncStatus from '../../components/SyncStatus.jsx'
@@ -12,7 +12,7 @@ function summarizeRun(r) {
   const decs = r.decisions || []
   if (r.status === 'RUNNING') {
     return r.target_symbols?.length
-      ? `AI 研究進行中（${r.target_symbols.join(' / ')}）…`
+      ? `AI 研究進行中（${symbolsText(r.target_symbols)}）…`
       : 'AI 研究進行中…'
   }
   if (r.status === 'FAILED') return '研究失敗'
@@ -66,7 +66,7 @@ export default function DecisionList({
             </button>
           )}
           <label>
-            日期 <input type="date" value={filters.date} onChange={(e) => onChangeFilter('date', e.target.value)} />
+            日期 (台北) <input type="date" value={filters.date} onChange={(e) => onChangeFilter('date', e.target.value)} />
           </label>
           <label>
             ETF{' '}
@@ -143,7 +143,7 @@ export default function DecisionList({
                     tabIndex={0}
                     aria-selected={isSel}
                   >
-                    <td className="nowrap"><b>{syms.length ? syms.join(', ') : '—'}</b></td>
+                    <td className="nowrap" title={syms.length > 4 ? syms.join('、') : undefined}><b>{symbolsText(syms)}</b></td>
                     <td className="nowrap">{formatTaipei(r.started_utc)}</td>
                     <td className="wrap-cell">
                       <div className="decision-summary-cell">

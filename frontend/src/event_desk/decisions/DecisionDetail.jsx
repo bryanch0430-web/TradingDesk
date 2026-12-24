@@ -12,6 +12,7 @@ import TableScroll from '../../components/TableScroll.jsx'
 import ToolSnapshotSummary, { KvItems } from './ToolSnapshotSummary.jsx'
 import { redoResearch } from '../decisionActions.js'
 import ResearchWatches, { WatchStatusChip } from './ResearchWatches.jsx'
+import ReviewDigest from './ReviewDigest.jsx'
 
 const LATENCY_FIELDS = [
   ['發布時間', 'published_utc'], ['收到時間', 'received_utc'], ['研究開始', 'research_started_utc'],
@@ -281,6 +282,8 @@ export default function DecisionDetail({ researchId, onLocateChart, onSelectRese
             </div>
 
             <ExecutionConsequenceGate d={d} onRedone={() => detail.reload()} onSelectResearch={onSelectResearch} allowRedo={!embedded} />
+
+            <ReviewDigest event={d.event} />
 
             <ResearchWatches watches={d.kline_watches} researchId={d.research_id} onSelectResearch={onSelectResearch} />
 

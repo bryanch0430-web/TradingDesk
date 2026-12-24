@@ -7,6 +7,7 @@ import {
   SENTIMENT_LABELS,
   SESSION_LABELS,
   VERDICT_LABELS,
+  conditionLabel,
   watchTargetText,
 } from '../../labels.js'
 import Chip from '../../components/Chip.jsx'
@@ -471,7 +472,7 @@ const TOOL_RENDERERS = {
       <KvItems items={[
         ['標的', s.symbol],
         ['週期', s.timeframe],
-        ['條件', s.condition],
+        ['條件', s.condition ? conditionLabel(s.condition) : null],
         ['目標價', s.target_price != null ? num(s.target_price) : null],
         ['漲跌幅門檻', s.target_pct != null ? pct(s.target_pct) : null],
         ['最小量比', Number(s.min_vol_ratio || 0) > 0 ? `${num(s.min_vol_ratio)}x` : null],

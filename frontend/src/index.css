@@ -275,7 +275,7 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
   overflow-wrap: break-word;
 }
 .row-clickable { cursor: pointer; }
-.decision-summary-cell { max-width: 420px; white-space: normal; overflow-wrap: break-word; }
+.decision-summary-cell { min-width: 260px; max-width: 420px; white-space: normal; overflow-wrap: break-word; }
 .wrap-cell .clip, .clip-cell .clip, .decision-summary-cell .clip {
   white-space: normal;
   overflow: visible;
@@ -468,20 +468,12 @@ table.wl td.wrap-cell, td.wrap-cell, td.clip-cell {
 .sync-status { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sync-status.sync-stale { color: var(--warn); font-weight: 500; }
 .pnl-stale-note { margin: 4px 0 10px; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--warn); overflow-wrap: break-word; }
-.api-banner {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-  margin-bottom: 16px; padding: 10px 14px;
-  background: var(--surface); color: var(--text);
-  border: 1px solid var(--warn); border-left: 3px solid var(--warn); border-radius: var(--radius);
-  font-size: 13px;
-}
-.api-banner-text { color: var(--warn); font-weight: 500; font-variant-numeric: tabular-nums; }
-.api-banner button, .state-error button {
+.state-error button {
   height: 28px; padding: 0 12px; font-size: 12px; flex-shrink: 0;
   background: var(--surface); color: var(--text);
   border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
 }
-.api-banner button:hover, .state-error button:hover { background: var(--row-hover); }
+.state-error button:hover { background: var(--row-hover); }
 .is-stale { opacity: 0.72; }
 .badge.is-stale {
   opacity: 1;
@@ -844,3 +836,55 @@ tr.row-clickable:focus-visible { outline: 2px solid var(--focus); outline-offset
 .pnl-chart-interactive:focus { outline: none; }
 .pnl-chart-interactive:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pnl-readout { min-height: 30px; }
+
+/* ---------- status strip: one line on every view, opens to the single checks ---------- */
+.status-strip {
+  margin-bottom: 16px; padding: 8px 14px;
+  background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--border-strong); border-radius: var(--radius);
+  font-size: 13px;
+}
+.status-strip.is-ok { border-left-color: var(--ok); }
+.status-strip.is-caution { border-color: var(--warn); }
+.status-strip.is-bad { border-color: var(--bad); }
+.status-strip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.status-verdict { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text-strong); }
+.is-caution .status-verdict { color: var(--warn); }
+.is-bad .status-verdict { color: var(--bad); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--text-faint); }
+.is-ok > .status-dot, .is-ok .status-verdict .status-dot { background: var(--ok); }
+.is-caution > .status-dot, .is-caution .status-verdict .status-dot { background: var(--warn); }
+.is-bad > .status-dot, .is-bad .status-verdict .status-dot { background: var(--bad); }
+.status-fact { color: var(--text-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.is-frozen .status-fact, .is-frozen .status-checks { opacity: 0.6; }
+.status-strip .chip { margin: 0; }
+.status-strip-end { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.strip-btn {
+  height: 26px; padding: 0 10px; font-size: 12px; font-variant-numeric: tabular-nums;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+}
+.strip-btn:hover { background: var(--row-hover); }
+.new-trigger-btn, .new-tag { background: var(--accent); color: var(--surface); border-color: var(--accent); font-weight: 600; }
+.new-trigger-btn:hover { background: var(--focus); }
+.status-checks { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--border); display: grid; gap: 5px; font-size: 12.5px; }
+.status-checks li { display: grid; grid-template-columns: 8px 5.5em 1fr; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+
+/* ---------- current triggers ---------- */
+#desk-triggers { scroll-margin-top: 64px; }
+.trigger-lead { margin: 0 0 10px; font-size: 14px; font-weight: 600; color: var(--text-strong); }
+.running-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.watch-near { color: var(--accent); font-weight: 600; }
+.held-list > summary { cursor: pointer; font-size: 12.5px; }
+.held-list > ul, .held-items, .trigger-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.held-list li, .held-items li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 5px 0; border-top: 1px solid var(--border); font-size: 12.5px; }
+.held-text { flex: 1 1 24ch; min-width: 0; overflow-wrap: anywhere; }
+.trigger-list { border: 1px solid var(--border); border-radius: var(--radius); max-height: 320px; overflow: auto; }
+.trigger-item { padding: 8px 12px; border-left: 3px solid transparent; }
+.trigger-item + .trigger-item { border-top: 1px solid var(--border); }
+.trigger-item.is-new { border-left-color: var(--accent); background: var(--accent-soft); }
+.trigger-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12.5px; }
+.trigger-item-head .chip { margin: 0; }
+.trigger-open { margin-left: auto; }
+.new-tag { font-size: 11px; line-height: 1; padding: 3px 5px; border-radius: var(--radius-sm); }
+.trigger-headline { margin: 4px 0 0; font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
+.trigger-reason { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+td.center .chip { white-space: nowrap; }

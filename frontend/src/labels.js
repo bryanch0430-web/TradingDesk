@@ -167,7 +167,21 @@ export const SESSION_LABELS = {
   AFTER_HOURS: '盤後',
   RTH: '盤中',
   EXTENDED: '延伸時段',
+  CLOSED: '休市',
 }
+
+export const CONDITION_LABELS = {
+  CLOSE_ABOVE: '收盤站上',
+  CLOSE_BELOW: '收盤跌破',
+  BREAK_HIGH: '盤中突破',
+  BREAK_LOW: '盤中跌破',
+  RECLAIM_VWAP: '站回 VWAP',
+  RECLAIM_SMA20: '站回 20 均線',
+  SQUEEZE_BREAKOUT: '壓縮後向上突破',
+  PCT_MOVE: '單根漲跌幅',
+}
+
+export const conditionLabel = (code) => CONDITION_LABELS[code] || show(code)
 
 export const SENTIMENT_LABELS = {
   FEAR_PUT_HEAVY: { label: '避險看空偏重 (Put 偏高)', tone: 'bad' },
@@ -191,13 +205,20 @@ export function resolveRiskMeta(rk, heldSyms) {
   return { held, act, st, policy }
 }
 
-/** Format a watch target summary such as "TNA [5m] ABOVE 47.5" or "TNA [5m] ABOVE 2%". */
+/** "SOXL、SOXS"; a long list is cut: "UPRO、SPXU、SOXL 等 22 檔" (an hourly review names every fund). */
+export function symbolsText(symbols) {
+  const list = Array.isArray(symbols) ? symbols : []
+  if (list.length === 0) return '—'
+  return list.length > 4 ? `${list.slice(0, 3).join('、')} 等 ${list.length} 檔` : list.join('、')
+}
+
+/** Format a watch target summary such as "TNA [5m] 收盤站上 47.5" or "TNA [5m] 單根漲跌幅 2%". */
 export function watchTargetText(w) {
   if (!w || typeof w !== 'object') return '—'
   const parts = []
   if (w.symbol) parts.push(String(w.symbol))
   if (w.timeframe) parts.push(`[${w.timeframe}]`)
-  if (w.condition) parts.push(String(w.condition))
+  if (w.condition) parts.push(conditionLabel(w.condition))
   if (w.target_price != null && w.target_price !== '') {
     parts.push(num(w.target_price))
   } else if (w.target_pct != null && w.target_pct !== '') {
