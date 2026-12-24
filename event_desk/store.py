@@ -4067,10 +4067,19 @@ class DeskStore:
         trigger_source: str | None = None,
         outcome: str | None = None,
         limit: int = 100,
+        tz: dt.tzinfo | None = None,
     ) -> list[dict]:
+        """Research runs, newest first. `date` is one calendar day in `tz` (default UTC)."""
+        where, params = "", []
+        if date:
+            try:
+                day = dt.datetime.combine(dt.date.fromisoformat(date), dt.time(), tz or dt.timezone.utc)
+            except ValueError:
+                return []
+            where, params = "WHERE started_utc >= ? AND started_utc < ?", [_iso(day), _iso(day + dt.timedelta(days=1))]
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM research_runs ORDER BY started_utc DESC LIMIT ?", (max(limit * 4, 200),)
+                f"SELECT * FROM research_runs {where} ORDER BY started_utc DESC LIMIT ?", (*params, max(limit * 4, 200))
             ).fetchall()
             out: list[dict] = []
             for r in rows:
@@ -4078,8 +4087,6 @@ class DeskStore:
                 syms = _jload(r["target_symbols_json"], [])
                 dec_syms = {str(d.get("symbol") or "").upper() for d in decs}
                 all_syms = sorted(set(syms) | dec_syms)
-                if date and not str(r["started_utc"]).startswith(date):
-                    continue
                 if symbol and symbol.upper() not in all_syms:
                     continue
                 if trigger_type and r["trigger_type"] != trigger_type:
