@@ -245,3 +245,11 @@ Index above its 200-day mean, cost 1.10% a round trip:
 - Inverse funds were not studied (no files).
 
 **Decision: no change to the holding plan.** What it does support: lower the cost per trade, or trade only when the expected move is clearly above it.
+
+### Restarted with `risk-review-v2`, 2026-12-24 12:05:52 UTC (code `ae20d2d`, user decision)
+
+- The user chose to put the new reviewer text live although it missed the 1.0% mark (1.08%).
+- **Safety review (`trading-safety-review`).** One finding, fixed before the merge (`62f9a11`): the new cost figures were worked out outside the error handling of every AI run, so an odd account value could have failed a run that also held a SELL. No cap, stop, order rule or fail-closed rule changed; the reviewer can still only lower or refuse a BUY. Expected effect: larger paper BUYs, up to the existing limits. Safe for paper: yes. Safe for live: not assessed.
+- All 94 desk test files pass on the merged code; `ruff check event_desk` is clean.
+- After the restart: paper account `DU...` on port 4002 connected, reconciliation OK without mismatches, no ERROR lines, TMV sale still PRE_SUBMITTED, 3 rechecks still deferred to 14:31 UTC.
+- No market session ran between the v5.2 restart and this one, so the comparison still starts on 2026-12-24, with v5.2 and `risk-review-v2` together. Their effects cannot be separated.
