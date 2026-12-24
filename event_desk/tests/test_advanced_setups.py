@@ -285,6 +285,11 @@ def test_mtf_orb_30m_breakout_and_worker_scanner(tmp_path):
     assert len(scan["events_created"]) == 1
     ev = store.get_event(scan["events_created"][0])
     assert ev is not None and ev["payload"]["setup_code"] == "ORB_30M_BREAKOUT"
+
+    # The next open, before today's first 5m bar has arrived: the same bars are yesterday's and trigger nothing.
+    w.clock = lambda: now_utc + dt.timedelta(hours=23, minutes=20)  # 2026-12-09 09:35 ET
+    res = w.scan_mtf_setups_once(symbols=["UPRO"], only_rth=True)
+    assert (res["events_created"], res["no_bar_today"]) == ([], 1)
     store.close()
 
 

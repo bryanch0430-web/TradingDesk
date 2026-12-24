@@ -32,6 +32,7 @@ _CENT = Decimal("0.01")
 COST_SIZES = (1, 2, 3, 5)  # size_pct values the AI is shown the commission for
 REVIEW_SIZES = (1, 2, 5, 10, 15, 25)  # real size_pct, multiplier included
 _ZERO = Decimal(0)
+MAX_FEE_PCT = Decimal(1)  # IBKR's fixed plan caps an order's fee at 1% of its value (the desk paid 0.90 on 89.74)
 
 
 def _positive(name: str, value, most: Decimal | None = None) -> Decimal:
@@ -207,6 +208,12 @@ def _fee_model(acct: Mapping | None, cfg: Mapping) -> commission.EstimateModel:
     return commission.EstimateModel.from_config(fee["fee_per_share"], fee["fee_per_order_min"])
 
 
+def _round_trip_pct(model: commission.EstimateModel, position: Decimal) -> str:
+    """The least commission of buying and later selling, as a % of the position. For what the AIs are shown only:
+    cost_refusal and the P&L estimates leave the 1% cap out, which overstates the fee of an order below USD 100."""
+    return str((2 * min(model.per_order_min / position * 100, MAX_FEE_PCT)).quantize(_CENT))
+
+
 def max_cost_pct(cfg: Mapping) -> Decimal | None:
     """[trigger_policy] max_round_trip_commission_pct, or None when it is not set (no limit). Raises ValueError when it is
     set to something unusable."""
@@ -245,7 +252,7 @@ def trading_costs(nlv, run, cfg: Mapping, max_pct: int) -> dict | None:
     pct = {}
     for size in COST_SIZES:
         position = base * min(Decimal(max_pct), size * multiplier) / 100
-        pct[str(size)] = str((2 * model.per_order_min / position * 100).quantize(_CENT))
+        pct[str(size)] = _round_trip_pct(model, position)
     return {
         "round_trip_commission_pct": pct,  # keyed by size_pct
         "commission_usd_per_order_at_least": str(model.per_order_min.quantize(_CENT)),
@@ -262,7 +269,7 @@ def review_sizing(nlv, run, cfg: Mapping) -> dict | None:
         acct = account_of(run)
         model = _fee_model(acct, cfg)
         base = _positive("nlv", nlv)
-        pct = {str(s): str((2 * model.per_order_min / (base * s / 100) * 100).quantize(_CENT)) for s in REVIEW_SIZES}
+        pct = {str(s): _round_trip_pct(model, base * s / 100) for s in REVIEW_SIZES}
     except Exception:  # noqa: BLE001 - runs in every AI run, also one that holds a SELL: never raise
         return None
     return {

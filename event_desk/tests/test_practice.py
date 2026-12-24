@@ -234,11 +234,12 @@ def test_the_ai_run_stores_the_scaled_size_and_the_reviewer_sees_it(tmp_path, mo
     assert res["decisions"][0]["size_pct"] == 15.0 and res["decisions"][0]["ai_size_pct"] == 3
 
 
-@pytest.mark.parametrize("nlv", [None, "", "x", "0", "-5", "NaN", "1e-40", [], {}])
+@pytest.mark.parametrize("nlv", [None, "", "x", "0", "-5", "NaN", [], {}])
 def test_an_unusable_account_value_never_breaks_a_run(nlv):
     run = json.loads(_run_row()) if isinstance(_run_row(), str) else _run_row()
     assert practice.review_sizing(nlv, run, caps.make_cfg()) is None
     assert practice.review_sizing("1282.05", {"practice": "damaged"}, {}) is None
+    assert practice.review_sizing("1e-40", run, caps.make_cfg())["round_trip_commission_pct_by_size_pct"]["25"] == "2.00"
 
 
 def test_the_ai_sees_its_own_past_sizes_so_they_are_not_multiplied_twice(tmp_path):

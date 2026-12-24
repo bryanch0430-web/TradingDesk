@@ -501,7 +501,7 @@ class DeskWorker:
         cooldown = int(mcfg.get("cooldown_minutes", 60))
         as_of_ny = now_utc.astimezone(settings.NY).date()
         targets = symbols or [e.symbol for e in self.cfg.get("etfs") or []]
-        scanned = 0
+        scanned = no_bar_today = 0
         created: list[str] = []
         for sym in targets:
             daily_bars = self.market_data.get_daily_bars(sym, as_of_date=as_of_ny)
@@ -521,6 +521,11 @@ class DeskWorker:
             setup_code = res.get("setup_code")
             if setup_code in mtf.TRIGGERABLE_SETUPS:
                 bar_utc = str(res["timeframes"]["5m"].get("asof") or now_utc.isoformat(timespec="seconds"))
+                # Just after the open the newest 5m bar is still the previous session's: not a signal of today, and its
+                # event would start the cooldown that holds back a real one.
+                if settings.parse_utc(bar_utc).astimezone(settings.NY).date() != as_of_ny:
+                    no_bar_today += 1
+                    continue
                 ins, ev_id = self.store.ingest_mtf_setup_event(
                     symbol=sym,
                     setup_code=setup_code,
@@ -540,7 +545,7 @@ class DeskWorker:
                 )
                 if ins and ev_id:
                     created.append(ev_id)
-        return {"scanned": scanned, "skipped": False, "events_created": created}
+        return {"scanned": scanned, "skipped": False, "events_created": created, "no_bar_today": no_bar_today}
 
     def scan_kline_watches_once(self, *, only_rth_intraday: bool = True) -> dict:
         """Evaluate active AI K-line watches against latest bars and emit one-shot KLINE_WATCH events."""

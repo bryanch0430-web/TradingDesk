@@ -33,8 +33,14 @@ def _run(mult="5", **kw):
 def test_practice_account_costs_count_the_enlarged_order():
     out = practice.trading_costs(Decimal("1276.57"), _run(), CFG, max_pct=25)
     # 3% x 5 = 15% of 1276.57 = 191.49; USD 2 for both orders = 1.04%
-    assert out["round_trip_commission_pct"] == {"1": "3.13", "2": "1.57", "3": "1.04", "5": "0.63"}
+    assert out["round_trip_commission_pct"] == {"1": "2.00", "2": "1.57", "3": "1.04", "5": "0.63"}
     assert out["commission_usd_per_order_at_least"] == "1.00"
+
+
+def test_the_fee_is_never_more_than_one_percent_of_an_order():
+    """IBKR caps the commission at 1% of the trade: the desk's own TMV orders paid 0.90 on 89.74 and 0.90 on 89.90."""
+    sizes = practice.review_sizing("1276.57", _run(), CFG)["round_trip_commission_pct_by_size_pct"]
+    assert sizes == {"1": "2.00", "2": "2.00", "5": "2.00", "10": "1.57", "15": "1.04", "25": "0.63"}
 
 
 def test_the_enlarged_order_stops_at_the_per_fund_limit():
@@ -91,7 +97,7 @@ def test_a_replay_does_not_use_todays_practice_account(tmp_path):
     with store_mod.DeskStore(tmp_path / "desk.db") as store:
         store.put_desk_run(_run())
         costs = _preload(store, is_replay=True)["trading_costs"]
-    assert costs["round_trip_commission_pct"]["3"] == "5.22"  # 3% as answered, not multiplied
+    assert costs["round_trip_commission_pct"]["3"] == "2.00"  # 3% as answered; multiplied it is 1.04
 
 
 def test_a_cost_failure_never_stops_the_run(tmp_path, monkeypatch):
