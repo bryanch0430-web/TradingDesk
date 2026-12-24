@@ -1622,12 +1622,20 @@ def run_research(
         errors.extend(ground_errors)
         if not is_replay:  # practice account: bigger % sizes, before the reviewer so it judges the size that would be bought
             clean = practice.scale_buys(clean, store.get_desk_run(), max_pct)
+        nlv = (holdings_for_model.get("values") or {}).get("NetLiquidation")
+        sizing = None if is_replay else practice.review_sizing(nlv, store.get_desk_run(), cfg)
         clean, rr_errors, rr_meta = _risk_review_step(
             clean,
             caller=caller,
             review_caller_factory=review_caller_factory,
             cfg=cfg,
-            context={**preloaded, "event": trigger_snapshot, "as_of_utc": as_of_utc.isoformat(timespec="seconds"), "research_id": research_id},
+            context={
+                **preloaded,
+                "event": trigger_snapshot,
+                "as_of_utc": as_of_utc.isoformat(timespec="seconds"),
+                "research_id": research_id,
+                "sizing": sizing,
+            },
             elapsed_s=time.monotonic() - run_t0,
             stale_cutoff_s=stale_cutoff_seconds(cfg),
         )

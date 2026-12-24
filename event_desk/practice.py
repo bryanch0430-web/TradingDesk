@@ -30,6 +30,7 @@ MAX_SIZE_MULTIPLIER = Decimal(10)
 UNCONVERTED_REASON = "練習帳戶：帳戶快照未換算成練習資金，拒絕買進 (PRACTICE_SNAPSHOT_UNCONVERTED)"
 _CENT = Decimal("0.01")
 COST_SIZES = (1, 2, 3, 5)  # size_pct values the AI is shown the commission for
+REVIEW_SIZES = (1, 2, 5, 10, 15, 25)  # real size_pct, multiplier included
 _ZERO = Decimal(0)
 
 
@@ -251,6 +252,22 @@ def trading_costs(nlv, run, cfg: Mapping, max_pct: int) -> dict | None:
         "commission_usd_per_share": str(model.per_share),
         "not_included": "spread and slippage",
         **({"buy_refused_above_pct": str(limit)} if limit is not None else {}),
+    }
+
+
+def review_sizing(nlv, run, cfg: Mapping) -> dict | None:
+    """What the risk reviewer needs to judge a BUY's real size: the owner's multiplier (practice account only) and the
+    round-trip commission at each real size. None when it cannot be worked out: the review then runs without it."""
+    try:
+        acct = account_of(run)
+        model = _fee_model(acct, cfg)
+        base = _positive("nlv", nlv)
+    except (KeyError, TypeError, ValueError):
+        return None
+    pct = {str(s): str((2 * model.per_order_min / (base * s / 100) * 100).quantize(_CENT)) for s in REVIEW_SIZES}
+    return {
+        **({"owner_size_multiplier": acct["size_multiplier"]} if acct else {}),
+        "round_trip_commission_pct_by_size_pct": pct,
     }
 
 

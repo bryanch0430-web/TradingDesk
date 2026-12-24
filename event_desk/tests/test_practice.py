@@ -206,8 +206,8 @@ def test_the_ai_run_stores_the_scaled_size_and_the_reviewer_sees_it(tmp_path, mo
     now = dt.datetime(2026, 12, 8, 15, 0, tzinfo=UTC)
     seen = {}
 
-    def review(clean, **_kw):
-        seen["size"] = clean["decisions"][0]["size_pct"]
+    def review(clean, **kw):
+        seen["size"], seen["sizing"] = clean["decisions"][0]["size_pct"], kw["context"]["sizing"]
         return clean, [], {}
 
     monkeypatch.setattr(agent, "_risk_review_step", review)
@@ -228,6 +228,7 @@ def test_the_ai_run_stores_the_scaled_size_and_the_reviewer_sees_it(tmp_path, mo
             clock=lambda: now,
         )
     assert seen["size"] == 15.0, res
+    assert seen["sizing"]["owner_size_multiplier"] == "5" and "15" in seen["sizing"]["round_trip_commission_pct_by_size_pct"]
     given = json.dumps(res["holdings_snapshot"], default=str)
     assert "1282.05" in given and "128205" not in given  # the AI never sees the broker's big account
     assert res["decisions"][0]["size_pct"] == 15.0 and res["decisions"][0]["ai_size_pct"] == 3
