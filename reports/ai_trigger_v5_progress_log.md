@@ -33,3 +33,23 @@ M1 to M3 choose every 5 trading days: buy the fund with the highest forecast if 
 **Pass rule (M1 to M3).** Net mean per trade above zero AND above the average fund on the same dates, with one-sided p below 0.05/56 for the second, positive in 2010-2015, 2016-2020 and 2021-2026. The five possible start days are all reported, to show how much depends on the calendar.
 **R4** is market exposure, not a prediction. It is judged on yearly return, drawdown and ratio against UPRO held all the time.
 **Use if it passes.** Shadow arm only: there is no untouched holdout left. If it fails, no reshaping of features on the same data.
+
+### Result (simulated, 2010-01 to 2026-12): all three models FAIL
+Range over the five possible start days, 514 to 586 trades each, after 0.73% cost:
+
+| Model | Net per trade | Against the average fund | Best t against the average fund (3.1 needed) |
+|---|---|---|---|
+| M1 ridge | -0.32% to +0.31% | -0.33% to +0.07% | 0.3 |
+| M2 trees | -0.40% to +0.16% | -0.18% to +0.09% | 0.3 |
+| M3 GRU (deep learning) | -0.16% to +0.91% | -0.39% to +0.44% | 1.7 |
+
+- M1 ranked the funds slightly the wrong way round (correlation -0.028, t -2.5).
+- M3 looks good on one start day (+0.91%, t 2.0) and not on the others. That is what chance looks like.
+- At double cost only that one case stays above zero.
+- **R4 trend rule:** 15.6% a year, ratio 0.58, worst drawdown -58%. UPRO held all the time: 27.2%, 0.74, -75%. The rule cuts drawdown but gives a lower ratio.
+- The average fund gained 0.72% gross over 5 days, about one round trip of cost.
+
+**Decision.** No ML or DL model goes into the desk, not even as a shadow arm. Ideas spent: 56. Features will not be reshaped on this data.
+**Lesson for the trigger.** At this account size, cost decides the result: fewer trades, not too small, held longer.
+
+**Trust (`backtest-check`): MEDIUM for the failure.** Look-ahead: features end at close t, entry at the next open, training labels end before the test block. Survivorship: only funds alive today. Costs: x2 reported. Fills: official open assumed. Data check: 0 duplicates, 0 bad bars, 1 missing LABU day, no difference above 20 bps from the earlier archive. Scripts: `ai_trigger_v5_code/` (price files are not in the repo; `getd.py` downloads them).
