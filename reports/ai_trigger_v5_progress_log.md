@@ -96,3 +96,5 @@ Range over the five possible start days, 514 to 586 trades each, after 0.73% cos
 
 **Not tested: the real AI.** Three past reviews were sent to the AI on scratch databases and all failed on the expired Claude login. The path was tested with a scripted AI instead: 22 funds in, one watch and two decisions out.
 **Restart: not done.** It needs a Claude CLI login and IB Gateway on port 4002; neither was available on 2026-12-24.
+**Tests (commit `531e7ae`).** All 94 desk test files pass, run file by file with `DESK_DIFF_BASELINE=676971a` (the branch point); `ruff check event_desk` is clean. This includes both tests that compare SELL outcomes with the branch point. Against `main`, `test_phase4_buy_freshness` fails with and without this change, because `main` does not have the practice-account commits.
+**Safety review (`trading-safety-review`).** No blocker. SELL outcomes are unchanged in the comparison tests. The only new check on orders can only refuse a BUY, and it is off. Safe for paper: yes. Safe for live: not assessed (the desk has no live path).
