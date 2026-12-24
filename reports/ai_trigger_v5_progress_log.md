@@ -264,10 +264,27 @@ Index above its 200-day mean, cost 1.10% a round trip:
 
 **1. Setups fired on yesterday's bars.** Just after the open the newest 5m bar is still the previous session's 20:55 UTC bar. The scan took it for a new setup: 6 of the 7 MTF events of this session's first 20 minutes, and 32 on 6 days in both databases (12-10, 15, 17, 18, 22, 24). They used 28 AI runs, all HOLD, so the cost was AI calls. It also started the 60-minute cooldown of that fund and setup, which can hold back a real one. Now a setup counts only when its 5m bar is from today's session.
 
-**2. The commission shown to the AI and the reviewer ignored IBKR's 1% cap** (this corrects "Sizes 2 and up are right" above, which was true for the AI's table, not for the reviewer's). The reviewer saw 15.66, 7.83 and 3.13% at 1, 2 and 5% of the account; the real cost is about 2%. The TMV orders paid 1.007% and 1.002%. In iteration 5 only 1 of 20 vetoes named the commission, and that figure (1.6% at 10%) was right, so there is no sign that it changed a verdict. Not tested again with the AI.
+**2. The commission shown to the AI and the reviewer ignored IBKR's 1% cap** (this corrects "Sizes 2 and up are right" above, which was true for the AI's table, not for the reviewer's). The reviewer saw 15.66, 7.83 and 3.13% at 1, 2 and 5% of the account; the real cost is about 2%. The TMV orders paid 1.007% and 1.002%. In iteration 5 only 1 of 20 vetoes named the commission, and that figure (1.6% at 10%) was right, so there is no sign that it changed a verdict. Not tested again with the AI. (Corrected below: the trading AI did quote the overstated figure.)
 
 Not changed: `cost_refusal` (off) and the P&L fee estimates still leave the cap out. Both overstate the fee of an order below USD 100.
 
 **Checks:** new tests failed before the change and pass after; all 94 desk test files pass; `ruff` clean. No cap, stop, order or sizing rule changed. No profit claim: this removes wasted calls and a wrong figure.
 
 **Seen, not changed:** a watch can fire on a bar that was already complete when the watch was set (for example TECL 2026-12-18, set 15:42, fired 15:44 UTC). Bars arrive about 15 minutes late, so this is not clearly wrong. Look at it when there are more live watches.
+
+## Iteration 6, continued (2026-12-24, 16:50 UTC)
+
+**Correction on the fee error.** The trading AI also saw figures without the 1% cap, and it quoted 3.14% (really 2.00%) in 5 of the 7 runs from 15:00 to 16:49 UTC: both reviews, ERX, UPRO, TECL. All were HOLD, and each named other reasons too (spread of 95 bps, weak volume, bear divergence, early close). Whether 2.00% would have changed one is unknown; not replayed.
+
+**A watch could fire on yesterday's bar too.** 45 fired watches in both databases: 1 real case (SOXL 2026-12-10, set before the open, fired 14:30 UTC on the 20:55 UTC bar of the day before). 5 others fired on a bar that had ended just before the watch was set; with bars arriving about 15 minutes late these were probably new to the AI, so they stay as they are (this answers "Seen, not changed" above). Now a 5m or 1h watch waits for a bar of today. Held funds, and unknown holdings, are exempt, so no warning on a position is delayed.
+
+**What the price did after a signal** (`ai_trigger_v5_code/after_signal.py`, read-only, descriptive, no rule tested). First signal per fund and day, entry at the first 5m bar after it, 10 days (2026-12-08 to 12-22), before cost:
+
+| Signal | Cases | Mean to the close | Median | Close above +0.63% | Close above +2% |
+|---|---|---|---|---|---|
+| Automatic setup | 122 | -0.31% | -0.01% | 46 | 17 |
+| Watch set by the AI | 17 | +0.52% | +0.62% | 8 | 5 |
+
+0.63% is the round-trip fee at the 25% limit of this account, about 2% that of a small position. Buying every setup would have lost before cost, so the HOLDs on setups were right on average. 17 watches on 10 days say nothing solid, and funds move together, so the real number of cases is smaller. No change to the desk.
+
+**Checks (watch rule):** the new test failed before the change and passes after; all 94 desk test files pass (first run was void: wrong path, nothing collected; the second is the one that counts); `ruff check event_desk` clean. Only the timing of AI calls changes: no order, size, stop or limit rule.

@@ -444,3 +444,36 @@ def test_kline_watch_release_guard_blocks_excluded_symbol(tmp_path):
                 cfg=cfg,
                 is_replay=False,
             )
+
+
+def test_worker_watch_ignores_a_previous_days_bar_unless_the_fund_is_held(tmp_path):
+    """Before today's first bar arrives, the newest 5m bar is yesterday's: a watch must wait, except on a held fund."""
+    now = dt.datetime(2026, 12, 10, 14, 35, tzinfo=UTC)  # 09:35 ET
+    store = store_mod.DeskStore(tmp_path / "old_bar_watch.db")
+    for sym in ("UPRO", "TMV"):
+        store.upsert_kline_watch(
+            symbol=sym,
+            timeframe="5m",
+            condition="CLOSE_ABOVE",
+            target_price="120.50",
+            note="",
+            ttl_hours=24,
+            created_utc=now - dt.timedelta(hours=2),
+            expires_utc=now + dt.timedelta(hours=22),
+        )
+    bars = _intraday_bars(["120.00"] * 20 + ["120.80"])  # all from 2026-12-09
+    md = MarketDataService(
+        store=store,
+        daily_bars_override={s: _daily_bars(s) for s in ("UPRO", "TMV")},
+        timeframe_fetcher=lambda sym, tf: IntradayBarsResult(
+            sym, tf, True, False, "ibkr_paper", "America/New_York", now.isoformat(timespec="seconds"), "", list(bars)
+        ),
+    )
+    w = worker.DeskWorker(cfg=settings.load(), store=store, market_data=md, executor=None, clock=lambda: now)
+    w._held_symbols = lambda: {"TMV"}
+    assert len(w.scan_kline_watches_once()["events_created"]) == 1
+    assert [x["symbol"] for x in store.list_kline_watches(status="ACTIVE")] == ["UPRO"]
+
+    w._held_symbols = lambda: None  # holdings unknown: nothing is held back
+    assert len(w.scan_kline_watches_once()["events_created"]) == 1
+    store.close()

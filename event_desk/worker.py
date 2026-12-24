@@ -576,6 +576,13 @@ class DeskWorker:
             bars = bar_cache[key]
             checked += 1
             ev_res = watches.evaluate_watch(w, bars)
+            # As in scan_mtf_setups_once: just after the open the newest bar is still the previous session's, so the watch
+            # waits for today's. A held fund (or unknown holdings) is never made to wait.
+            if ev_res.get("triggered") and tf != "1d" and ev_res.get("bar_utc"):
+                if settings.parse_utc(ev_res["bar_utc"]).astimezone(settings.NY).date() != as_of_ny:
+                    held = self._held_symbols()
+                    if held is not None and sym not in held:
+                        continue
             if ev_res.get("triggered"):
                 ok, ev_id = self.store.trigger_kline_watch(
                     watch_id=w["watch_id"],
