@@ -127,3 +127,32 @@ Use this for the comparison: `python -m event_desk.shadow --since 2026-12-24`.
 - Not worse: the mean excess return to the next day's close (against the average fund over the same minutes) is not below the old watches' by more than one standard error (clustered by day).
 
 **What it cannot show.** Six days cannot prove a profit, and this scores watches, not the BUYs the AI would make after them. A pass means "no sign of damage", no more. If it fails, one prompt change may be tried on these days, and it then counts as fitted to them.
+
+**Result (v5.1, 31 reviews, 0 errors): FAIL on "enough".** 3 watches set, 2 triggered in 6 days (0.3 a day; the mark is 1). Too few to compare quality. The old desk set 77 on the same days, 42 triggered, mean excess to the next close +1.40% (standard error 1.86).
+- The reviews bought directly 7 times instead (not part of the pass mark). Mean to the close +1.98%, to the next close +0.37%, before costs. All 7 are inverse funds on 3 sell-off days, in effect one bet, so this is not evidence of a profit.
+- Cause: the AI often answers HOLD "for lack of confirmation" without setting the watch that would catch it.
+
+**Side finding, fixed in v5.1 (`9eb8567`).** Every `claude -p` call also loaded the user's own Claude setup: CLAUDE.md, plugin hook text (about 5,400 tokens) and `advisorModel`, which sometimes added a second model and made a run 3 to 10 times slower. `--setting-sources ""` keeps it out. All desk results so far were made with that text in the prompt; its effect on decisions was not measured.
+
+**Dropped after a check.** Reclassifying the expired-login error (it would keep Claude off for up to an hour after a new login); skipping triggers on a fund that is already being sold (47 of 1,874 runs, 2.5%).
+
+### Iteration 3b: the one allowed prompt change (written before running; fitted to these six days)
+
+**Change.** Tell the AI what a watch is: it buys nothing, and when it fires the AI decides again with fresh data. If a fund is a HOLD only because the entry confirmation is missing, it must set the watch.
+**Mark.** The same: at least 1 triggered watch a day, and quality not more than one standard error below the old watches.
+**If it fails:** go back to v5.1 text, and let some media news through at once again instead.
+
+**Result (prompt v5.2): PASS, adopted for the live paper desk.** Each version was replayed twice, because AI answers vary. 31 reviews per run, 0 errors in 124 reviews.
+
+| Run | Watches set | Triggered (a day) | Mean excess to next close (standard error) | Direct BUYs |
+|---|---|---|---|---|
+| Old desk, same days | 77 | 42 (7.0) | +1.40% (1.86) | not compared |
+| v5.1, run 1 | 3 | 2 (0.3) | too few | 7 |
+| v5.1, run 2 | 3 | 2 (0.3) | too few | 4 |
+| v5.2, run 1 | 14 | 8 (1.3) | +1.40% (1.62) | 3 |
+| v5.2, run 2 | 17 | 12 (2.0) | +0.07% (1.89) | 7 |
+
+- The prompt change does what it was meant to do in both runs. The review still triggers far fewer watches than the old desk did (1 to 2 a day against 7).
+- **This is not a profit result.** All the averages are within one standard error of zero, before costs of at least 0.63% to 1% a round trip. v5.2 was also chosen on these same six days.
+- Direct BUYs average +1.3% to +2.6% to the close, but every one is an inverse fund on 2 or 3 sell-off days.
+- Limits of the replay: flat account at every review, and what the AI would do after a watch fires was not replayed.

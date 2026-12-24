@@ -1,5 +1,6 @@
 """Score K-line watches on stored 5m bars (read-only). Same rules for every watch set, only closed bars:
-trigger = the desk's own watches.evaluate_watch on the first bar that closes after the watch was set and before it expires;
+trigger = the desk's own watches.evaluate_watch, on the first bar that closes after the watch was set and before
+it expires;
 entry = open of the next 5m bar; exit = last close of that day, or of the next trading day.
 Excess = return minus the average return of all funds over the same minutes. Before costs."""
 
@@ -18,7 +19,8 @@ def load(db):
     c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     best = {}
     for s, tf, b, o, h, lo, cl, v, src in c.execute(
-        "select symbol,timeframe,bar_utc,open,high,low,close,volume,source from mtf_bars where timeframe in ('5m','1h')"
+        "select symbol,timeframe,bar_utc,open,high,low,close,volume,source from mtf_bars"
+        " where timeframe in ('5m','1h')"
     ):
         t = dt.datetime.fromisoformat(b)
         day = t.astimezone(settings.NY).date()
