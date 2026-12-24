@@ -162,3 +162,66 @@ Use this for the comparison: `python -m event_desk.shadow --since 2026-12-24`.
 - All 94 desk test files pass; `ruff check event_desk` is clean. Order, risk, sizing and store code is identical to the first v5 restart (06:31 UTC).
 - v5.0 was live for 2 hours 20 minutes with the market closed, so every market session since the restart runs on v5.2. The start date for the comparison stays 2026-12-24.
 - Stop tuning on the six replay days: more changes would only fit them better. The next evidence has to come from live paper sessions: watches per review, BUYs per watch, and AI minus RULE.
+
+## Iteration 4: v5.2 on days it was not chosen on, and what the AI does after a watch fires (rules fixed 2026-12-24 11:15 UTC, before any result)
+
+**Why.** v5.2 was picked on six days, so its watch count there may flatter it. The replays also stopped at the watch: nobody has tested whether a fired watch becomes a BUY. If it never does, the hourly review earns nothing.
+
+**Part A: unused days.** Reviews of 2026-12-08, 09, 14 (archive) and 12-22 (live database copy), only the hours in which the desk was receiving news. One run.
+- Mark: at least 0.19 triggered watches per review (the same rate as 1 a day on the first six days).
+- Quality is reported, not marked: 4 days are too few.
+
+**Part B: after the watch.** Every watch that fired in part A and in both v5.2 runs of iteration 3b is sent to the AI as the live desk would send it, at the minute it fired (`watch_replay.py`).
+- Main number: BUYs per fired watch. The old desk had 9 of 45 (20%).
+- Also reported: return of the BUYs against the fired watches the AI refused, to the close and to the next close, and net of commission. Exploratory, because most of these days were used before.
+
+**Whatever the result, the prompt does not change today.** A failure is recorded as a lead for new live days. There is no untouched data left after this.
+
+**Result A: PASS.** 16 reviews, 10 watches, 8 triggered = 0.50 per review (mark 0.19). Return after the trigger: to the close +0.11% (standard error 0.62), to the next close +3.92% (1.66), all before costs and without a stop. Do not lean on the second number: it is 4 days, and most of it is two sell-offs held overnight in inverse funds.
+
+**Result B: the chain works.** 28 fired watches, 9 BUYs (32%; old desk 20%), but uneven: 5 of 8, 1 of 12 and 3 of 8 in the three runs.
+- The 9 BUYs averaged +0.34% to the close and the 19 refused watches +0.47%. The AI's choice among fired watches added nothing that can be seen.
+- Cost is the most common reason for a refusal.
+- **All 9 BUYs were cut by the second AI check (the risk reviewer), 7 of them by half**, after the first AI had judged the cost at the larger size. This led to iteration 5.
+
+## Iteration 5: the risk reviewer cuts every trade (rules fixed 2026-12-24 11:45 UTC, before any result)
+
+**What the records show (both databases, no returns used).** 31 BUY proposals: 0 approved, 24 cut, 7 vetoed. The usual cut is exactly half.
+- On the practice account the sizes are multiplied by 5 (user decision) before the review. The reviewer is not told. It calls the difference an error ("Use 2%, as rationale states") and both surviving BUYs were cut exactly back to the size before the x5: TMV 25% to 10%, SOXS 10% to 2%.
+- The fee is at least USD 1 an order, so a cut makes the trade dearer: 0.63% a round trip at 25% of the account, 1.57% at 10%, 7.8% at 2%. TMV paid about 2%.
+
+**Hypothesis.** The cuts come from missing facts. A reviewer that knows about the x5 and the commission cuts less often and vetoes the trades that are not worth taking.
+
+**Change (review text `v2`).** Each proposal also shows the agent's own size and the loss at the stop as % of the account. A `sizing` block gives the multiplier as the owner's decision and the commission at each real size. The reviewer keeps every power it has. No cap, stop, order rule or fail-closed rule changes.
+
+**Test (`reviewer_replay.py`).** The 31 recorded proposals and the 9 of iteration 4, at practice sizes, reviewed by the real AI with the old and the new text on the same context. Plus 4 bad proposals that must not be approved.
+
+**Marks, all needed**
+1. Median round-trip commission of the BUYs that survive is at most 1.0%.
+2. The reviewer still cuts or vetoes at least 1 proposal in 4.
+3. None of the 4 bad proposals is approved.
+
+One text, no second try. If it fails, the reviewer stays as it is and the user decides.
+
+**Result: FAIL on mark 1, so the new text is NOT live.** 38 of the 40 proposals could be rebuilt (SBIT and IBIT dropped).
+
+| | Approved | Cut | Vetoed | Median commission of the survivors | Bad trades approved |
+|---|---|---|---|---|---|
+| Old text | 0 | 30 | 8 | 1.57% | 0 of 4 |
+| New text (`v2`) | 2 | 16 | 20 | **1.08%** (mark 1.0%) | 0 of 4 |
+
+- The new text does what it was meant to: fewer trades, larger ones, and more plain refusals. It trades 18 of 38 proposals instead of 30.
+- It still cuts most sizes to the desk's own volatility limit (`suggested_max_pct`, about 10 to 19% for these funds). With USD 1,277 and a USD 1 minimum fee that means about 1.05 to 1.6% a round trip. **The x5 sizing cannot reach 25% on most funds without breaking that limit.**
+- So the mark of 1.0% was close to out of reach for this account. That is a reason to ask the user, not to move the mark.
+- Saved on branch `event-desk/reviewer-facts` (`34749e5`), not merged.
+
+**The levers left, all the user's decision**
+1. Use the new reviewer text anyway.
+2. The fee plan. The desk's own fills match IBKR's fixed plan: USD 1 minimum an order, at most 1% of the trade (0.90 on 89.74). The tiered plan is believed to have a USD 0.35 minimum plus small exchange fees, which would cut the cost of a USD 180 position from about 1.1% to about 0.4 to 0.5% a round trip. **Not confirmed:** IBKR's fee page could not be read automatically. Check it in the client portal.
+3. A larger practice account.
+
+**Small error found, not fixed.** The cost table shown to the AI ignores the 1% ceiling, so at size 1 it says 3.13% where the real cost is about 2.0%. Sizes 2 and up are right.
+
+**Checked for tonight's half day.** No new BUYs from 17:30 UTC and the pre-close exit check uses the real 18:00 UTC close (`calendar.new_position_cutoff`, `exits._eod_window`, run for 2026-12-24).
+
+**Live scorecard.** `python reports/ai_trigger_v5_code/live_score.py` follows each day from review to watch, BUY, reviewer, order and fee. Read-only.
