@@ -48,7 +48,8 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v5.0"  # after v3.9: tests compare these as strings, so never "v3.10"
+# v5.1 = the v5.0 text, but the user's own Claude settings no longer reach the model (llm.call_claude_cli)
+PROMPT_VERSION = "desk-agent-v5.1"  # after v3.9: tests compare these as strings, so never "v3.10"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",

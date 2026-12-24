@@ -157,6 +157,8 @@ def test_claude_cli_runs_with_no_tools_and_no_mcp_servers(monkeypatch):
     assert cmd[cmd.index("--tools") + 1] == ""
     assert "--strict-mcp-config" in cmd
     assert "--mcp-config" not in cmd
+    # no user settings: they bring CLAUDE.md, plugin hooks and a second model (advisorModel) into the desk's prompt
+    assert cmd[cmd.index("--setting-sources") + 1] == ""
 
 
 def test_id_after_the_60_char_display_cut_still_counts():

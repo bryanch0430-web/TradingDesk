@@ -60,7 +60,7 @@ def test_event_prompt_defines_sell_fields():
 
 
 def test_prompt_version_bumped():
-    assert agent.PROMPT_VERSION == "desk-agent-v5.0"
+    assert agent.PROMPT_VERSION == "desk-agent-v5.1"
 
 
 def test_note_only_run_is_ok(tmp_path):

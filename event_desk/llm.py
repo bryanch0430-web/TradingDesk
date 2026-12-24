@@ -321,7 +321,10 @@ def call_claude_cli(system: str, user: str, model: str, timeout: int) -> dict:
         cmd += ["--model", model]
     # --tools "" only covers built-in tools; --strict-mcp-config with no --mcp-config also keeps every user/project MCP
     # server out, so text inside news (untrusted) cannot reach Poe, market-data or any other connector.
-    cmd += ["--tools", "", "--strict-mcp-config"]
+    # --setting-sources "" keeps the user's own Claude Code setup out: without it every call also carried the personal
+    # CLAUDE.md and plugin hook text (about 5,400 tokens) and could consult a second model (advisorModel). The login is not
+    # a setting and still works.
+    cmd += ["--tools", "", "--strict-mcp-config", "--setting-sources", ""]
     env = {
         k: v
         for k, v in os.environ.items()

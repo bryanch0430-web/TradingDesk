@@ -49,8 +49,9 @@ at the same files.
 
 ### The LLM has no order or config powers
 
-- The Claude CLI is called with `--tools "" --strict-mcp-config` and secret variables removed from its environment (`llm.call_claude_cli`).
+- The Claude CLI is called with `--tools "" --strict-mcp-config --setting-sources ""` and secret variables removed from its environment (`llm.call_claude_cli`).
   It cannot reach files, MCP servers or the network from the CLI.
+  The user's own Claude Code setup (CLAUDE.md, plugin hooks, `advisorModel`) is not loaded, so it cannot change a decision.
 - Its only tools are the functions in `agent.TOOLS`, executed by `agent.py` in the worker process. They are read-only
   data lookups, plus `set_kline_watch` / `cancel_kline_watch` (`watches.py`), which write a watch row that later wakes
   research. No tool places, modifies or cancels an order, changes `desk.toml`, the kill switch, the lock, the lease, or an exit incident.
