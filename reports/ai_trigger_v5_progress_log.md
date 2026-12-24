@@ -95,6 +95,21 @@ Range over the five possible start days, 514 to 586 trades each, after 0.73% cos
 - Confound: the restart puts prompt v4.1 (costs shown to the AI) and v5.0 live together, so their effects cannot be separated.
 
 **Not tested: the real AI.** Three past reviews were sent to the AI on scratch databases and all failed on the expired Claude login. The path was tested with a scripted AI instead: 22 funds in, one watch and two decisions out.
-**Restart: not done.** It needs a Claude CLI login and IB Gateway on port 4002; neither was available on 2026-12-24.
+**Restart: done 2026-12-24 06:31 UTC**, see the section below. The first attempt that day waited for the Claude CLI and IB Gateway logins.
 **Tests (commit `531e7ae`).** All 94 desk test files pass, run file by file with `DESK_DIFF_BASELINE=676971a` (the branch point); `ruff check event_desk` is clean. This includes both tests that compare SELL outcomes with the branch point. Against `main`, `test_phase4_buy_freshness` fails with and without this change, because `main` does not have the practice-account commits.
 **Safety review (`trading-safety-review`).** No blocker. SELL outcomes are unchanged in the comparison tests. The only new check on orders can only refuse a BUY, and it is off. Safe for paper: yes. Safe for live: not assessed (the desk has no live path).
+
+### Live on paper since 2026-12-24 06:31:10 UTC (prompt `desk-agent-v5.0`, code `531e7ae`, commission limit off)
+
+Use this for the comparison: `python -m event_desk.shadow --since 2026-12-24`.
+
+**First minutes, market closed**
+- Paper account (`DU...`, port 4002) connected; reconciliation OK; no ERROR lines in the worker log.
+- The gate held back 12 weak triggers (11 candle alerts, 1 media news). The exit review and the items on the held fund went to the AI at once.
+- First runs with the real AI on v5.0: 1 exit review (Opus) and 2 news runs (Haiku), all status OK.
+- **TMV exit.** The desk was off from 2026-12-22 18:59 UTC, so the planned exit day (12-22) was missed. The review said SELL (TIME_STOP, about -1% before the sale). A market-on-open order for 2 TMV is with the broker for the 14:30 UTC open, not filled yet.
+- The outage backfill estimates an exit at 44.80 on 12-22. That is a simulation for display only and sends no order.
+
+**Not seen yet:** an hourly review with the real AI. The first is due 2026-12-24 15:00 UTC (10:00 New York). It is a half day (close 18:00 UTC), so the reviews planned after the close should not run.
+
+**This is a smoke check, not profit evidence.** The TMV sale closes a trade opened under the old prompt, so it does not count for v5.
