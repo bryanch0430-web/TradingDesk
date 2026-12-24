@@ -225,6 +225,16 @@ min_rsi_div_vol_ratio = 0.75
 cooldown_minutes = 60
 allow_yfinance_fallback = true
 
+[trigger_policy]              # trigger policy v5 (event_desk/trigger_gate.py), 2026-12-24
+enabled = true                # OFF SWITCH: false = every trigger starts its own AI research again, no hourly review
+review_times_et = ["10:00", "11:00", "12:00", "13:00", "14:00", "15:00"]  # New York; one AI review of everything held back
+review_max_late_minutes = 20  # a review missed by more than this (desk off) is skipped, not caught up
+digest_max_age_hours = 18
+digest_max_items = 30
+max_round_trip_commission_pct = 1.0  # a BUY whose buy + sell commission is above this % of the position is refused.
+                              # 0.97% is the average same-day gain of the desk's first 22 BUYs, so above it even those
+                              # would have lost money. Remove the key for no limit; the BUY risk checks are otherwise unchanged
+
 [news]
 max_trigger_news_age_hours = 6
 max_pending_news_age_hours = 4

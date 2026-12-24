@@ -65,6 +65,14 @@ at the same files.
   names a held fund (broker snapshot or an open position epoch). Never skipped: any other event type, a replay, a redo the
   user asked for. Unknown holdings or an error skip nothing; the 4-hour rule (`max_pending_news_age_hours`) still applies.
   The article stays in `news_items` for the AI's news lookups. 0 or missing = off.
+- Trigger policy v5 (`trigger_gate.py`, `[trigger_policy]`, 2026-12-24): before each claim, `worker.gate_weak_triggers_once` holds back
+  media NEWS, KLINE_ALERT and counter-trend MTF_SETUP events (`EXPIRED_BACKLOG`, `events.error = "gate:<reason>"`), and
+  `worker.scan_scheduled_review_once` queues one `SCHEDULED_REVIEW` an hour (10:00 to 15:00 New York) that shows the AI all of them
+  together. At once as before: exits, watches, revalidation, trend setups, official (`high_impact_sources`) or pushed news, a redo, and
+  anything naming a held fund. Unknown holdings, an error or an unusable section hold nothing back. A review is skipped when nothing was
+  held back and nothing is held, when it is more than `review_max_late_minutes` late, or within 10 minutes of the end of new BUYs.
+  Queue order: exits, watches, MTF setups, the review, candle alerts, revalidation, news. `worker --once` does not use the gate for
+  its manual poll. `enabled = false` switches both off.
 - Model routing (`llm.select_model`, `[llm]` in `desk.toml`): routine media NEWS / REVALIDATE_RTH -> `fast_model`
   (Haiku); MTF_SETUP, KLINE_WATCH and official high-impact news -> `intraday_model`; KLINE_ALERT and price
   POSITION_EXITs -> `postclose_model` (Sonnet); a POSITION_EXIT whose own `payload.reason_code` is `EOD_EXIT` /
@@ -609,6 +617,7 @@ All are GET and need no parameters. They are served by the API process, which op
 - It opens `desk.db` with `mode=ro`, writes nothing and calls no model, broker, network or API. The worker does not import it, so it needs no restart and may run while the desk runs.
 - Arms: AI (every BUY decided, filled or not), RULE (the entry playbooks read mechanically), RANDOM (the average universe fund at each AI entry), IBS (information only), cash (0).
 - All arms: first 5m open after the decision, same-day last 5m close, first position per underlying per day, 7.5 bps a side. Stops are not simulated, and prices are bars, not fills.
+- Triggers the gate held back count for RULE, priced from the moment they were held back, so the control does not get weaker.
 - RULE approximates two playbooks: news direction is taken from the fund's chart, and every upside watch counts as a confirmation. RANDOM is an average, so its win rate and t are not comparable with the others.
 - Status: `NOT_ENOUGH_DATA` below 60 entry days; `PASS` needs t >= 2 after 10 bps a side extra and a higher mean than RULE and RANDOM; otherwise `NOT_SHOWN`, which is not proof that the AI has no value.
 - Bars come from the desk's own cache. Days whose 5m bars were never stored are listed as "bars missing" and are not guessed.

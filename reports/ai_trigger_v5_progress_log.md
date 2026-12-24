@@ -53,3 +53,38 @@ Range over the five possible start days, 514 to 586 trades each, after 0.73% cos
 **Lesson for the trigger.** At this account size, cost decides the result: fewer trades, not too small, held longer.
 
 **Trust (`backtest-check`): MEDIUM for the failure.** Look-ahead: features end at close t, entry at the next open, training labels end before the test block. Survivorship: only funds alive today. Costs: x2 reported. Fills: official open assumed. Data check: 0 duplicates, 0 bad bars, 1 missing LABU day, no difference above 20 bps from the earlier archive. Scripts: `ai_trigger_v5_code/` (price files are not in the repo; `getd.py` downloads them).
+
+## Iteration 2: who wakes the AI (built 2026-12-24, prompt v5.0)
+
+**What the desk's own records say** (both databases, 2026-12-07 to 12-22):
+
+| Trigger | AI runs | BUY decisions | Rate |
+|---|---|---|---|
+| KLINE_WATCH (set by the AI itself) | 45 | 9 | 20% |
+| MTF_SETUP | 208 | 11 | 5% |
+| KLINE_ALERT | 195 | 1 | 0.5% |
+| NEWS | 1,431 | 3 | 0.2% |
+
+- **8 of the 9 watch BUYs came from watches set during a NEWS run.** The news runs worked as a market scan. Cutting them without a replacement would have removed the best trigger.
+- KLINE_WATCH was missing from the queue order, so it waited behind all news.
+
+**Hypothesis.** One review an hour can replace the scan, with far fewer AI runs and the same watches.
+
+**Changes**
+1. Trigger: weak triggers wait for an hourly review; strong ones go at once; watches come second in the queue, after exits.
+2. Context: the review gets the held-back items without duplicates, held funds first, and the cost limit.
+3. Functions: `trigger_gate.py`, the review scan, a BUY commission limit (1.0% round trip), and a fair no-AI comparison.
+
+**Evidence (replay of the archived run, `gate_replay.py`).** 1,874 runs on 12 days = 156 a day. With the gate: 30 a day at once, plus at most 6 reviews (77% fewer). Of 22 BUY decisions, 20 still go at once; 1 media-news BUY and 1 counter-trend BUY would have waited.
+This does not show more profit. It also assumes the reviews set as many watches as the news runs did, which only live running can show.
+
+**Cost limit.** The desk's first 22 BUYs gained 0.97% on average to the same close, before costs. The practice BUY of 2026-12-22 (2 TMV) had a round-trip cost of about 2%. It would now be refused. Only 5 of the 24 BUY decisions so far had an AI size of 3.5% or more, so expect few BUYs at this account size.
+
+**To judge it live**
+- Watches set per review, and BUYs per watch.
+- `python -m event_desk.shadow --since <restart date>`: AI minus RULE, net. 60 entry days are needed for a verdict.
+
+**Tests.** 94 desk test files run one by one: 92 pass. `test_phase4_buy_freshness` fails against `main` with and without this change, because `main` does not have the practice-account commits; against the branch point (`DESK_DIFF_BASELINE=676971a`) it passes. `test_phase4_wave2_sell_diff` needs longer than 9 minutes on this PC, with and without this change; see the next entry for its result. `ruff check` is clean.
+**Safety review (`trading-safety-review`).** No blocker. Exits and SELLs are unchanged; every risk change can only refuse a BUY. LOW: without the key the commission limit is off, as before. Safe for paper: yes. Safe for live: not assessed (the desk has no live path).
+**Not tested: the AI itself.** Three past reviews were sent to the AI on scratch databases and all failed: "OAuth session expired and could not be refreshed". No review has produced a watch or a decision yet.
+**Restart: not done.** It needs a Claude CLI login and IB Gateway on port 4002; neither was available on 2026-12-24. With an expired login the BUY reviewer refuses every BUY, and exit reviews depend on the fallback models.

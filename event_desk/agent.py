@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
 MAX_PARSE_ERRORS = 2
-PROMPT_VERSION = "desk-agent-v4.1"  # after v3.9: tests compare these as strings, so never "v3.10"
+PROMPT_VERSION = "desk-agent-v5.0"  # after v3.9: tests compare these as strings, so never "v3.10"
 
 TOOLS = {
     "get_holdings": "account values, positions marked at last close, open orders. args: {}",
@@ -226,7 +226,7 @@ Rules:
     macro surprise, published within about 30 min of as_of) whose direction matches the fund; the fund's 1H and 5m
     bias agree with it (if 1D disagrees, holding_days=1); 5m price at or above VWAP and not OVEREXTENDED_UP;
     get_liquidity shows no WIDE_SPREAD.
-  * TREND_PULLBACK (MTF_SETUP, KLINE_ALERT): during RTH, the trigger payload's setup_code is a trend setup
+  * TREND_PULLBACK (MTF_SETUP, KLINE_ALERT, SCHEDULED_REVIEW): during RTH, the trigger payload's setup_code is a trend setup
     (MTF_PULLBACK_LONG, MTF_VWAP_CONFLUENCE, ORB_30M_BREAKOUT, MTF_VOL_SQUEEZE_BREAKOUT; these already require the
     1D/1H trend) and the fund's 5m pullback_state is not OVEREXTENDED_UP. For KLINE_ALERT, a BULL-bias alert on the
     fund (e.g. SMA50_CROSS_UP) qualifies only when 1H and 5m bias are BULL and 5m is at or above VWAP.
@@ -252,6 +252,7 @@ Rules:
   the cost in the rationale; otherwise HOLD. Never raise size_pct or holding_days, or widen a stop, to make the cost look
   smaller. Costs are never a reason to delay or skip a SELL: that commission is paid whenever you sell. If
   trading_costs is missing, the commission is unknown, not zero.
+  A BUY whose commission is above trading_costs.buy_refused_above_pct (when shown) is refused by the risk engine: HOLD instead.
 - Symbols in Preloaded PIT context `not_preloaded` have no preloaded stats/MTF: call get_signal_stats or
   get_mtf_summary for them before judging; do not HOLD them for "missing data" without calling a tool.
 - Query only the remaining tools you actually need, in whatever order fits the event.
@@ -302,6 +303,16 @@ Rules:
   Decide SELL or HOLD from this run's data, as for EOD_EXIT: how close the price still is to the stop, the 1D / 1H /
   5m trend, and whether the reason for the original exit still holds. The earlier SELL is context, not an
   instruction. A losing position still near its stop with nothing new behind it is a SELL.
+- SCHEDULED_REVIEW trigger: one look at the whole board an hour. payload.digest lists the media headlines, daily candle
+  alerts and counter-trend setups held back since the last review, newest first (age_minutes); each alone was too weak
+  to start research. It is background, not a list of things to trade, and old headlines are already in the price.
+  1. Held funds first: apply the HELD POSITIONS rule.
+  2. A fund whose own preloaded target_mtf shows a trend setup_code may be bought under TREND_PULLBACK; a digest headline
+     under NEWS_MOMENTUM only if it meets that playbook's age limit. At most one BUY.
+  3. Otherwise pick at most 2 funds whose 1D and 1H trend agree and that lack only an entry confirmation, and call
+     set_kline_watch for it (RECLAIM_VWAP, RECLAIM_SMA20 or BREAK_HIGH), with a note naming the setup and what would
+     cancel it. No good candidate means no watch. Do not duplicate active_watches.
+  Return decisions only for held funds, a BUY and the funds you set a watch on, not for every candidate.
 - Use get_mtf_summary to check 1D + 1H + 5m 20MA resonance before entering: full 1D+1H+5m alignment is needed for
   multi-day holds, while a same-day playbook entry needs 1H + 5m agreement; avoid chasing 5m OVEREXTENDED_UP spikes
   unless a major fresh catalyst justifies it.

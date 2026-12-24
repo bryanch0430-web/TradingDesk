@@ -53,6 +53,7 @@ def desk(tmp_path):
     def make(positions=(), status="CONNECTED", minutes=30):
         cfg = lg._cfg()
         cfg["news"] = {**cfg.get("news", {}), "max_ai_news_age_minutes": minutes}
+        cfg["trigger_policy"] = {"enabled": False}  # the hourly review has its own tests (test_trigger_gate.py)
         if minutes is None:
             cfg["news"].pop("max_ai_news_age_minutes")
         clock = lg._Clock(NOW)

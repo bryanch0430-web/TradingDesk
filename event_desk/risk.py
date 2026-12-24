@@ -383,11 +383,11 @@ def evaluate_and_reserve(
             # Off-hours BUY NEVER uses uncapped MKT/OPG (MOO); defer to RTH re-validation with live quote + LMT.
             if session_name == "RTH":
                 policy = "INTRADAY_LMT"
-            elif extended_hours and trigger_type in ("NEWS", "REVALIDATE_RTH", "MTF_SETUP", "KLINE_WATCH"):
+            elif extended_hours and trigger_type in ("NEWS", "REVALIDATE_RTH", "MTF_SETUP", "KLINE_WATCH", "SCHEDULED_REVIEW"):
                 policy = "EXTENDED_LMT"
             else:
                 policy = "DEFER_TO_RTH"
-        elif trigger_type in ("NEWS", "REVALIDATE_RTH", "MTF_SETUP", "KLINE_WATCH"):
+        elif trigger_type in ("NEWS", "REVALIDATE_RTH", "MTF_SETUP", "KLINE_WATCH", "SCHEDULED_REVIEW"):
             if session_name == "RTH":
                 policy = "INTRADAY_LMT"
             elif extended_hours:
@@ -782,6 +782,11 @@ def evaluate_and_reserve(
             "expires_utc": expires_utc,
         }
 
+        run_record = store.get_desk_run() if act == "BUY" else None
+
+        def _buy_cost_check(final_qty: int, price: Decimal, _run=run_record) -> str | None:
+            return practice.cost_refusal(_run, cfg, final_qty, price)
+
         def _issue_auth(
             final_qty: int,
             _reserved_notional: Decimal,
@@ -844,7 +849,8 @@ def evaluate_and_reserve(
             is_replay=is_replay,
             source_mode=effective_source,
             issue_auth_fn=_issue_auth,
-            **({"buy_caps_hook": buy_caps_hook} if buy_caps_hook is not None else {}),  # BUY only: a SELL call is main's
+            # BUY only: a SELL call is main's
+            **({"buy_caps_hook": buy_caps_hook, "buy_cost_check": _buy_cost_check} if buy_caps_hook is not None else {}),
         )
         results["risk_checks"].append(res["risk"])
         if res["approved"] and res["order"] is not None:

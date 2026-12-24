@@ -27,6 +27,7 @@ from event_desk import (
     release_guard,
     settings,
     sqlite_guard,
+    trigger_gate,
 )
 from event_desk import commission as commission_mod
 
@@ -1502,11 +1503,13 @@ class DeskStore:
                     ORDER BY
                         CASE event_type
                             WHEN 'POSITION_EXIT' THEN 0
-                            WHEN 'MTF_SETUP' THEN 1
-                            WHEN 'KLINE_ALERT' THEN 2
-                            WHEN 'REVALIDATE_RTH' THEN 3
-                            WHEN 'NEWS' THEN 4
-                            ELSE 5
+                            WHEN 'KLINE_WATCH' THEN 1
+                            WHEN 'MTF_SETUP' THEN 2
+                            WHEN 'SCHEDULED_REVIEW' THEN 3
+                            WHEN 'KLINE_ALERT' THEN 4
+                            WHEN 'REVALIDATE_RTH' THEN 5
+                            WHEN 'NEWS' THEN 6
+                            ELSE 7
                         END ASC,
                         received_utc ASC,
                         created_utc ASC
@@ -1572,6 +1575,74 @@ class DeskStore:
                 (cutoff_s,),
             ).fetchall()
         return [ev for ev in (self._row_to_event(r) for r in rows) if ev and not (ev.get("payload") or {}).get("redo_of_event_id")]
+
+    def pending_gate_candidates(self) -> list[dict]:
+        """PENDING live events of the types the trigger gate may hold back (trigger_gate.GATED_TYPES)."""
+        marks = ",".join("?" for _ in trigger_gate.GATED_TYPES)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM events WHERE status = 'PENDING' AND replay_mode = 0 AND event_type IN ({marks})",
+                trigger_gate.GATED_TYPES,
+            ).fetchall()
+        return [ev for ev in (self._row_to_event(r) for r in rows) if ev]
+
+    @_rollback_on_error
+    def gate_events(self, reasons: dict[str, str], now_utc: dt.datetime) -> int:
+        """EXPIRED_BACKLOG with error 'gate:<reason>' for events that are still PENDING (a claimed event is left alone)."""
+        now_s = _iso(now_utc) or ""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            n = 0
+            for eid, reason in reasons.items():
+                n += self._conn.execute(
+                    "UPDATE events SET status = 'EXPIRED_BACKLOG', error = ?, updated_utc = ? WHERE event_id = ? AND status = 'PENDING'",
+                    (trigger_gate.ERROR_PREFIX + reason, now_s, eid),
+                ).rowcount
+            self._conn.execute("COMMIT")
+            return n
+
+    def gated_events_since(self, since_utc: dt.datetime) -> list[dict]:
+        """Events the trigger gate held back after since_utc, newest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM events WHERE status = 'EXPIRED_BACKLOG' AND error LIKE ? AND updated_utc > ?
+                ORDER BY received_utc DESC, event_id
+                """,
+                (trigger_gate.ERROR_PREFIX + "%", _iso(since_utc) or ""),
+            ).fetchall()
+        return [ev for ev in (self._row_to_event(r) for r in rows) if ev]
+
+    def last_scheduled_review_utc(self) -> dt.datetime | None:
+        with self._lock:
+            row = self._conn.execute("SELECT MAX(received_utc) AS t FROM events WHERE event_type = 'SCHEDULED_REVIEW'").fetchone()
+        return settings.parse_utc(row["t"]) if row and row["t"] else None
+
+    def has_event_key(self, dedupe_key: str) -> bool:
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM events WHERE dedupe_key = ?", (dedupe_key,)).fetchone() is not None
+
+    @_rollback_on_error
+    def ingest_scheduled_review(
+        self, *, dedupe_key: str, symbols: list[str], headline: str, payload: dict, now_utc: dt.datetime, market_session: str
+    ) -> str | None:
+        """Enqueue one SCHEDULED_REVIEW; None when its slot already has one."""
+        now_s = _iso(now_utc) or ""
+        event_id = new_id("ev_rev")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            cur = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO events (
+                    event_id, event_type, source, dedupe_key, published_utc, received_utc,
+                    market_session, symbols_json, headline, payload_json, status,
+                    deferred_until_utc, replay_mode, created_utc, updated_utc
+                ) VALUES (?, 'SCHEDULED_REVIEW', 'trigger_policy', ?, NULL, ?, ?, ?, ?, ?, 'PENDING', NULL, 0, ?, ?)
+                """,
+                (event_id, dedupe_key, now_s, market_session, _jdump(symbols), headline[:300], _jdump(payload), now_s, now_s),
+            )
+            self._conn.execute("COMMIT")
+            return event_id if cur.rowcount == 1 else None
 
     def expire_old_news(self, event_ids: list[str], now_utc: dt.datetime) -> int:
         """EXPIRED_BACKLOG for the given events that are still PENDING (a claimed event is left alone)."""
@@ -2623,6 +2694,7 @@ class DeskStore:
         source_mode: str | None = None,
         issue_auth_fn: Callable[[int, Decimal, dict], authz.AuthorizedTradeIntent] | None = None,
         buy_caps_hook: object | None = None,
+        buy_cost_check: Callable[[int, Decimal], str | None] | None = None,
         _test_only_skip_buy_caps: bool = False,
     ) -> dict:
         """Atomically evaluate active reservations and reserve BUY cash or SELL qty. A BUY with `buy_caps_hook` (built by
@@ -2727,6 +2799,10 @@ class DeskStore:
                         )
                         qty = min(qty, caps.qty)  # reserved_notional and the authorization below use this final qty
                         reject_reasons.extend(caps.refusals)
+                    if buy_cost_check is not None and qty >= 1 and not reject_reasons:  # on the final share count
+                        too_dear = buy_cost_check(qty, sizing_price)
+                        if too_dear:
+                            reject_reasons.append(too_dear)
                     if qty < 1 and not reject_reasons:
                         reject_reasons.append(
                             f"可用資金或單檔 25% 上限不足 (剩餘預算 USD {avail_budget.quantize(Decimal('0.01'))}, "

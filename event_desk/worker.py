@@ -18,6 +18,7 @@ import socket
 import sys
 import threading
 import time
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
@@ -45,6 +46,7 @@ from event_desk import (
     risk_review,
     settings,
     taxonomy,
+    trigger_gate,
     watches,
 )
 from event_desk import store as store_mod
@@ -647,6 +649,59 @@ class DeskWorker:
         if n:
             logger.info("old news skipped without an AI review: %d (older than %s min, no held fund)", n, raw)
         return n
+
+    def gate_weak_triggers_once(self) -> int:
+        """Hold weak triggers back for the next hourly review (trigger_gate.py). Unknown holdings or any error = nothing is
+        held back, so the AI reads the event at once as before."""
+        try:
+            if trigger_gate.policy(self.cfg) is None:
+                return 0
+            events = self.store.pending_gate_candidates()
+            held = self._held_symbols() if events else None
+            if held is None:
+                return 0
+            official = {str(s).strip().lower() for s in self.cfg.get("llm", {}).get("high_impact_sources") or []}
+            found = ((ev["event_id"], trigger_gate.gate_reason(ev, held, official)) for ev in events)
+            reasons = {eid: why for eid, why in found if why}
+            n = self.store.gate_events(reasons, self.clock()) if reasons else 0
+        except Exception:
+            logger.warning("trigger gate failed; no event was held back", exc_info=True)
+            return 0
+        if n:
+            logger.info("held back for the hourly review: %d %s", n, dict(Counter(reasons.values())))
+        return n
+
+    def scan_scheduled_review_once(self) -> str | None:
+        """Enqueue the hourly review when one is due and there is something to review. Returns its event id."""
+        try:
+            pol = trigger_gate.policy(self.cfg)
+            now_utc = self.clock()
+            cutoff = float(self.cfg.get("execution", {}).get("new_position_cutoff_minutes", 30))
+            slot = trigger_gate.due_slot(pol, now_utc, cutoff) if pol else None
+            key = f"review:{slot}"
+            if slot is None or self.store.has_event_key(key):
+                return None
+            since = now_utc - pol["digest_age"]
+            last = self.store.last_scheduled_review_utc()
+            shown = trigger_gate.digest(self.store.gated_events_since(max(since, last) if last else since), now_utc, pol["digest_items"])
+            held = sorted(self._held_symbols() or ())
+            if not shown["items"] and not held:
+                return None
+            symbols = trigger_gate.review_symbols(held, shown["mentions"], [e.symbol for e in self.cfg.get("etfs") or []])
+            event_id = self.store.ingest_scheduled_review(
+                dedupe_key=key,
+                symbols=symbols,
+                headline=f"[定時總覽 {slot} ET] {len(shown['items']) + shown['not_shown']} 則待審訊號，持倉 {len(held)} 檔",
+                payload={"slot_et": slot, "held": held, "digest": shown},
+                now_utc=now_utc,
+                market_session=self._current_session(now_utc),
+            )
+        except Exception:
+            logger.warning("hourly review could not be queued", exc_info=True)
+            return None
+        if event_id:
+            logger.info("hourly review %s queued: %d items, held=%s -> event %s", slot, len(shown["items"]), held, event_id)
+        return event_id
 
     def _note_lease_lost(self, exc: BaseException) -> None:
         """G3: a LeaseLost seen on ANY thread (e.g. the submit fence inside a research pool thread) sets the same
@@ -1914,6 +1969,8 @@ class DeskWorker:
                 if max_pend_h > 0:
                     self.store.expire_stale_pending_news(self.clock(), max_age_hours=max_pend_h)
                 self.skip_old_news_once()
+                self.gate_weak_triggers_once()
+                self.scan_scheduled_review_once()
                 if pool is not None:
                     while len(in_flight) < workers:
                         self.raise_if_lease_lost()

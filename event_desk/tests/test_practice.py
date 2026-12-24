@@ -263,9 +263,9 @@ def test_a_damaged_run_record_does_not_stop_an_exit_review():
 
 
 def test_an_order_is_sized_on_the_practice_account(tmp_path):
-    """15% of USD 1282.05 at the 40.10 limit = 4 shares; the broker's 128,205 would have given 479."""
-    out = caps.run(tmp_path / "a.db", [caps.buy(size=15)], snap=_broker_snap(), before=lambda st: st.put_desk_run(_run_row()))
-    assert out["placed"] == [("LABU", "BUY", 4, "desk:res_w2:LABU:BUY")]
+    """20% of USD 1282.05 at the 40.10 limit = 6 shares; the broker's 128,205 would have given 639."""
+    out = caps.run(tmp_path / "a.db", [caps.buy(size=20)], snap=_broker_snap(), before=lambda st: st.put_desk_run(_run_row()))
+    assert out["placed"] == [("LABU", "BUY", 6, "desk:res_w2:LABU:BUY")]
 
 
 def test_a_buy_is_refused_and_a_sell_still_works_when_the_snapshot_was_not_converted(tmp_path, monkeypatch):

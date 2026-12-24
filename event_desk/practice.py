@@ -198,17 +198,45 @@ def scale_buys(clean: dict, run, max_pct: int) -> dict:
     return {**clean, "decisions": out}
 
 
+def _fee_model(acct: Mapping | None, cfg: Mapping) -> commission.EstimateModel:
+    fee = acct or {
+        "fee_per_share": cfg["profitability"]["commission_estimate_per_share"],
+        "fee_per_order_min": cfg["profitability"]["commission_estimate_per_order_min"],
+    }
+    return commission.EstimateModel.from_config(fee["fee_per_share"], fee["fee_per_order_min"])
+
+
+def max_cost_pct(cfg: Mapping) -> Decimal | None:
+    """[trigger_policy] max_round_trip_commission_pct, or None when it is not set (no limit). Raises ValueError when it is
+    set to something unusable."""
+    raw = (cfg.get("trigger_policy") or {}).get("max_round_trip_commission_pct")
+    return None if raw is None else _positive("max_round_trip_commission_pct", raw)
+
+
+def cost_refusal(run, cfg: Mapping, qty: int, price: Decimal) -> str | None:
+    """Why a BUY of qty shares is too small for its commission (buy + later sell), else None. BUY only. An unreadable limit
+    or fee refuses the BUY."""
+    try:
+        limit = max_cost_pct(cfg)
+        if limit is None:
+            return None
+        model = _fee_model(account_of(run), cfg)
+        pct = 2 * max(model.per_order_min, model.per_share * qty) / (_positive("price", price) * qty) * 100
+    except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+        return f"BUY_COST_UNKNOWN: 無法計算來回手續費，拒絕買進 ({type(exc).__name__})"
+    if pct <= limit:
+        return None
+    return f"BUY_COST_TOO_HIGH: 來回手續費約為部位的 {pct.quantize(_CENT)}%，上限 {limit}% ({qty} 股)"
+
+
 def trading_costs(nlv, run, cfg: Mapping, max_pct: int) -> dict | None:
     """What buying and later selling costs in commission, as a % of the money in the position, for the size_pct the AI
     answers (the multiplier of a practice account is already in it). "At least": a cheap fund with many shares pays per
     share, and whole shares make the position a little smaller. None when it cannot be worked out, never zero."""
     try:
         acct = account_of(run)
-        fee = acct or {
-            "fee_per_share": cfg["profitability"]["commission_estimate_per_share"],
-            "fee_per_order_min": cfg["profitability"]["commission_estimate_per_order_min"],
-        }
-        model = commission.EstimateModel.from_config(fee["fee_per_share"], fee["fee_per_order_min"])
+        model = _fee_model(acct, cfg)
+        limit = max_cost_pct(cfg)
         base = _positive("nlv", nlv)
     except (KeyError, TypeError, ValueError):
         return None
@@ -222,6 +250,7 @@ def trading_costs(nlv, run, cfg: Mapping, max_pct: int) -> dict | None:
         "commission_usd_per_order_at_least": str(model.per_order_min.quantize(_CENT)),
         "commission_usd_per_share": str(model.per_share),
         "not_included": "spread and slippage",
+        **({"buy_refused_above_pct": str(limit)} if limit is not None else {}),
     }
 
 

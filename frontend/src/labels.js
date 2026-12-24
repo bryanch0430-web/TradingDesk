@@ -50,6 +50,7 @@ export const TRIGGER_LABELS = {
   KLINE_ALERT: 'K 線形態警示',
   MTF_SETUP: '多週期 20MA 共振',
   KLINE_WATCH: 'AI K 線追蹤觸發',
+  SCHEDULED_REVIEW: '每小時總覽',
   REVALIDATE_RTH: '開盤再驗證',
   POSITION_EXIT: '停損／到期出場',
   LEGACY_BATCH: '批次研究紀錄',

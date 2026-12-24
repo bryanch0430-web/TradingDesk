@@ -7,7 +7,8 @@ It never calls a model, the broker, the network or the desk API, writes nothing,
 
 Arms (same triggers, same clock, same costs, same exit):
   AI      every BUY the AI decided, whether or not the order was later filled
-  RULE    every trigger that meets the entry playbook mechanically (rule_buys), no AI judgement
+  RULE    every trigger that meets the entry playbook mechanically (rule_buys), no AI judgement; a trigger the gate
+          held back for the hourly review (trigger_gate.py) counts too, priced from the moment it was held back
   RANDOM  the average universe fund at each AI entry = the expected result of picking a fund at random
   IBS     information only: a leveraged long equity fund that closed in the lowest 20% of its day's range, bought at
           the next open. IBS = (close - low) / (high - low). It ignores the desk's triggers, covers every trading day of
@@ -37,9 +38,9 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 
-from event_desk import calendar, data, mtf, release_guard, settings
+from event_desk import calendar, data, mtf, release_guard, settings, trigger_gate
 
-TREND_SETUPS = frozenset({"MTF_PULLBACK_LONG", "MTF_VWAP_CONFLUENCE", "ORB_30M_BREAKOUT", "MTF_VOL_SQUEEZE_BREAKOUT"})
+TREND_SETUPS = trigger_gate.TREND_SETUPS
 UPSIDE_WATCHES = frozenset({"RECLAIM_VWAP", "RECLAIM_SMA20", "BREAK_HIGH", "CLOSE_ABOVE", "SQUEEZE_BREAKOUT"})
 NEWS_MAX_AGE = dt.timedelta(minutes=30)  # NEWS_MOMENTUM playbook: "published within about 30 min of as_of"
 BAR = dt.timedelta(minutes=5)
@@ -275,6 +276,38 @@ def _runs(db_path: Path, since: dt.date | None, until: dt.date | None) -> list[d
     return out
 
 
+def _gated(db_path: Path, since: dt.date | None, until: dt.date | None) -> list[dict]:
+    """Triggers the gate held back, in the shape of _runs. Without them the RULE arm would lose those trades and the AI
+    would be compared with a weaker control than before."""
+    con = _connect(db_path)
+    try:
+        rows = con.execute(
+            "SELECT event_id, event_type, published_utc, updated_utc, payload_json FROM events"
+            " WHERE replay_mode = 0 AND status = 'EXPIRED_BACKLOG' AND error LIKE ? ORDER BY updated_utc",
+            (trigger_gate.ERROR_PREFIX + "%",),
+        ).fetchall()
+    finally:
+        con.close()
+    out = []
+    for r in rows:
+        when = settings.parse_utc(r["updated_utc"])
+        day = when.astimezone(settings.NY).date()
+        if (since and day < since) or (until and day > until):
+            continue
+        out.append(
+            {
+                "id": r["event_id"],
+                "trigger": r["event_type"],
+                "as_of": when,
+                "done": when,
+                "published": settings.parse_utc(r["published_utc"]) if r["published_utc"] else None,
+                "payload": json.loads(r["payload_json"] or "{}"),
+                "buys": [],
+            }
+        )
+    return out
+
+
 def build_report(
     db_path: Path,
     *,
@@ -288,9 +321,10 @@ def build_report(
     costs = costs or Costs()
     book = BarBook.load(db_path)
     runs = _runs(db_path, since, until)
+    gated = _gated(db_path, since, until)
     picked: dict[str, list[Trade]] = {"AI": [], "RULE": []}
     skipped = {arm: Counter() for arm in picked}
-    for r in runs:
+    for r in [*runs, *gated]:
         choices = {
             "AI": release_guard.filter_allowed(r["buys"]),
             "RULE": rule_buys(r["trigger"], r["payload"], r["published"], r["as_of"], book.chart_supports),
@@ -324,6 +358,7 @@ def build_report(
     stressed = _day_stats({d: v - 2 * STRESS_BPS_PER_SIDE / 1e4 for d, v in ai_days.items()})
     return {
         "runs": len(runs),
+        "gated": len(gated),
         "first_day": min((r["done"] for r in runs), default=None),
         "last_day": max((r["done"] for r in runs), default=None),
         "prompt_versions": sorted({r["prompt"] for r in runs}),
@@ -364,7 +399,8 @@ def format_report(rep: dict, *, show_trades: bool = False) -> str:
 
     lines = [
         "AI versus no-AI rules (simulated same-day trades, not fills)",
-        f"New York days {ny(rep['first_day'])} to {ny(rep['last_day'])} | {rep['runs']} research runs | cost {rep['cost_bps_per_side']:g} bps a side",
+        f"New York days {ny(rep['first_day'])} to {ny(rep['last_day'])} | {rep['runs']} research runs"
+        f" | {rep['gated']} triggers held back | cost {rep['cost_bps_per_side']:g} bps a side",
         "",
         f"{'arm':<8}{'trades':>7}{'days':>6}{'per trade':>11}{'wins':>7}{'per day':>10}{'t':>7}",
     ]
