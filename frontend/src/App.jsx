@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import useFetch from './useFetch.js'
 import useHashRoute from './useHashRoute.js'
+import useTriggers from './useTriggers.js'
+import { isWorkerDown } from './deskStatus.js'
 import { emptyFilters } from './route.js'
 import { THEMES, THEME_STORAGE_KEY, readStoredTheme, resolveTheme } from './theme.js'
-import ApiBanner from './components/ApiBanner.jsx'
+import StatusStrip from './components/StatusStrip.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import ChartView from './event_desk/ChartView.jsx'
 import DecisionsView from './event_desk/DecisionsView.jsx'
 import PositionsView from './event_desk/PositionsView.jsx'
+import { TRIGGERS_ANCHOR } from './event_desk/positions/TriggersCard.jsx'
 import TradesView from './event_desk/TradesView.jsx'
 
 const THEME_LABELS = { system: '主題：系統', light: '主題：淺色', dark: '主題：深色' }
@@ -74,6 +77,8 @@ export default function App() {
   const [theme, setTheme] = useState(() => readStoredTheme())
   const [autoRefresh, setAutoRefresh] = useState(readAutoRefresh)
   const universe = useFetch('/api/desk/universe', { pollMs: 60000, enabled: autoRefresh })
+  const status = useFetch('/api/desk/status', { pollMs: 10000, enabled: autoRefresh })
+  const triggers = useTriggers(autoRefresh)
   useEffect(() => {
     try { window.localStorage.setItem(THEME_STORAGE_KEY, theme) } catch { /* storage unavailable */ }
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
@@ -128,6 +133,12 @@ export default function App() {
       researchId,
       filters: lastDecisionsRef.current.filters,
     })
+  }, [navigate])
+
+  const openTriggers = useCallback(() => {
+    navigate({ view: 'positions' })
+    // the view renders after the route change
+    setTimeout(() => document.getElementById(TRIGGERS_ANCHOR)?.scrollIntoView({ block: 'start' }), 50)
   }, [navigate])
 
   const locateChart = useCallback(({ symbol, focusTimeUtc = null, timeframe = null, researchId = null }) => {
@@ -262,7 +273,7 @@ export default function App() {
           </button>
         </div>
       </header>
-      <ApiBanner />
+      <StatusStrip status={status} triggers={triggers} onOpenTriggers={openTriggers} />
       <main>
         {route.view === 'positions' && (
           <ErrorBoundary label="持倉總覽">
@@ -271,6 +282,8 @@ export default function App() {
               onLocateChart={locateChart}
               autoRefresh={autoRefresh}
               universe={universe}
+              triggers={triggers}
+              workerDown={isWorkerDown(status.data)}
             />
           </ErrorBoundary>
         )}

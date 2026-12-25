@@ -5,7 +5,7 @@
 //   extras: [{ label, timeUtc }] or [{ label, text }] - secondary facts shown after the main line.
 import { num, pct } from '../../format.js'
 import { focusIndex } from '../../chartLogic.js'
-import { watchStatusMeta } from '../../labels.js'
+import { conditionLabel, watchStatusMeta } from '../../labels.js'
 
 const registry = new Map()
 
@@ -49,7 +49,7 @@ registerEventType('KLINE_WATCH', {
       type: 'KLINE_WATCH',
       symbol: w.symbol ?? null,
       timeframe: w.timeframe ?? null,
-      label: [w.condition, watchTarget(w)].filter(Boolean).join(' '),
+      label: [w.condition && conditionLabel(w.condition), watchTarget(w)].filter(Boolean).join(' '),
       detail: typeof w.note === 'string' ? w.note.trim() : '',
       timeUtc: w.created_utc ?? null,
       status,

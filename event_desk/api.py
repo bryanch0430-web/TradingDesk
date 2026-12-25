@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import urllib.parse
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +30,7 @@ from event_desk import (
     practice,
     release_guard,
     settings,
+    status_view,
     taxonomy,
 )
 from event_desk import commission as commission_mod
@@ -36,6 +38,8 @@ from event_desk import ledger as ledger_mod
 from event_desk import store as store_mod
 from event_desk import trades as trades_mod
 from event_desk.market_data import MarketDataService, bars_cooldown_minutes
+
+logger = logging.getLogger(__name__)
 
 Q2 = Decimal("0.01")
 
@@ -1132,6 +1136,12 @@ def handle_request(
     if method == "GET" and path == "/api/desk/health":
         return 200, {"status": "ok", "checked_utc": now_utc.isoformat(timespec="seconds")}
 
+    if method == "GET" and path == "/api/desk/status":
+        return 200, status_view.build_status(store, cfg, now_utc)
+
+    if method == "GET" and path == "/api/desk/triggers":
+        return 200, status_view.build_triggers(store, cfg, md, now_utc)
+
     if method == "GET" and path == "/api/desk/overview":
         force_refresh = (query.get("refresh") or ["0"])[0] == "1"
         return 200, _build_overview(
@@ -1211,6 +1221,7 @@ def handle_request(
         limit = max(1, min(500, int(limit_raw))) if (limit_raw and limit_raw.isdigit()) else 100
         items = store.list_decisions(
             date=q_first("date"),
+            tz=settings.TAIPEI if q_first("tz") == "taipei" else None,
             symbol=q_first("symbol"),
             trigger_type=q_first("trigger_type"),
             trigger_source=q_first("trigger_source"),
@@ -1497,16 +1508,20 @@ def make_server(
                 return
             parsed = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
-            code, payload = handle_request(
-                method="GET",
-                path=parsed.path,
-                query=qs,
-                body=None,
-                store=db,
-                cfg=cfg,
-                market_data=market_data,
-                executor=executor,
-            )
+            try:
+                code, payload = handle_request(
+                    method="GET",
+                    path=parsed.path,
+                    query=qs,
+                    body=None,
+                    store=db,
+                    cfg=cfg,
+                    market_data=market_data,
+                    executor=executor,
+                )
+            except Exception:  # answer 500: a dropped connection looks to the page like "the API is not running"
+                logger.exception("GET %s failed", parsed.path)
+                code, payload = 500, {"detail": "internal error"}
             self._send_json(code, payload)
 
         def do_POST(self):  # noqa: N802

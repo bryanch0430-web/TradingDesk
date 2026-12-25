@@ -5,8 +5,11 @@
 // - Same url in flight: 'poll' and 'initial' are skipped (never abort);
 //   a 'manual' with the same requestUrl as an in-flight 'manual' is skipped (no stacked refresh=1);
 //   any other 'manual' or 'retry' aborts the request in flight and restarts.
-// - No client-side timeout: a hung request blocks polls until it settles or a manual/retry replaces it.
+// - A request that takes longer than its limit fails like a network error, so a hung server never stops the polling.
 // - Data is kept on failure (stale); an error stays until the next success.
+
+export const TIMEOUT_MS = 45_000
+export const MANUAL_TIMEOUT_MS = 120_000 // a manual refresh may wait for the broker
 
 const EMPTY = Object.freeze({
   url: null,
@@ -55,6 +58,8 @@ function errorText(e) {
 export function createResource({
   fetchImpl = fetch,
   now = Date.now,
+  timeoutMs = TIMEOUT_MS,
+  manualTimeoutMs = MANUAL_TIMEOUT_MS,
   onState = () => {},
   report = () => {},
 } = {}) {
@@ -108,9 +113,27 @@ export function createResource({
       set({ ...inFlight, loading: seed.data === null })
     }
 
+    const limitMs = kind === 'manual' ? manualTimeoutMs : timeoutMs
+    let timer
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`${Math.round(limitMs / 1000)} 秒沒有回應`))
+        ctrl.abort()
+      }, limitMs)
+      timer.unref?.() // node only: a pending request must not keep a test process alive
+    })
+    timeout.catch(() => {}) // it may reject while nothing waits for it
+    try {
+      return await receive(url, id, fetchImpl(requestUrl, { signal: ctrl.signal }), timeout)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async function receive(url, id, request, timeout) {
     let response
     try {
-      response = await fetchImpl(requestUrl, { signal: ctrl.signal })
+      response = await Promise.race([request, timeout])
     } catch (e) {
       if (!isCurrent(id)) return 'aborted'
       if (e && e.name === 'AbortError') {
@@ -127,10 +150,10 @@ export function createResource({
 
     let data
     try {
-      data = await response.json()
-    } catch {
+      data = await Promise.race([response.json(), timeout])
+    } catch (e) {
       if (!isCurrent(id)) return 'aborted'
-      return fail(url, '回應不是 JSON')
+      return fail(url, e instanceof SyntaxError ? '回應不是 JSON' : errorText(e))
     }
     if (!isCurrent(id)) return 'aborted'
 

@@ -13,6 +13,8 @@ def fixture_name(path_and_query: str) -> str:
 
 
 FIXED = (
+    "/api/desk/status",
+    "/api/desk/triggers",
     "/api/desk/overview",
     "/api/desk/universe",
     "/api/desk/daily-pnl?limit=90",

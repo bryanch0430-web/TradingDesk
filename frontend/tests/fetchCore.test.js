@@ -305,3 +305,38 @@ test('cancel aborts in-flight request and allows subsequent load', async () => {
   assert.equal(await pb, 'done')
   assert.deepEqual(r.state.data, { symbol: 'FAZ' })
 })
+
+test('a hung request fails after the limit and polling goes on', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const honorAbort of [true, false]) {
+    const reports = []
+    const f = makeFetch({ honorAbort })
+    const r = createResource({ fetchImpl: f.fetchImpl, now: fixedNow, timeoutMs: 45000, report: (...a) => reports.push(a[0]) })
+    const p = r.load(U, 'poll')
+    t.mock.timers.tick(44999)
+    assert.equal(await r.load(U, 'poll'), 'skipped')
+    t.mock.timers.tick(1)
+    assert.equal(await p, 'done')
+    assert.equal(r.state.error, '45 秒沒有回應')
+    assert.equal(r.state.inFlightSince, null)
+    assert.deepEqual(reports, [false])
+    const again = r.load(U, 'poll')
+    f.calls[1].resolve(okJson({ items: [] }))
+    assert.equal(await again, 'done')
+    assert.equal(r.state.error, null)
+    cache.clear()
+  }
+})
+
+test('a body that never arrives also times out; a manual refresh may take longer', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = makeFetch()
+  const r = createResource({ fetchImpl: f.fetchImpl, now: fixedNow, timeoutMs: 1000, manualTimeoutMs: 5000 })
+  const p = r.load(U, 'manual')
+  f.calls[0].resolve({ ok: true, status: 200, json: () => new Promise(() => {}) })
+  t.mock.timers.tick(1000)
+  assert.equal(r.state.refreshing, true)
+  t.mock.timers.tick(4000)
+  assert.equal(await p, 'done')
+  assert.equal(r.state.error, '5 秒沒有回應')
+})

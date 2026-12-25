@@ -36,13 +36,13 @@ test('buildEvents maps a KLINE_WATCH to the generic shape, oldest first, numbere
   const e = evs[2]
   assert.equal(e.type, 'KLINE_WATCH')
   assert.equal(e.timeframe, '5m')
-  assert.equal(e.label, 'RECLAIM_VWAP')
+  assert.equal(e.label, '站回 VWAP')
   assert.equal(e.detail, NOTE)
   assert.equal(e.timeUtc, '2026-12-17T14:40:00+00:00')
   assert.equal(e.researchId, 'res_9')
-  assert.equal(eventText(e), `[5m] RECLAIM_VWAP · ${NOTE}`)
-  assert.equal(eventText(evs[1]), '[5m] CLOSE_ABOVE 31.5')
-  assert.equal(eventText(evs[0]), '[1h] CLOSE_BELOW 2%')
+  assert.equal(eventText(e), `[5m] 站回 VWAP · ${NOTE}`)
+  assert.equal(eventText(evs[1]), '[5m] 收盤站上 31.5')
+  assert.equal(eventText(evs[0]), '[1h] 收盤跌破 2%')
   assert.deepEqual(evs[1].extras.map((x) => x.label), ['觸發', '觸發價', '到期'])
 })
 

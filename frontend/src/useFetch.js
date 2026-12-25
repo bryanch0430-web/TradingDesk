@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createResource, initialState, isSlow, onRetryAll } from './fetchCore.js'
-import { health } from './apiHealth.js'
+import { health, onRecovery } from './apiHealth.js'
 
 // Thin React wrapper over fetchCore's resource (state machine and precedence rules live there).
 // Returns { data, error, errorStatus, loading, refreshing, stale, slow, manual, lastUpdated, pollMs, reload }.
 // - `data` is only ever data for the current `url`; a new url shows its cached data or loading.
 // - `pollMs` in the result is the effective interval: 0 when polling is off (`enabled` false or no url).
-// - Polling pauses while the tab is hidden; returning to the tab fires one poll.
+// - Polling pauses while the tab is hidden (or slows to `hiddenPollMs`); returning to the tab fires one poll.
+// - A view left in error reloads once the API answers again, also when it does not poll.
 // - `reload()` = manual reload of the current url; `reload(requestUrl)` sends that url instead
 //   (e.g. '?refresh=1') and stores the answer under the current url. Non-string args are ignored.
 
 const DESK_PREFIX = '/api/desk'
+const RECOVERY_GAP_MS = 5000 // one broken endpoint among healthy ones must not be retried on every answer of the others
 
 function reportDesk(ok, atMs, url, status) {
   if (typeof url === 'string' && url.startsWith(DESK_PREFIX)) health.report(ok, atMs, status)
@@ -21,7 +23,7 @@ function isHidden() {
 }
 
 export default function useFetch(url, options = {}) {
-  const { pollMs = 0, enabled = true } = options || {}
+  const { pollMs = 0, hiddenPollMs = 0, enabled = true } = options || {}
   const target = url || null
   const activePollMs = target && enabled && pollMs > 0 ? pollMs : 0
 
@@ -50,8 +52,10 @@ export default function useFetch(url, options = {}) {
 
   useEffect(() => {
     if (!activePollMs) return undefined
+    let lastTickMs = Date.now()
     const tick = () => {
-      if (isHidden()) return
+      if (isHidden() && !(hiddenPollMs > 0 && Date.now() - lastTickMs >= hiddenPollMs)) return
+      lastTickMs = Date.now()
       resRef.current?.load(target, 'poll')
     }
     const id = setInterval(tick, activePollMs)
@@ -63,7 +67,19 @@ export default function useFetch(url, options = {}) {
       clearInterval(id)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [target, activePollMs])
+  }, [target, activePollMs, hiddenPollMs])
+
+  useEffect(() => {
+    if (!target) return undefined
+    let lastTryMs = 0
+    return onRecovery(health, () => {
+      const res = resRef.current
+      if (!res || res.state.url !== target || res.state.error === null) return
+      if (Date.now() - lastTryMs < RECOVERY_GAP_MS) return
+      lastTryMs = Date.now()
+      res.load(target, 'poll')
+    })
+  }, [target])
 
   useEffect(() => onRetryAll(() => {
     if (target) resRef.current?.load(target, 'retry')

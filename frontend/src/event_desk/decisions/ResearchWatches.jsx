@@ -1,5 +1,5 @@
 import { num, pct, show, formatTaipei } from '../../format.js'
-import { WATCH_RELATION, watchStatusMeta } from '../../labels.js'
+import { WATCH_RELATION, conditionLabel, watchStatusMeta } from '../../labels.js'
 import Chip from '../../components/Chip.jsx'
 import { KvItems } from './ToolSnapshotSummary.jsx'
 
@@ -34,7 +34,7 @@ export default function ResearchWatches({ watches, researchId, onSelectResearch 
                 <div className="tool-trace-title">
                   <Chip>{WATCH_RELATION[w.relation] || show(w.relation)}</Chip>
                   {w.found ? (
-                    <b>{show(w.symbol)} [{show(w.timeframe)}] {show(w.condition)}</b>
+                    <b>{show(w.symbol)} [{show(w.timeframe)}] {conditionLabel(w.condition)}</b>
                   ) : (
                     <b>查無此追蹤器的資料</b>
                   )}

@@ -1,7 +1,7 @@
 // A trade's stop, take-profit and exit price levels (the API's `levels` object) as horizontal chart lines.
 // Shared by the trade popup and the K-line tab. Pure: every price comes from the API, nothing is computed here.
 import { focusIndex, nyTradingDate } from '../../chartLogic.js'
-import { BACKFILL_LABEL } from '../../labels.js'
+import { BACKFILL_LABEL, conditionLabel } from '../../labels.js'
 import { positivePct } from './positionLines.js'
 
 export const LEVEL_KIND_META = {
@@ -122,7 +122,7 @@ export function watchLine(w) {
     key: `watch:${w.watch_id ?? ''}`,
     kind: 'watch',
     price: w.target_price,
-    label: `AI追蹤 [${w.timeframe ?? ''}] ${w.condition ?? ''}`,
+    label: `AI追蹤 [${w.timeframe ?? ''}] ${w.condition ? conditionLabel(w.condition) : ''}`,
     color: 'var(--warn)',
     dash: '6,4',
     width: 1.3,
