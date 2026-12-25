@@ -351,3 +351,9 @@ The next session is Monday 2026-12-28, the first with all four fixes. v5.3 start
 **Not repeated:** longer holding (idea 57) and all price signals. No new idea was spent.
 
 **How late signals are** (raised by the desk screen session, measured read-only): a watch on 5-minute bars fires about 12 minutes after its bar closed (41 cases, 8 days, p10 11, p90 15). IBKR delivers the bars late and they are stored as "not delayed". The price moved +0.19% on average in that time (standard error 0.16, funds move together), so no cost of the delay is shown. Not changed. Alpaca's free feed has fresher bars but covers a small part of the volume, which VWAP and volume rules need.
+
+## Desk screen live (2026-12-25, 02:43 UTC, user request)
+
+Merged `claude/desk-screen-triggers-a2899d` (`4613d46`) into `event-desk/ai-trigger-v5` (`2b606e7`): current-triggers card, status strip on every tab, auto-refresh that recovers after an outage, read-only `/api/desk/status` and `/api/desk/triggers`. On the merged tree: 95 desk test files clean (3,556+ tests), 188 page tests, `ruff` clean, page builds. Checked in the browser on a copy of the database, with an API outage and at phone width.
+
+Only the API was restarted. The worker (pid 16648, started 2026-12-24 18:03 UTC) kept running on prompt v5.3; no trading rule changed. All six status checks were clear after the restart. Not yet seen in a real market session.
