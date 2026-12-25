@@ -112,6 +112,7 @@ export function leadText(data, { workerDown = false } = {}) {
   const parts = []
   if (running > 0) parts.push('AI 正在研究')
   if (watches > 0) parts.push(`${watches} 個追蹤器${workerDown || data.watches.every((w) => w.paused) ? '等待中' : '監看中'}`)
+  if (watches === 0 && (running > 0 || waiting > 0)) parts.push('沒有生效中的追蹤器')
   if (waiting > 0) parts.push(`${waiting} 則訊號等待下次總覽`)
   const session = data.market?.session
   const open = shortTaipei(data.market?.next_rth_open_utc)

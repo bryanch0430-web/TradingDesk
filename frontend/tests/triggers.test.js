@@ -55,6 +55,7 @@ test('lead sentence says plainly when nothing is active and when the market is c
   assert.equal(leadText(busy), 'AI 正在研究，1 個追蹤器監看中，3 則訊號等待下次總覽。')
   assert.match(leadText(busy, { workerDown: true }), /1 個追蹤器等待中/)
   assert.doesNotMatch(leadText({ ...busy, running: [{ suspect: true }] }), /正在研究/)
+  assert.equal(leadText({ watches: [], running: [], held_back: { count: 2 }, market: { session: 'RTH' } }), '沒有生效中的追蹤器，2 則訊號等待下次總覽。')
   assert.equal(leadText(null), '')
 })
 

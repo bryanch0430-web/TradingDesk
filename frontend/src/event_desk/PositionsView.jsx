@@ -37,12 +37,6 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
 
   return (
     <>
-      <TriggersCard
-        triggers={triggers}
-        workerDown={workerDown}
-        onLocateChart={onLocateChart}
-        onOpenDecision={onOpenDecision}
-      />
       <AccountCard overview={overview} onRefresh={handleRefresh}>
         <PositionsTable overview={overview} onLocateChart={onLocateChart} />
         <OrdersTable
@@ -52,6 +46,12 @@ export default function PositionsView({ onOpenDecision, onLocateChart, autoRefre
         />
         <ExitIncidentsPanel autoRefresh={autoRefresh} />
       </AccountCard>
+      <TriggersCard
+        triggers={triggers}
+        workerDown={workerDown}
+        onLocateChart={onLocateChart}
+        onOpenDecision={onOpenDecision}
+      />
       <PnlCard dailyPnl={dailyPnl} trades={trades} />
       <RegimeCard regime={regime} onRefresh={handleRefreshRegime} />
       <UniverseCard universe={universe} onLocateChart={onLocateChart} />
