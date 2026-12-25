@@ -1463,6 +1463,10 @@ def _write_json(handler: BaseHTTPRequestHandler, code: int, payload: dict) -> No
         return
 
 
+class _DeskHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 128  # the default 5 refuses connections when several desk pages load at once
+
+
 def make_server(
     *,
     host: str = "127.0.0.1",
@@ -1554,7 +1558,7 @@ def make_server(
             )
             self._send_json(code, payload)
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return _DeskHTTPServer((host, port), Handler)
 
 
 def serve(host: str = "127.0.0.1", port: int = 8003) -> None:
