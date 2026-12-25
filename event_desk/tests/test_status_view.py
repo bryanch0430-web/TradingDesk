@@ -430,3 +430,9 @@ def test_a_crash_answers_500_instead_of_dropping_the_connection(store, cfg, monk
     finally:
         srv.server_close()
     assert sent == [(500, {"detail": "internal error"})]
+
+
+def test_the_server_queues_a_burst_of_page_requests(store, cfg):
+    srv = api.make_server(port=0, store=store, cfg=cfg)
+    srv.server_close()
+    assert srv.request_queue_size >= 100  # the default 5 refused some of 40 connections opened at once
