@@ -13,7 +13,7 @@ if __name__=='__main__':
     rn=sys.argv[1] if len(sys.argv)>1 else '1'
     J=[(k,p,i==0) for k,v in getattr(s,'R'+rn).items() for i,p in enumerate(v[2])]
     with ProcessPoolExecutor(4) as ex:R=[x for r in ex.map(one,J) for x in r]
-    json.dump(R,open(e.ROOT/'research/results/round'+rn+'.json','w'),default=float,ensure_ascii=False)
+    json.dump(R,open(e.ROOT/f'research/results/round{rn}.json','w'),default=float,ensure_ascii=False)
     for k,nm,p,plan,m,dl,g,z in R:print(f"{k} {str(p):10s} {plan[:3]}x{m}{' d1' if dl else '   '} {g:4s} {e.fmt(z)}  {nm if g=='DISC' else ''}")
     b=dict(net=e.SPY,gross=e.SPY,turn=e.SPY*0,trades=[],exp=e.SPY*0+1)
     for g in('DISC','VAL'):
