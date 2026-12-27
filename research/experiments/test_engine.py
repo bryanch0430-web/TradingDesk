@@ -14,7 +14,7 @@ def test_slow_event_trades():
         for t in range(a+1,b):g*=1+TR[t]
         g*=1+P['on'][b,0]
         assert abs(g-1-x-2*(1/1280+2e-4))<3e-4
-ALL={**s.R1,**s.R2}
+ALL={**s.R1,**s.R2,**s.R3}
 @pytest.mark.parametrize('k',list(ALL))
 def test_no_lookahead(k,monkeypatch):
     f,p=ALL[k][1],ALL[k][2][0];_,W0,_,_=f(*p);cut=5200;orig=e.panel
@@ -23,7 +23,7 @@ def test_no_lookahead(k,monkeypatch):
         for a in('O','H','L','C','V','r','on','id','TR'):P[a][cut+1:]*=g.uniform(.5,1.5,P[a][cut+1:].shape)
         return P
     monkeypatch.setattr(s,'pan',lambda l:noisy(l));_,W1,_,_=f(*p)
-    assert np.array_equal(W0[:cut+1],W1[:cut+1],equal_nan=True) and not np.array_equal(W0,W1,equal_nan=True) or k in('E10',)
+    assert np.array_equal(W0[:cut+1],W1[:cut+1],equal_nan=True) and not np.array_equal(W0,W1,equal_nan=True) or k in('E10','G03')  # calendar-only rules never read prices
 def test_guards():
     with pytest.raises(AssertionError):e.load('TQQQ')
     with pytest.raises(AssertionError):e.seg('HOLD')

@@ -3,7 +3,7 @@ from concurrent.futures import ProcessPoolExecutor
 def first(W):
     i=np.nonzero(~np.isnan(W).all(1))[0];return i[0]+1
 def one(a):
-    k,p,main=a;nm,f,_={**s.R1,**s.R2}[k];P,W,sl,lev=f(*p);st=first(W);out=[]
+    k,p,main=a;nm,f,_={**s.R1,**s.R2,**s.R3}[k];P,W,sl,lev=f(*p);st=first(W);out=[]
     V=[('fixed',1,0)]+([('tiered',1,0),('fixed',2,0),('fixed',1,1)] if main else [])
     for plan,m,dl in V:
         r=e.sim(P,W,1280*sl,plan,m,dl,lev)

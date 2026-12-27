@@ -115,3 +115,24 @@ def trendsafe(n):
     return P,W,1,None
 R2={'F01':('風險平價',rp,[(60,),(20,),(120,)]),'F02':('風險平價+趨勢',rp,[(60,200),(60,150),(60,250)]),'F03':('低波幅行業',lowv,[(252,),(126,),(63,)]),'F04':('產業 1 月動能',imom,[(21,),(42,),(63,)]),
 'F05':('國家季節性',seas,[(5,),(3,),(8,)]),'F06':('國家長期反轉',ltr,[(5,),(3,),(4,)]),'F07':('信用訊號 SPY',credit,[(50,),(20,),(100,)]),'F08':('趨勢+避險資產',trendsafe,[(200,),(150,),(250,)])}
+# ---- round 3
+def uslead(k,mo):
+    P=pan(CTY);u=e.rets(pan(['SPY']),21*mo)[:,0];r=e.rets(P,21*mo);W=monthly(P,-r,k,False,e.MEND,15);off=~np.isnan(W).all(1)&~(u>0);W[off]=0;return P,W,k,None
+def gem(n):
+    P=pan("SPY EFA AGG".split());r=e.rets(P,n);W=blank(P)
+    for t in np.nonzero(e.MEND&~np.isnan(r[:,:2]).any(1)&~np.isnan(P['C'][:,2]))[0]:W[t]=0;W[t,(0 if r[t,0]>=r[t,1] else 1) if r[t,0]>0 else 2]=1
+    return P,W,1,None
+def hallo(a,z):
+    P=pan(['SPY','IEF']);W=blank(P)
+    for t in np.nonzero(e.MEND&~np.isnan(P['C']).any(1))[0]:
+        n=e.MON[t]%12+1;W[t]=0;W[t,0 if n>=a or n<=z else 1]=1
+    return P,W,1,None
+def slope(y):
+    P=pan(['TLT']);q=pan(['^TNX','^IRX'])['C'];x=q[:,0]-q[:,1]
+    for t in range(1,T):
+        if np.isnan(x[t]):x[t]=x[t-1]
+    W=blank(P)
+    for t in np.nonzero(e.MEND&~np.isnan(P['C'][:,0]))[0]:
+        if t>=252*y:W[t,0]=float(x[t]>np.nanmedian(x[t-252*y+1:t+1]))
+    return P,W,1,None
+R3={'G01':('美國領先國家',uslead,[(3,1),(5,1),(3,2)]),'G02':('GEM',gem,[(252,),(126,),(189,)]),'G03':('冬季 SPY',hallo,[(11,4),(10,4),(11,5)]),'G04':('利差 TLT',slope,[(5,),(3,),(7,)])}

@@ -6,7 +6,7 @@ SETS={'macro':'SPY EFA EEM IWM VNQ IEF TLT SHY BIL GLD SLV DBC LQD HYG TIP DIA M
 'sector':'XLB XLE XLF XLI XLK XLP XLU XLV XLY'.split(),
 'industry':'SMH XBI IBB KRE KBE XHB XRT XME XOP OIH ITA IYT IYR ITB KIE GDX'.split(),
 'lever':'UPRO SOXL SOXS TECL TECS FAS FAZ LABU TNA TZA ERX ERY SSO TMF TMV SPXU'.split(),
-'vol':'SVXY VXX VIXY ^VIX ^VIX3M ^IRX ^GSPC'.split()}
+'vol':'SVXY VXX VIXY ^VIX ^VIX3M ^IRX ^GSPC ^TNX'.split()}
 def main(out):
     out=pathlib.Path(out);out.mkdir(parents=True,exist_ok=True)
     for s in [x for v in SETS.values() for x in v]:
