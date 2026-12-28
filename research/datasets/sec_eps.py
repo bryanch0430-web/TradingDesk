@@ -15,7 +15,8 @@ import pandas as pd
 
 CUT = '2021-01-01'
 TAGS = {
-    'EarningsPerShareDiluted': 'epsd', 'EarningsPerShareBasic': 'epsb', 'EarningsPerShareBasicAndDiluted': 'epsbd',
+    'EarningsPerShareDiluted': 'epsd', 'EarningsPerShareBasic': 'epsb',
+    'EarningsPerShareBasicAndDiluted': 'epsbd',
     'NetIncomeLoss': 'ni', 'ProfitLoss': 'pl', 'NetIncomeLossAvailableToCommonStockholdersBasic': 'nic',
     'WeightedAverageNumberOfDilutedSharesOutstanding': 'shd',
 }

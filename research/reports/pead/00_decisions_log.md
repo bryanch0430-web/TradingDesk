@@ -1,0 +1,24 @@
+# PEAD project: decisions and incidents (UTC+8, 2026-12-28)
+
+| Time | Item | Who decided |
+|---|---|---|
+| 13:05 | Research branch `research/pead` cut from `research/autonomous-edge` (`9634e49`) in its own worktree | task text |
+| 13:20 | More than six agents allowed ("ultracode") | user |
+| 13:25 | Contact detail for sec.gov request headers, set by the user as the environment variable SEC_CONTACT | user |
+| 16:25 | Stock prices with delisted names from the Hugging Face set `mito0o852/OHLCV-1m`. Its licence is unclear: none stated, and the credited vendor restricts redistribution. The user was told and chose it over survivor-only Yahoo data and over paid Sharadar data (USD 39-69). Raw and daily files stay out of Git and are not passed on | user |
+
+## Holdout protection
+- Price loaders refuse 2021 and later: `fetch_dev.py` cuts while reading, `hf_daily.py` refuses the month before any request.
+- `stocks.py` (old) prints single-stock moves with no date limit, and `fetch_stocks.py` (old) downloads to December 2026. Do not run either.
+
+## Possible exposure of 2021+ information (all reported by the agents themselves)
+| Who | What was seen | Effect |
+|---|---|---|
+| Old round 4 records (before this project) | Average trade and win rate of validation trades include exits after 2020-12-31 (trades assigned by entry date) | S01-S09 averages only; daily statistics are clean. Not to be recomputed |
+| V_engine | The stored averages above, beside a rerun on cut data | No single stock; not used |
+| A1 | Title of a blog post with per-trade PEAD figures, period unknown | Not opened, not used |
+| C2 / V_literature | One published PEAD figure for 2001-2024 | Not used for design |
+| V_costs | Two single-stock price levels of 2025-11-11 in an incident file | Not used |
+| D2 / V_local | One 2026 price, a split and group statistics of leveraged funds from the swing records | Not single-stock earnings data |
+
+None of these is a PEAD result on the project's stock holdout. The holdout prices have never been on this machine's research folders.
