@@ -3,6 +3,8 @@ from collections import defaultdict
 warnings.filterwarnings('ignore')
 B=e.ROOT/'data/research/sp';T=e.T
 MAN=dict(x.split(':') for x in 'FB:META ANTM:ELV PCLN:BKNG COH:TPR HRS:LHX SYMC:GEN NLOK:GEN LB:BBWI LTD:BBWI UTX:RTX BBT:TFC MHP:SPGI MHFI:SPGI JEC:J DISCA:WBD CTL:LUMN FLT:CPAY ABC:COR RE:EG PKI:RVTY CDAY:DAY SQ:XYZ PEAK:DOC HCP:DOC KORS:CPRI WLTW:WTW TMK:GL MMC:MRSH FBHS:FBIN HCBK:HCBK VIAC:PSKY PARA:PSKY CBS:PSKY'.split())
+# tickers whose Yahoo history belongs to a different company than the index member (checked by name and dollar volume, before any strategy ran)
+REUSED=set('CPWR PARA SII EP CSR GENZ GIC CCU KG ET NSP SUN'.split());REUSED_IV={('GAP','2000-08-30'),('WEN','2008-09-30')}
 def build():
     rows=[r for r in list(csv.reader(open(B/'intervals.csv')))[1:] if not r[3] or r[3]>='2000-01-01'];st=defaultdict(list)
     for x in rows:st[x[2]].append(x)
@@ -30,8 +32,8 @@ def build():
         m=(e.D>=max(x[2],'2000-01-01'))&(e.D<(x[3] or '9'));tot+=m;c=x;chain=[x[0]]
         while (c[0],c[3]) in nx and len(chain)<6:c=nx[(c[0],c[3])];chain.append(c[0])
         chain.append(MAN.get(chain[-1],chain[-1]));idx=np.nonzero(m)[0];best=max(reversed(chain),key=lambda s:sum(i in px(s) for i in idx))
-        h=np.array([i in px(best) for i in idx],bool);mm=np.zeros(T,bool);mm[idx[h]]=True;cov+=mm
-        if h.any():mem[best]|=mm
+        h=np.array([i in px(best) for i in idx],bool);mm=np.zeros(T,bool);mm[idx[h]]=True
+        if h.any() and best not in REUSED and (x[0],x[3]) not in REUSED_IV:mem[best]|=mm;cov+=mm
     S=sorted(mem);A=np.full((T,len(S),6),np.nan)
     for j,s in enumerate(S):
         for i,b in raw[s].items():A[i,j]=b

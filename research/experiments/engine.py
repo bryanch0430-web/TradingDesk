@@ -48,7 +48,7 @@ def sim(P,W,cap,plan='fixed',mult=1.,delay=0,lev=None,band=.05):
     N=W.shape[1];hs=np.array([half(s) for s in P['syms']]);fee=1.00 if plan=='fixed' else .45
     on,idr=np.nan_to_num(P['on']),np.nan_to_num(P['id']);ok=~np.isnan(P['O'])
     if lev is not None:on,idr=on*lev,idr*lev
-    h=np.zeros(N);cash=1.;net=np.zeros(T);gross=np.zeros(T);turn=np.zeros(T);trades=[];ent=np.zeros(N);acc=np.zeros(N);t0=np.zeros(N,int);exp=np.zeros(T)
+    h=np.zeros(N);cash=1.;net=np.zeros(T);gross=np.zeros(T);turn=np.zeros(T);trades=[];ent=np.zeros(N);acc=np.zeros(N);t0=np.zeros(N,int);exp=np.zeros(T);buy=np.zeros(N)
     for t in range(1,T):
         e0=cash+h.sum();h=h*(1+on[t]);c=0.
         k=t-1-delay
@@ -57,11 +57,11 @@ def sim(P,W,cap,plan='fixed',mult=1.,delay=0,lev=None,band=.05):
             d=np.where((np.abs(d)<band*e)&(tg>0)&(h>0),0,d)
             for j in np.nonzero(np.abs(d)>1e-9)[0]:
                 usd=abs(d[j])*cap/max(e,1e-9);cc=mult*(min(fee,.01*usd)/cap*e+hs[j]*abs(d[j]));c+=cc
-                if h[j]<=1e-12 and d[j]>0:ent[j]=d[j];acc[j]=-cc;t0[j]=t
+                if h[j]<=1e-12 and d[j]>0:ent[j]=buy[j]=d[j];acc[j]=-cc;t0[j]=t
                 else:
                     acc[j]-=cc
-                    if h[j]+d[j]<=1e-12:trades.append((t0[j],t,j,(acc[j]+h[j]-ent[j])/ent[j]))
-                    else:ent[j]+=d[j]
+                    if h[j]+d[j]<=1e-12:trades.append((t0[j],t,j,(acc[j]+h[j]-ent[j])/buy[j]))  # P&L over total money put in; ent = net flow
+                    else:ent[j]+=d[j];buy[j]+=max(d[j],0)
             turn[t]=np.abs(d).sum()/e;cash-=d.sum()+c;h=h+d
         h=h*(1+idr[t]);e1=cash+h.sum();net[t]=e1/e0-1;gross[t]=(e1+c)/e0-1;exp[t]=h.sum()/e1
     return dict(net=net,gross=gross,turn=turn,trades=trades,exp=exp)
