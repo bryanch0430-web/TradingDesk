@@ -1,0 +1,6 @@
+"""A1-02 by a different route: mirror times (A1's saved byte sample, committed 2026-11-08) against the acceptance time in the filing header (ZipLime), row by row. No rule-fitting."""
+import sys, pandas as pd, numpy as np
+A1,O,S=sys.argv[1:4]; R=pd.read_csv(A1+'/sample_8k_202.csv',dtype=str,keep_default_na=False); print(list(R.columns),len(R),'last',R.filing_date.max()); R['cik']=R.cik.astype(int)
+Z=pd.read_parquet(O+'/zip_announcements.parquet',columns=['cik','accession_number','announced_at']); Z['cik']=Z.cik.astype(int)
+m=R.merge(Z,left_on=['cik','accession'],right_on=['cik','accession_number']); u=pd.to_datetime(m.announced_at,utc=True).dt.tz_localize(None); t=pd.to_datetime(m.acceptance.str[:19]); d=((t-u).dt.total_seconds()/3600).round(2); m['st']=np.select([d==0,d.isin([-4,-5]),d.isin([4,5])],['UTC','Eastern','twice'],'other'); print('rows <=2020 matched',len(m),m.st.value_counts().to_dict())
+g=m.groupby('cik').st.agg(lambda s:s.value_counts().index[0]); pure=m.groupby('cik').st.nunique()==1; last=R.groupby('cik').filing_date.max().reindex(g.index); grp=np.where(last<'2021','last <=2020',np.where(last>='2026','filing in 2026','2021-25')); print('companies',len(g),'uniform clock %.1f%%'%(100*pure.mean())); print(pd.crosstab(grp,g).to_string())

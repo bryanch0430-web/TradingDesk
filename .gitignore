@@ -11,3 +11,9 @@ s3api/.venv/
 node_modules/
 frontend/dist/
 patternsapi/.venv/
+
+# PEAD agents: only reports and scripts are kept, not their raw outputs
+research/agents/**/*.txt
+research/agents/**/*.csv
+research/agents/**/*.json
+research/agents/**/*.out
