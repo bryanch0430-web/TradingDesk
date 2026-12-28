@@ -257,3 +257,9 @@ The two programmers and a reviewer listed every sentence above that can be read 
 | 19 | Stock halted at the end of a period | A stock that trades again later is not a delisting: reading 11 applies |
 | 20 | Event after the last trading day of its security | Dropped |
 | 21 | Spin-off or special dividend | The split table treats a few spin-offs as splits (value kept). Others stay as price falls and are listed |
+| 22 | Series that goes on under another security number (rename, class change, spin-off of the parent line) | The last price is paid, like a takeover. Only a series that truly ends takes the 30% or 55% loss |
+| 23 | Canadian company, partnership | Canadian: place of incorporation in Canada according to SEC data. Partnership: "L.P.", "LP" or "Limited Partnership" in the legal name in force on the day of the filing, or marked as a partnership by the security master. Both are left out of the events and of the EW basket |
+| 24 | Exchange | The master names today's or the last exchange. A stock with a bar in the exchange price files counts as listed on that day. If the master says NYSE, AMEX (also NYSE American, NYSE MKT) or Nasdaq, that is used; for every other word: NYSE if the symbol has at most three letters, else Nasdaq |
+| 25 | Reason of a series end | Merger papers together with a removal from listing beat a bankruptcy filing. Doubtful cases of companies with events are read one by one, blind to prices |
+| 26 | Shared format | `research/datasets/FROZEN_FORMAT.md`. An event above the threshold whose press release was never fetched stops the program |
+| 27 | Known gaps, not filled | No bars for NYSE symbols D to F on 2012-08-01 (38 events); stocks that moved over the counter; GOOGL after 2020-12-14 is missing data, no delisting |
