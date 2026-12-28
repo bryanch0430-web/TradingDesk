@@ -1,7 +1,7 @@
 """List the filings whose press release must be read: announcement return in the top quarter of recent ones.
 
 The study itself uses the top tenth and, as a neighbour, the top fifth; the wider net leaves room for small
-The study itself uses the top tenth and, as a neighbour, the top fifth; the wider net leaves room for small
+repairs of the price data. Only prices up to the reaction session are read for an event. No later price is used.
 
 usage: python pead_candidates.py <panel folder> <events.parquet> <out.csv>
 """
