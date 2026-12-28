@@ -14,6 +14,7 @@ Each monthly file is downloaded, reduced to one row per symbol and day, and dele
 
 usage: python hf_daily.py <out_dir> <first YYYY-MM> <last YYYY-MM>
 """
+import os
 import pathlib
 import re
 import sys
@@ -76,7 +77,8 @@ def fetch(s, ym, f):
         if total and have == total:
             return total
         try:
-            with s.get(URL.format(ym), stream=True, timeout=(15, 20), headers={'Range': f'bytes={have}-'}) as r:
+            rng = {"Range": f"bytes={have}-"}
+            with s.get(URL.format(ym), stream=True, timeout=(15, 20), headers=rng) as r:
                 if r.status_code == 429:
                     time.sleep(60)
                     stall += 1
@@ -113,15 +115,16 @@ def main(out, a, z):
     for ym in months(a, z):
         if not allowed(ym):
             raise SystemExit('closed holdout or bad month: ' + ym)
-        dst, raw = out / f'd_{ym}.parquet', out / f'raw_{ym}.tmp'
+        # the process number keeps two runs from writing into one file (it happened on 2019-09)
+        dst, raw = out / f'd_{ym}.parquet', out / f'raw_{ym}_{os.getpid()}.tmp'
         if dst.exists():
             continue
         t = time.time()
         n = fetch(s, ym, raw)
         t1 = time.time()
-        tmp = dst.with_suffix('.part')
+        tmp = dst.with_suffix(f'.part{os.getpid()}')
         info = reduce(raw, tmp)
-        tmp.rename(dst)
+        tmp.replace(dst)
         raw.unlink()
         t2 = time.time()
         print(ym, f'{n / 1e6:.0f} MB, download {t1 - t:.0f}s, reduce {t2 - t1:.0f}s', *info, flush=True)

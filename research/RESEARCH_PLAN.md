@@ -231,3 +231,24 @@ net gain per trade within 0.02 points; alpha t within 0.10; total profit within 
 
 ## 12. Data freeze and changes before the first run
 (added before the first performance number; see the commit history)
+
+### 12a. Readings fixed on 2026-12-28, before any performance number
+The two programmers and a reviewer listed every sentence above that can be read in two ways. These readings hold for both programs.
+| No. | Point | Reading |
+|---|---|---|
+| 1 | Earnings surprise "readable" | Only results that parser P1 took from a **table** (`method` starts with `table:`). Results from loose sentences (3 of 20 wrong in the sealed sample) and "net income only" results (7 of 10 right in the first sample) count as unreadable, so the net income fallback of section 3 is not used. EPS level with last year: no signal. Measured sign accuracy of the parser on the sealed sample: 98.3% against SEC data (353), 96.0% against reading by eye (101). The 95% gate is passed |
+| 2 | Report date and acceptance | Distance = number of sessions s with report date < s <= acceptance date in New York. 0: b = last close before acceptance. 1: b = last close before the report date. More: stale, dropped. Report date after acceptance: like 0. No report date: dropped |
+| 3 | Exact second of the close | "After" and "before" are strict on both sides |
+| 4 | 45-day rule | Every Item 2.02 filing of the company counts, also amendments and filings dropped for another reason. Day 45 is included |
+| 5 | No acceptance time | R = first session after the filing date, entry the session after |
+| 6 | 60-session volume | The 60 sessions end at b. A day without a trade counts as zero volume. A closing price on b itself is required |
+| 7 | Slots | A signal that cannot be bought takes no slot. Equal EAR: lower accession number first |
+| 8 | Fee floor and cap | The 1% maximum wins over the minimum, as in the broker's own rule. Only matters below USD 100 a trade |
+| 9 | Delisting | Booked at the open of the session after the last trade, normal exit costs on the amount received; the benchmark gets the overnight part of that day. In the EW basket the same loss, no costs |
+| 10 | Series that ends without a known reason | Counts as "no known reason" (minus 30% or 55%) in trades and basket. The end of the loaded data is never a delisting. Alpha without this loss on such stocks is shown as well |
+| 11 | Exit pushed past the end of a period | Closed at the last price on the last session, with costs; counted |
+| 12 | Average net gain of a trade | Shown on money invested and on USD 1,280. The 0.40% gate uses USD 1,280 |
+| 13 | EW basket | Uses a list of all common stocks with their exchange, not only companies with an earnings filing |
+| 14 | Newey-West | No small-sample correction |
+| 15 | Bootstrap | Circular blocks of 63 sessions, whole daily rows drawn together, for alpha and for the net gain per trade |
+| 16 | Prices | Compared and divided in whole hundredths of a cent, so that 1280 / 12.80 is 100 shares |
