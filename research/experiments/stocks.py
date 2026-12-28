@@ -1,3 +1,5 @@
+import os,sys
+if os.environ.get('ALLOW_STOCK_DATA_AFTER_2020')!='lead-authorised-holdout':sys.exit('BLOCKED 2026-12-28: this script exposes single-stock prices after 2020-12-31 (closed holdout). See research/reports/pead/02_engine_audit.md')
 import csv,json,sys,warnings,numpy as np,engine as e
 from collections import defaultdict
 warnings.filterwarnings('ignore')

@@ -77,8 +77,8 @@ def bulk(out):
             for b in r.iter_content(1 << 20):
                 h.write(b)
                 n += len(b)
-        want = int(r.headers.get('content-length') or n)
-        if n != want:
+        want = int(r.headers.get('content-length') or n)  # size on the wire; not comparable when gzipped
+        if n != want and not r.headers.get('content-encoding'):
             raise RuntimeError(f'{name}: {n} of {want} bytes')
         part.rename(f)
         print(name, n, r.headers.get('last-modified'), flush=True)

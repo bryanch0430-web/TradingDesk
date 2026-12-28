@@ -121,3 +121,113 @@ G02、G03、G04 若通過前兩關,也只能送前瞻 paper,不能再叫「已�
 | S09 | RSI2 < 5 且在 200 日均線上,收盤高於 5 日均線或 10 日後賣 | 短期過度反應 | 2、10 |
 
 試驗數由約 350 起繼續累計。
+
+---
+# PEAD 預先登記(2026-12-28,計算任何財報後回報之前寫)
+
+中文摘要:買入「盈利比去年同季高、而且公佈後股價反應是最強一成」的美國普通股,於反應日之後的下一個開市價買入,持有 20 個交易日。
+每筆 USD 1,280,計足 IBKR 固定佣金與買賣差價。先跑 2005-2014;不過關就停,不改規則。以下英文為準。
+
+## 1. Status of the evidence
+- No return after an earnings event has been computed by anyone in this project at the time of writing. The commit that adds this section is the registration.
+- 2005-2020 is **not** fresh ground: S01 (ten settings, a price-and-volume stand-in) failed on it, and the papers used to choose this rule cover these years.
+  A pass would be a replication, not a discovery. Only 2021+ is unseen for stock selection.
+- Changes after this commit are allowed only for data facts (counts, checksums, a bug), only before the first performance number, and are listed in section 12.
+
+## 2. Primary hypothesis (one)
+**H1.** US common stocks that report quarterly earnings above the same quarter of the year before, **and** whose announcement return is in the top tenth of recent
+announcements, earn more over the next 20 sessions than the market and than comparable stocks, after all costs at USD 1,280 a position.
+
+Reason: investors react too little to good earnings news. The announcement return says the news was better than expected; the earnings figure says that it was
+earnings news and not a rumour, a takeover or plain momentum. The price jump alone was already tried (S01) and is not accepted as evidence of PEAD.
+
+## 3. Definitions
+| Item | Rule |
+|---|---|
+| Sessions | NYSE calendar |
+| Event | Form 8-K with Item 2.02, accepted 2004-08-23 to 2020-12-31, by a company whose common stock (not ADR, not Canadian, not a partnership or fund) is listed on NYSE, AMEX or Nasdaq. One share class per company: the one with the highest dollar volume |
+| First news only | Dropped if the same company had an Item 2.02 filing in the 45 calendar days before |
+| Stale filing | Dropped if accepted more than one session after the report date on the form |
+| Public time | SEC acceptance time from the filing header. If missing: treated as after the close of the filing date, reaction session = the session after that, so entry waits one extra session |
+| Base session b | Last close before the news can have been out (before the report date if that is one session before acceptance, else the last close before acceptance) |
+| Reaction session R | First session whose close is after acceptance |
+| Announcement return EAR | stock close(R)/close(b) - 1, split-corrected, minus the same for SPY. Prices without dividends |
+| Eligible event | At b: unadjusted close of at least USD 5.00; median dollar volume of the last 60 sessions at least USD 10 million; traded in at least 55 of these 60; a price on R |
+| Threshold | 90th percentile (linear interpolation) of EAR of all eligible events with R in the **previous** calendar quarter; at least 200 events |
+| Earnings surprise | Diluted GAAP EPS of the quarter minus EPS of the same quarter a year earlier, **both read from the press release of this very filing**. If EPS cannot be read: net income in the same way. If neither: no trade |
+| **Signal** | EAR above the threshold and above 0, and earnings surprise above 0 |
+| Entry | Opening price of session e = R + 1. Whole shares: floor(1280 / open). No share affordable or no trade that day: no position |
+| Exit | Opening price of session e + 20. No stop, no early exit. No trade that day: next session with a trade |
+| Several signals | At most 100 positions at once, capital USD 128,000, never more than one per company. If short of slots: highest EAR first. Exits before entries at the same open |
+| Capital | Fixed USD 128,000, no compounding, no borrowing. Idle cash is left out of the result (excess returns are on invested money) |
+| Splits | Share count follows the split factor. Factors come from the rule-based table of module P2, which looks only at the past |
+| Delisting | Takeover: last price. Bankruptcy or removal for cause, or no known reason: last price minus 30% (NYSE, AMEX) or minus 55% (Nasdaq) (Shumway 1997; Shumway and Warther 1999). The same in the benchmark |
+| Dividends | Left out on all sides: stock, SPY, equal weight. A line with SPY dividends (after 30% tax) is reported |
+| Missing data | No price: position kept at the last price. No earnings figure: no trade; the number is reported. Nothing is filled in |
+| Not used | Anything of 2021+. QQQ and every other Nasdaq-100 product |
+
+Why 100 slots: the number of slots does not change the cost or gain of one trade, only how many of them are counted. With 5 or 10 slots the test cannot see an edge
+below about 1% a trade. What a small account would have earned (10 slots, USD 12,800; 2 slots, USD 2,560) is reported with 1,000 random fillings, and decides nothing
+except for the drawdown rule in section 7.
+
+## 4. Costs
+- **Main:** IBKR Fixed plan as published in December 2026: USD 0.005 a share, minimum 1.00, maximum 1% of the trade; SEC and FINRA fees on sales; half-spread and slippage per
+  side from module P4 by dollar volume and period. The same fees for all years, because the question is whether the edge pays today.
+- **Alternative:** Tiered plan (0.0035 a share, minimum 0.35, plus exchange and clearing fees).
+- **Stress:** 1x, 1.5x and 2x of **all** parts together (commission, fees, spread).
+- HKD figures use 7.80 HKD per USD. No currency exchange cost: the account keeps its USD.
+
+## 5. Benchmarks and statistics
+- Daily net result y(t) = profit and loss of day t / 128,000, marked at the close.
+- SPY, and **EW**: all common stocks that pass the price and volume rule at the last close of the month, bought in equal dollars at that close, held one month, no costs, delisting rule as above.
+- **Alpha:** regress y - E*rf on X - E*rf with a constant. E = money invested / capital. X = what the same dollars would have earned in the benchmark over the same hours
+  (overnight and day part apart, so that entry and exit at the open match). t by Newey-West, Bartlett, lag 21. Lags 10 and 63 are shown.
+- Exact daily sums, with V = value of a position at the previous close (at the opening price for a position bought that day): held all day: V x benchmark close-to-close;
+  bought at the open: V x benchmark open-to-close; sold at the open: V x benchmark close-to-open. X is their sum / capital. E is the sum of V at the previous close / capital
+  (positions bought that day do not count in E). rf = 13-week Treasury bill yield (^IRX, previous close) / 252.
+  The regression uses every session from the first entry to the last exit of the period, days without positions included.
+- EW inside a month: weights drift, no rebalancing; a stock without a price keeps its last one; money from a delisted stock stays in cash until the month ends.
+- Sharpe: mean / standard deviation of y - E*rf, times root 252. Monthly profit factor: sum of winning months / sum of losing months, in dollars.
+- Drawdown: fall of 128,000 + running profit from its peak, start included.
+- Confidence interval: block bootstrap, 63-session blocks, 10,000 draws, seed 20261228. Per-trade averages with errors grouped by entry month.
+- Random control: for each trade another stock of the EW universe of the same volume third on the same dates, without an earnings filing in the 20 sessions before; 1,000 draws, seed 20261228.
+- Holm: three hypotheses reached a holdout in this project (F01, F02, H1), so H1 is tested with factor 3 at 5%, one-sided, on both benchmarks (the larger p counts).
+- Trials so far: 439 (recount in report 02). This study adds 1 main and 4 neighbour settings.
+
+## 6. Neighbours (at most four; never promoted)
+N1 hold 10 sessions. N2 hold 40 sessions. N3 top fifth instead of top tenth. N4 buy at the close of session e and sell at the close 20 sessions later.
+N2 and N3 use 200 slots and USD 256,000 so that slots do not bind.
+
+## 7. Periods and gates
+| Period | Trades counted | Must all hold |
+|---|---|---|
+| Discovery | b from 2005-01-03, exit by 2014-12-31 | Net profit > 0; alpha t >= 2.0 against SPY; alpha t >= 2.0 against EW |
+| Validation | b from 2015-01-02, exit by 2020-12-31 | Net profit > 0; alpha t >= 1.0 against both; Sharpe >= 0.60; at least 3 of 4 neighbours with positive net alpha against EW |
+| Holdout | b from 2021-01-04 | Sharpe >= 1.00; monthly profit factor >= 1.20; drawdown <= 25% on 100 slots and on the 10-slot account; alpha significant after Holm; net profit > 0 at 2x costs; average net gain at least 0.40% a trade (about USD 5) |
+
+No trade is opened if its planned exit falls after the end of its period. **First failure ends the study.** The next period is then not opened, nothing is tuned and no other rule is tried.
+Validation numbers may not be computed or looked at before the Discovery verdict is committed.
+
+## 8. What a failure would and would not mean
+Fake-event tests on S&P stocks suggest a standard error of 0.25-0.35% a trade in Discovery. A true net edge of 0.3% would fail these gates most of the time.
+So the report must give the 95% interval of the net gain per trade. "FAIL" means "not shown to be tradable". Only values above the upper limit are excluded.
+
+## 9. Tests of the result (reported whatever they show; they rescue nothing)
+1. Entry one session later. 2. Costs 1.5x and 2x, Tiered plan, break-even cost and break-even position size. 3. By year; without the best 1% of trades; share of profit from the ten best companies.
+4. Random control. 5. Same EAR but earnings not up, and earnings unreadable. 6. Equally large jumps **without** an earnings filing within 10 sessions (is it only momentum?).
+7. Fake dates 30 sessions before the real ones. 8. Exposure to market, size and momentum factors (Kenneth French library) and to the stock's own industry (two-digit SIC group).
+9. SPY with dividends. 10. By dollar volume and price group. 11. Equal weight per position per day instead of per dollar.
+
+## 10. Proofs required before the first run
+The data gate of phase 1 (report 01) must be passed: event table, splits, prices, costs and the earnings reader each checked by a second agent. The earnings reader must give the right
+sign in at least 95% of the readable releases of a sealed sample; otherwise the study ends as "insufficient data".
+Future prices cannot change past signals (cut-the-future test). Entry after acceptance for every row. BMO, AMC, in-session, unknown time, half days, holidays, daylight saving. Double filings. Symbol reuse and
+change. Forward and reverse splits inside base-to-exit. Delisting by takeover and by bankruptcy. Halts. Minimum and maximum commission. Fee on both sides. Slots, ties and exits before entries.
+Period borders. Refusal of 2021+ data. A planted edge is found and a zero edge is not.
+
+## 11. Independent recomputation
+Agent F gets this section, the frozen input files and their description, not agent E's code or results, and writes everything again. Required agreement: 99% of trades identical;
+net gain per trade within 0.02 points; alpha t within 0.10; total profit within 1%. Every larger difference must be explained before a verdict.
+
+## 12. Data freeze and changes before the first run
+(added before the first performance number; see the commit history)
