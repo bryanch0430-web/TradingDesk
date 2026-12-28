@@ -31,9 +31,10 @@ def main(folder, out, n=4):
         d = pd.DataFrame(ex.map(read, files, chunksize=50))
     for k in ('eps', 'eps_year_ago', 'net_income', 'net_income_year_ago', 'confidence'):
         d[k] = d[k].astype(float)
-    d['readable'] = d.method.fillna('').str.startswith('table:') & d.eps.notna() & d.eps_year_ago.notna()
+    ok = d.method.fillna('').str.startswith('table:') & d.eps.notna() & d.eps_year_ago.notna()
+    d['status'] = ok.map({True: 'ok', False: 'unreadable'})
     d.to_parquet(out, index=False)
-    print('filings', len(d), 'errors', int(d.error.notna().sum()), 'readable', int(d.readable.sum()))
+    print('filings', len(d), 'errors', int(d.error.notna().sum()), 'readable', int(ok.sum()))
     print(d.method.fillna('none').str.split(':').str[0].value_counts().to_dict())
 
 
