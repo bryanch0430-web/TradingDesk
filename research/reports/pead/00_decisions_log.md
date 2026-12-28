@@ -22,3 +22,9 @@
 | D2 / V_local | One 2026 price, a split and group statistics of leveraged funds from the swing records | Not single-stock earnings data |
 
 None of these is a PEAD result on the project's stock holdout. The holdout prices have never been on this machine's research folders.
+
+## Technical incidents
+| Time | What happened | Effect and repair |
+|---|---|---|
+| 17:52 | Two download runs (from 2004 and from 2013) met at 2019-09 and wrote to the same temporary file. One run stopped with an error, although the shell reported exit code 0 | 2019-09 was rebuilt separately and compared cell by cell: identical (largest difference 5e-16 in dollar volume). All other files match their log line. Temporary files now carry the process number |
+| 16:58 | The agent that should write the main simulator returned a design but no code | Started again in two steps |

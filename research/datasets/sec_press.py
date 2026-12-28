@@ -1,6 +1,6 @@
 """Fetch the earnings press releases (exhibit 99 parts) of a list of 8-K filings, one request each.
 
-The full submission text is streamed and cut after MAXB bytes: exhibit 99 comes right after the cover document,
+The full submission text is streamed and cut after MAXB bytes: exhibit 99 comes right after the cover page,
 pictures come last. Each filing becomes one gzip file with the cover document and all exhibit 99 parts.
 
 usage: python sec_press.py <list.csv with cik,accession> <out_dir> [threads, at most 4]
