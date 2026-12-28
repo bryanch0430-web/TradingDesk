@@ -252,3 +252,8 @@ The two programmers and a reviewer listed every sentence above that can be read 
 | 14 | Newey-West | No small-sample correction |
 | 15 | Bootstrap | Circular blocks of 63 sessions, whole daily rows drawn together, for alpha and for the net gain per trade |
 | 16 | Prices | Compared and divided in whole hundredths of a cent, so that 1280 / 12.80 is 100 shares |
+| 17 | Cost model | One order costs: commission max(0.005 x shares, 1.00), at most 1% of the trade; audit-trail fee 0.000003 a share; on sales SEC fee 20.60 per million dollars and FINRA fee 0.000195 a share (at most 9.79), the rates of 2026 in all years. Half-spread per side in basis points = max(base, half a cent / price) + surcharge. Base and surcharge come from the frozen file `spread.csv` by year of the fill and by the 60-session median dollar volume at b (same volume for both sides). Fill type "open" (first minutes) for the main rule; neighbour N4 uses fill type "auction" |
+| 18 | Spread for 2018-2020 | No published table covers these years. Main case: the 2016 table (2020: times 1.74). A second line uses the higher SEC table of early 2022. Reason: the 2022 table would create an artificial jump in cost in 2018. It has no effect on Discovery |
+| 19 | Stock halted at the end of a period | A stock that trades again later is not a delisting: reading 11 applies |
+| 20 | Event after the last trading day of its security | Dropped |
+| 21 | Spin-off or special dividend | The split table treats a few spin-offs as splits (value kept). Others stay as price falls and are listed |
