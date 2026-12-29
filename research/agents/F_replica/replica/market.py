@@ -15,13 +15,13 @@ class Market:
     sess: Sessions
     bars: Bars
     end: int               # last session whose prices are loaded
-    sids: np.ndarray       # names, position = code used everywhere else
+    sids: np.ndarray       # security numbers, position = code used everywhere else
     spy: int
     common: np.ndarray     # per code: common stock on NYSE, AMEX or Nasdaq
     cik: np.ndarray        # per code, -1 if unknown
     last_day: np.ndarray   # per code: session of the last trade, NEVER if still listed
-    haircut: np.ndarray    # per code: loss on delisting (0 for a takeover)
+    haircut: np.ndarray    # per code: loss when the series ends (0 for a takeover)
     sic2: np.ndarray       # per code, -1 if unknown
     spread: SpreadTable
     rf: np.ndarray         # per session, one day's interest, from the previous close of ^IRX
-    no_reason: np.ndarray | None = None        # per code: delisted without a known reason
+    no_reason: np.ndarray | None = None        # per code: series ended without a known reason

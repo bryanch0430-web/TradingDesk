@@ -7,7 +7,7 @@ import pandas as pd
 
 from .config import Period, Setting
 from .costs import fees
-from .events import signals
+from .events import above, signals
 from .market import NEVER, Market
 
 SOLD, DELISTED, PERIOD_END = 0, 1, 2
@@ -21,6 +21,8 @@ class Fills:
     e: np.ndarray
     x: np.ndarray          # session of the actual exit
     kind: np.ndarray
+    auction_in: np.ndarray     # filled at the closing price (section 12a, reading 17)
+    auction_out: np.ndarray
     p_in: np.ndarray
     p_out: np.ndarray      # per share of the day of the last price, after any delisting loss
     adj_in: np.ndarray
@@ -35,7 +37,7 @@ def fill(m: Market, sid: np.ndarray, e: np.ndarray, hold: int, last: int, at_clo
     """Entry on session e, exit at the first price from session e + hold on, or by delisting.
 
     A delisted stock is paid out at the open of the session after its last trade. A position that cannot be
-    sold before the period ends is closed at its last price on the last session.
+    sold before the period ends is closed at its last price at the close of the last session.
     """
     b = m.bars
     row = b.at(sid, e)
@@ -55,7 +57,9 @@ def fill(m: Market, sid: np.ndarray, e: np.ndarray, hold: int, last: int, at_clo
     p_out = np.where(kind == SOLD, p_sold, p_last * np.where(kind == DELISTED, 1 - m.haircut[sid], 1.0))
     end = np.where(kind == SOLD, out, np.where(lastrow >= 0, lastrow, row))
     adj_in = np.where(row >= 0, b.adj[row], np.nan)
-    return Fills(sid, e, x, kind, p_in, p_out, adj_in, b.adj[end] / adj_in, ok)
+    auction_out = (kind == PERIOD_END) | ((kind == SOLD) & at_close)
+    return Fills(sid, e, x, kind, np.full(len(e), at_close), auction_out, p_in, p_out, adj_in,
+                 b.adj[end] / adj_in, ok)
 
 
 def whole_shares(position: float, price: np.ndarray) -> np.ndarray:
@@ -63,17 +67,19 @@ def whole_shares(position: float, price: np.ndarray) -> np.ndarray:
     return np.floor(position / np.where(np.isfinite(price), price, np.inf))
 
 
-def settle(m: Market, f: Fills, dv: np.ndarray, position: float, plan: str,
-           mult: float) -> dict[str, np.ndarray]:
+def settle(m: Market, f: Fills, dv: np.ndarray, s: Setting) -> dict[str, np.ndarray]:
     """Whole shares, and the cost of both sides in USD."""
-    n0 = whole_shares(position, f.p_in)
+    n0 = whole_shares(s.position, f.p_in)
     n1 = n0 * f.ratio
-    day = m.sess.day
+    year = m.sess.day.astype('datetime64[Y]').astype(np.int64) + 1970
+    mult = s.cost_mult
     out = {'shares': n0, 'shares_out': n1, 'invested': n0 * f.p_in, 'gross': n1 * f.p_out - n0 * f.p_in}
-    out['fee_in'] = mult * fees(n0, f.p_in, False, plan)
-    out['fee_out'] = mult * fees(n1, f.p_out, True, plan)
-    out['spread_in'] = mult * n0 * f.p_in * m.spread.lookup(dv, day[f.e]) / 1e4
-    out['spread_out'] = mult * n1 * f.p_out * m.spread.lookup(dv, day[f.x]) / 1e4
+    out['fee_in'] = mult * fees(n0, f.p_in, False, s.plan, f.auction_in)
+    out['fee_out'] = mult * fees(n1, f.p_out, True, s.plan, f.auction_out)
+    bps_in = m.spread.half_spread(s.spread, year[f.e], dv, f.p_in, f.auction_in)
+    bps_out = m.spread.half_spread(s.spread, year[f.x], dv, f.p_out, f.auction_out)
+    out['spread_in'] = mult * out['invested'] * bps_in / 1e4
+    out['spread_out'] = mult * n1 * f.p_out * bps_out / 1e4
     out['cost'] = out['fee_in'] + out['fee_out'] + out['spread_in'] + out['spread_out']
     out['net'] = out['gross'] - out['cost']
     return out
@@ -133,18 +139,23 @@ class Run:
     skipped: dict[str, int]
 
 
+def in_period(m: Market, a: pd.DataFrame, s: Setting, period: Period) -> tuple[pd.DataFrame, int]:
+    """Events with b in the period and a planned exit by its end; and how many the second rule drops."""
+    a = a[a.b >= m.sess.first_on_or_after(period.first_base)]
+    a = a.assign(e=a.R + 1 + s.delay)
+    fits = a.e + s.hold <= int(m.sess.last_on_or_before(period.last_exit))
+    return a[fits].reset_index(drop=True), int(np.sum(~fits))
+
+
 def candidates(m: Market, events: pd.DataFrame, s: Setting, period: Period,
                cuts: dict[int, float] | None = None) -> tuple[pd.DataFrame, Fills, dict[str, int]]:
     """Signals of the period that can be bought, with their fills, before slots are given out."""
-    sig = signals(events, s, cuts)
     last = int(m.sess.last_on_or_before(period.last_exit))
     if last > m.end:
         raise ValueError('prices are not loaded to the end of the period')
-    sig = sig[sig.b >= m.sess.first_on_or_after(period.first_base)].reset_index(drop=True)
-    sig['e'] = sig.R + 1 + s.delay
-    fits = (sig.e + s.hold <= last).to_numpy()
-    skipped = {'signals': len(sig), 'exit after the period': int(np.sum(~fits))}
-    sig = sig[fits].reset_index(drop=True)
+    a, late = in_period(m, above(events, s, cuts), s, period)
+    sig = signals(a, s.group)
+    skipped = {'signals': len(sig), 'above the cut-off, exit after the period': late}
     f = fill(m, sig.sid.to_numpy(), sig.e.to_numpy(), s.hold, last, s.at_close)
     affordable = whole_shares(s.position, f.p_in) >= 1
     skipped['no price at entry'] = int(np.sum(~f.ok))
@@ -174,7 +185,7 @@ def check_public(m: Market, sig: pd.DataFrame, f: Fills) -> None:
 
 def book(m: Market, sig: pd.DataFrame, f: Fills, s: Setting, skipped: dict[str, int]) -> Run:
     check_public(m, sig, f)
-    c = settle(m, f, sig.dv60.to_numpy(float), s.position, s.plan, s.cost_mult)
+    c = settle(m, f, sig.dv60.to_numpy(float), s)
     day = m.sess.day
     t = pd.DataFrame({
         'accession': sig.accession, 'cik': sig.cik, 'sid': m.sids[f.sid],

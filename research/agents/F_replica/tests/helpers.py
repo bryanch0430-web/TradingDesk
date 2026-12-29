@@ -15,14 +15,11 @@ SESS = nyse()
 Prices = dict[str, dict[int, tuple[float | None, float | None]]]
 
 
-def flat_spread(bps: float) -> SpreadTable:
-    return SpreadTable(
-        np.array(['2000-01-01'], 'datetime64[D]'),
-        np.array(['2020-12-31'], 'datetime64[D]'),
-        np.array([0.0]),
-        np.array([np.inf]),
-        np.array([bps]),
-    )
+def flat_spread(bps: float, at_open: float = 0.0, at_auction: float = 0.0) -> SpreadTable:
+    """The same base and surcharges for every volume and year. The half-cent floor still applies: with bps = 0
+    one side costs half a cent a share."""
+    row = np.log([[1e7], [bps or 1e-300], [at_open or 1e-300], [at_auction or 1e-300]])
+    return SpreadTable({(m, y): row for m in ('main', 'second') for y in range(2003, 2021)})
 
 
 def market(
@@ -33,6 +30,7 @@ def market(
     gone: dict[str, tuple[int, float]] | None = None,
     bps: float = 0.0,
     rf: float = 0.0,
+    surcharge: tuple[float, float] = (0.0, 0.0),
 ) -> Market:
     """prices[name][session] = (open, close); the first name must be SPY. adj[name][session] = new factor."""
     names = list(prices)
@@ -64,7 +62,7 @@ def market(
         last,
         cut,
         np.full(k, 28),
-        flat_spread(bps),
+        flat_spread(bps, *surcharge),
         np.full(len(SESS), rf),
     )
 
@@ -108,22 +106,18 @@ def period(a: int, z: int) -> Period:
 class Naive:
     """The rules of section 3-5 again, one position and one day at a time."""
 
-    def __init__(self, m: Market, capital: float, slots: int, hold: int, at_close: bool, bps: float) -> None:
-        self.m, self.capital, self.slots, self.hold, self.at_close, self.bps = (
-            m,
-            capital,
-            slots,
-            hold,
-            at_close,
-            bps,
-        )
+    def __init__(self, m: Market, capital: float, slots: int, hold: int, at_close: bool, bps: float,
+                 surcharge: tuple[float, float]) -> None:
+        self.m, self.capital, self.slots, self.hold, self.at_close = m, capital, slots, hold, at_close
+        self.bps, self.surcharge = bps, {'open': surcharge[0], 'close': surcharge[1]}
         self.price = {}
         for k, o, c, a in zip(m.bars.key, m.bars.open, m.bars.close, m.bars.adj, strict=True):
             self.price[int(k) // 8192, int(k) % 8192] = (float(o), float(c), float(a))
 
-    def cost(self, n: float, p: float, sale: bool) -> float:
-        fee = min(max(0.005 * n, 1.0), 0.01 * n * p) + self.bps / 1e4 * n * p
-        return fee + (n * p * 20.60 / 1e6 + min(0.000195 * n, 9.79) if sale else 0.0)
+    def cost(self, n: float, p: float, sale: bool, when: str) -> float:
+        fee = min(max(0.005 * n, 1.0), 0.01 * n * p) + 3 * n / 1e6
+        half = max(self.bps / 1e4 * n * p, n / 200) + self.surcharge[when] / 1e4 * n * p
+        return fee + half + (n * p * 20.60 / 1e6 + min(0.000195 * n, 9.79) if sale else 0.0)
 
     def run(self, sig: list[dict], a: int, last: int) -> tuple[dict, dict]:
         """Returns accession -> (exit session, net), and session -> [pnl, E, spy part, ew part inputs]."""
@@ -168,13 +162,14 @@ class Naive:
                         p['n'] * p['last_adj'] / p['adj'],
                         p['value'] / (p['n'] * p['last_adj'] / p['adj']),
                         True,
+                        'close',
                     )
                     day[t]['pnl'] -= c
                     done[p['acc']] = (t, p['value'] - p['paid'] - p['cost'] - c)
         return done, day
 
     def leave(self, p: dict, value: float, n: float, t: int, day: dict, done: dict, part: str) -> None:
-        c = self.cost(n, value / n, True)
+        c = self.cost(n, value / n, True, 'close' if part == 'cc' else 'open')
         day[t]['pnl'] += value - p['before'] - c
         day[t]['parts'].append((part, p['before']))
         done[p['acc']] = (t, value - p['paid'] - p['cost'] - c)
@@ -187,7 +182,7 @@ class Naive:
         if n < 1 or len(book) >= self.slots or s['cik'] in book:
             return
         paid = n * px[side]
-        c = self.cost(n, px[side], False)
+        c = self.cost(n, px[side], False, 'close' if side else 'open')
         day[t]['pnl'] -= c
         book[s['cik']] = {
             'sid': s['sid'],

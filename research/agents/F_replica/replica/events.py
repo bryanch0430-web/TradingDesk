@@ -54,13 +54,12 @@ def not_first_news(cik: np.ndarray, day: np.ndarray, order_ns: np.ndarray,
 
 
 def surprise(eps: pd.DataFrame, accession: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Kind of figure used (eps, ni, none) and whether it rose. Net income only if EPS is missing."""
+    """'eps', 'unreadable' or 'not_read' (no row at all), and whether the figure rose."""
     e = eps.set_index('accession').reindex(accession)
     now, ago = e.eps.to_numpy(float), e.eps_year_ago.to_numpy(float)
-    ni, ni0 = e.net_income.to_numpy(float), e.net_income_year_ago.to_numpy(float)
-    has, has_ni = np.isfinite(now) & np.isfinite(ago), np.isfinite(ni) & np.isfinite(ni0)
-    kind = np.where(has, 'eps', np.where(has_ni, 'ni', 'none'))
-    return kind, np.where(has, now > ago, has_ni & (ni > ni0))
+    has = np.isfinite(now) & np.isfinite(ago)
+    read = np.isin(accession.astype(str), eps.accession.to_numpy().astype(str))
+    return np.where(has, 'eps', np.where(read, 'unreadable', 'not_read')), has & (now > ago)
 
 
 def build_events(filings: pd.DataFrame, eps: pd.DataFrame, m: Market,
@@ -80,7 +79,7 @@ def build_events(filings: pd.DataFrame, eps: pd.DataFrame, m: Market,
         funnel['drop: ' + name] = int(len(f) - np.count_nonzero(ok))
         f = f[ok].reset_index(drop=True)
 
-    keep('not form 8-K', f.is_8k.to_numpy(bool))
+    keep('not a form 8-K with Item 2.02', f.is_8k.to_numpy(bool))
     keep('outside 2004-08-23 to 2020-12-31', ((f.day >= EVENT_FROM) & (f.day <= EVENT_TO)).to_numpy())
     keep('not a listed US common stock', f.allowed.to_numpy(bool) & (f.sid >= 0).to_numpy())
     keep('no report date', f.report_day.notna().to_numpy())
@@ -102,7 +101,7 @@ def build_events(filings: pd.DataFrame, eps: pd.DataFrame, m: Market,
     keep('fewer than 55 of 60 days', (f.traded60 >= MIN_TRADED).to_numpy())
     keep('volume below 10 million', (f.dv60 >= MIN_DOLLAR_VOLUME).to_numpy())
     keep('no price on R', np.isfinite(f.ear.to_numpy(float)))
-    keep('delisted before R', m.last_day[f.sid.to_numpy()] >= f.R.to_numpy())
+    keep('after the last trading day', m.last_day[f.sid.to_numpy()] >= f.R.to_numpy())    # reading 20
     f['kind'], f['up'] = surprise(eps, f.accession.to_numpy())
     f['quarter'] = m.sess.quarter[f.R.to_numpy()]
     funnel['eligible'] = len(f)
@@ -129,12 +128,30 @@ def thresholds(events: pd.DataFrame, q: float) -> dict[int, float]:
             for k, g in events.groupby('quarter').ear if len(g) >= MIN_THRESHOLD_EVENTS}
 
 
-def signals(events: pd.DataFrame, s: Setting, cuts: Mapping[int, float] | None = None) -> pd.DataFrame:
+class NotReadError(RuntimeError):
+    """Events above the cut-off whose press release was never read (section 12a, reading 26)."""
+
+    def __init__(self, rows: pd.DataFrame) -> None:
+        self.rows = rows
+        names = sorted(set(rows.accession))
+        super().__init__(f'{len(names)} filings are above the cut-off and have no row in eps.parquet: '
+                         + ' '.join(names))
+
+
+def above(events: pd.DataFrame, s: Setting, cuts: Mapping[int, float] | None = None) -> pd.DataFrame:
+    """Events whose EAR is above the cut-off of their quarter and above zero, whatever the earnings."""
     cuts = thresholds(events, s.quantile) if cuts is None else cuts
     thr = np.array([cuts.get(int(q), np.nan) for q in events.quarter], float)
     ear = events.ear.to_numpy(float)
-    up, read = events.up.to_numpy(bool), (events.kind != 'none').to_numpy()
-    group = {'up': read & up, 'not_up': read & ~up, 'unreadable': ~read,
-             'any': np.ones(len(up), bool)}[s.group]
-    ok = (ear > thr) & (ear > 0) & group
-    return events.assign(threshold=thr)[ok].reset_index(drop=True)
+    return events.assign(threshold=thr)[(ear > thr) & (ear > 0)].reset_index(drop=True)
+
+
+def signals(a: pd.DataFrame, group: str) -> pd.DataFrame:
+    """The rows of `above` with the wanted earnings. Stops if a release that is needed was never read."""
+    if group == 'any':
+        return a
+    lost = (a.kind == 'not_read').to_numpy()
+    if lost.any():
+        raise NotReadError(a[lost])
+    ok = a.kind == 'unreadable' if group == 'unreadable' else (a.kind == 'eps') & (a.up == (group == 'up'))
+    return a[ok].reset_index(drop=True)

@@ -23,7 +23,7 @@ from .config import (
     Period,
     Setting,
 )
-from .events import build_events, date_events, linear_quantile, thresholds
+from .events import NotReadError, above, build_events, date_events, linear_quantile, thresholds
 from .market import Market
 from .trades import (
     BOUGHT,
@@ -35,6 +35,7 @@ from .trades import (
     book,
     candidates,
     fill,
+    in_period,
     run,
     settle,
     whole_shares,
@@ -88,15 +89,16 @@ def measure(m: Market, r: Run, d: pd.DataFrame, draws: int = DRAWS) -> dict[str,
     excess = (d.y - d.E * d.rf).to_numpy()
     month = m.sess.month
     entry = m.sess.exact(t.entry_date.to_numpy())
-    by_day = np.zeros((len(d), 2))
+    of_size = 100 * t.net / r.setting.position                  # reading 12: the 0.40% gate uses this one
+    by_day = np.zeros((len(d), 3))
     first = m.sess.exact(d.date.to_numpy()[:1])[0]
-    np.add.at(by_day, entry - first, np.column_stack([t.net_pct, np.ones(len(t))]))
+    np.add.at(by_day, entry - first, np.column_stack([t.net_pct, of_size, np.ones(len(t))]))
     out: dict[str, object] = {
         'setting': r.setting.__dict__, 'trades': len(t), 'skipped': r.skipped,
         'exit_kinds': t.exit_kind.value_counts().to_dict(), 'gross_usd': float(t.gross.sum()),
         'cost_usd': float(t.cost.sum()), 'net_usd': float(t.net.sum()), 'net_hkd': float(t.net.sum() * HKD),
         'net_usd_per_trade': float(t.net.mean()),
-        'net_pct_of_position_size_per_trade': float(100 * t.net.mean() / r.setting.position),  # 0.40% gate
+        'net_pct_of_position_size_per_trade': float(of_size.mean()),
         'cost_pct_per_trade': float((100 * t.cost / t.invested).mean()),
         'gross_pct_per_trade': float((100 * t.gross / t.invested).mean()),
         'net_pct_per_trade': stats.clustered_mean(t.net_pct.to_numpy(), month[entry]),
@@ -113,7 +115,8 @@ def measure(m: Market, r: Run, d: pd.DataFrame, draws: int = DRAWS) -> dict[str,
             ci['alpha_year_pct_' + x[2:]] = stats.interval(a * 25200)
         s = stats.block_sums(by_day, BLOCK, draws, SEED)
         with np.errstate(invalid='ignore', divide='ignore'):
-            ci['net_pct_per_trade'] = stats.interval(s[:, 0] / s[:, 1])
+            ci['net_pct_per_trade'] = stats.interval(s[:, 0] / s[:, 2])
+            ci['net_pct_of_position_size_per_trade'] = stats.interval(s[:, 1] / s[:, 2])
         out['bootstrap_95'] = ci
     return out
 
@@ -181,7 +184,7 @@ def random_control(m: Market, u: bench.Universe, filings: pd.DataFrame, r: Run, 
         ok = f.ok & (whole_shares(s.position, f.p_in) >= 1)
         if not ok.any():
             continue
-        x = settle(m, f.pick(ok), dvc[ok], s.position, s.plan, s.cost_mult)
+        x = settle(m, f.pick(ok), dvc[ok], s)
         net = 100 * x['net'] / x['invested']
         pool.append(len(net))
         used += 1
@@ -220,18 +223,18 @@ def jumps(m: Market, events: pd.DataFrame, filings: pd.DataFrame, spy: bench.Ben
     name = pd.Series(m.sids[s]).astype(str) + '@' + pd.Series(day).astype(str)
     return pd.DataFrame({
         'accession': name, 'cik': m.cik[s], 'sid': s, 'b': r - 1, 'R': r, 'ear': ear, 'dv60': dv,
-        'close_b': b.close[row - 1], 'kind': 'none', 'up': False, 'quarter': m.sess.quarter[r],
+        'close_b': b.close[row - 1], 'kind': 'not_read', 'up': False, 'quarter': m.sess.quarter[r],
         'known': False, 'acc_ns': 0, 'filing_day': day.astype('datetime64[s]'), 'real': False})
 
 
-def breakeven_position(m: Market, sig: pd.DataFrame, f: Fills, plan: str) -> float:
+def breakeven_position(m: Market, sig: pd.DataFrame, f: Fills, s: Setting) -> float:
     """Smallest position (USD, 5% steps) from which on the average trade has a net gain, else inf."""
     sizes = 50 * 1.05 ** np.arange(200)
     good = [False] * len(sizes)
     for i, size in enumerate(sizes):
         ok = whole_shares(size, f.p_in) >= 1
         if ok.any():
-            c = settle(m, f.pick(ok), sig.dv60.to_numpy(float)[ok], size, plan, 1.0)
+            c = settle(m, f.pick(ok), sig.dv60.to_numpy(float)[ok], replace(s, position=float(size)))
             good[i] = float(np.mean(c['net'] / c['invested'])) > 0
     bad = [i for i, g in enumerate(good) if not g]
     start = bad[-1] + 1 if bad else 0
@@ -269,12 +272,45 @@ def groups(t: pd.DataFrame) -> dict[str, dict]:
                 float(by_company.head(10).sum() / total) if total > 0 else None}
 
 
-def study(x: Loaded, period: Period, spy_div: np.ndarray | None = None, factors: np.ndarray | None = None,
-          draws: int = DRAWS, small: int = CONTROL_DRAWS, extra: bool = True) -> dict[str, object]:
+def not_read(m: Market, events: pd.DataFrame, settings: tuple[Setting, ...], period: Period) -> pd.DataFrame:
+    """Events above the cut-off of any of the settings, tradable inside the period, without a row in
+    eps.parquet (section 12a, reading 26), and the settings that need them."""
+    found = []
+    for s in settings:
+        a, _ = in_period(m, above(events, s), s, period)
+        found.append(a[a.kind == 'not_read'].assign(needed_by=s.name))
+    f = pd.concat(found, ignore_index=True)
+    who = f.groupby('accession').needed_by.agg(' '.join)
+    f = f.drop_duplicates('accession').sort_values('accession')
+    return pd.DataFrame({'accession': f.accession, 'cik': f.cik, 'sid': m.sids[f.sid.to_numpy(np.int64)],
+                         'R_date': m.sess.day[f.R.to_numpy(np.int64)],
+                         'needed_by': f.accession.map(who)}).reset_index(drop=True)
+
+
+def touched(x: Loaded, trades: pd.DataFrame, u: bench.Universe) -> pd.DataFrame:
+    """The series without an end row, with the main trades still open at their last bar or later, and whether
+    they were in the basket at that time."""
+    s = x.silent.drop(columns='code', errors='ignore').copy()
+    if not len(s):
+        return s
+    day = x.market.sess.day
+    s['main_trades_open_then'] = [int(np.sum((trades.sid == a) & (trades.exit_date > b)))
+                                  for a, b in zip(s.sid, s.last_bar, strict=True)]
+    at = [np.flatnonzero(day[u.ends] <= b)[-1:] for b in s.last_bar.to_numpy().astype('datetime64[D]')]
+    s['in_the_basket_then'] = [bool(len(k) and np.isin(c, u.members[k[0]]))
+                               for k, c in zip(at, x.silent.code, strict=True)]
+    return s
+
+
+def study(x: Loaded, period: Period, draws: int = DRAWS, small: int = CONTROL_DRAWS,
+          extra: bool = True) -> dict[str, object]:
     """Returns the summary, the trades and the daily table of every setting."""
     m = x.market
     last = int(m.sess.last_on_or_before(period.last_exit))
     events, funnel = build_events(x.filings, x.eps, m)
+    lost = not_read(m, events, (MAIN, *NEIGHBOURS), period)
+    if len(lost):                                                   # before any profit is computed
+        raise NotReadError(lost)
     first_entry = m.sess.first_on_or_after(period.first_base)
     spy = bench.spy(m)
     u = bench.universe(m, first_entry - 25, last)
@@ -290,15 +326,17 @@ def study(x: Loaded, period: Period, spy_div: np.ndarray | None = None, factors:
         tables[s.name] = (r.trades, d)
         return measure(m, r, d, n)
 
-    out: dict[str, object] = {'period': period.name, 'notes': x.notes, 'funnel': funnel,
+    out: dict[str, object] = {'WARNINGS': x.warnings, 'period': period.name, 'notes': x.notes,
+                              'funnel': funnel,
                               'thresholds': {f'{1970 + k // 4}Q{k % 4 + 1}': v
                                              for k, v in thresholds(events, MAIN.quantile).items()},
                               'basket size': [len(v) for v in u.members]}
     main = go(MAIN, n=draws)
     near = {s.name: go(s) for s in NEIGHBOURS}
     out |= {'main': main, 'neighbours': near, 'gate': gate(period, main, near)}
+    silent = touched(x, tables['main'][0], u)
     if not extra:
-        return {'summary': out, 'tables': tables}
+        return {'summary': out, 'tables': tables, 'silent': silent}
     r = run(m, events, MAIN, period)
     d = tables['main'][1]
     sig, f, _ = candidates(m, events, MAIN, period)
@@ -306,10 +344,12 @@ def study(x: Loaded, period: Period, spy_div: np.ndarray | None = None, factors:
     tests: dict[str, object] = {'1 entry one session later': go(replace(MAIN, name='delay1', delay=1))}
     tests['2 costs'] = {
         s.name: go(s) for s in (replace(MAIN, name='cost_1.5x', cost_mult=1.5), replace(
-            MAIN, name='cost_2x', cost_mult=2.0), replace(MAIN, name='tiered', plan='tiered'))}
+            MAIN, name='cost_2x', cost_mult=2.0), replace(MAIN, name='tiered', plan='tiered'), replace(
+            MAIN, name='spread_second', spread='second'))}
     tests['2 break-even'] = {'multiple of all costs': float(t.gross.sum() / t.cost.sum()),
-                             'position USD, fixed': breakeven_position(m, sig, f, 'fixed'),
-                             'position USD, tiered': breakeven_position(m, sig, f, 'tiered')}
+                             'position USD, fixed': breakeven_position(m, sig, f, MAIN),
+                             'position USD, tiered':
+                                 breakeven_position(m, sig, f, replace(MAIN, plan='tiered'))}
     tests['3 and 10 groups'] = groups(t)
     tests['4 random control'] = random_control(m, u, _dated(x, m), r, last, small)
     tests['5 earnings not up'] = go(replace(MAIN, name='not_up', group='not_up'), required=False)
@@ -320,21 +360,25 @@ def study(x: Loaded, period: Period, spy_div: np.ndarray | None = None, factors:
                                            thresholds(events, MAIN.quantile), required=False)
     fake, _ = build_events(x.filings, x.eps, m, shift=-30)
     tests['7 fake dates, jump only'] = go(replace(any_, name='fake_any'), fake, required=False)
-    tests['7 fake dates, with the later earnings figure (looks ahead)'] = \
-        go(replace(MAIN, name='fake_up'), fake, required=False)
+    unread = not_read(m, fake, (MAIN,), period)
+    tests['7 fake dates, with the later earnings figure (looks ahead)'] = go(
+        replace(MAIN, name='fake_up'), fake, required=False) if not len(unread) else {
+            'left out': f'{len(unread)} filings above the cut-off of the fake dates were never read'}
     label = np.unique(m.sic2, return_inverse=True)[1]
     ind = bench.equal_weight(m, u, last, label)
     d_ind = d.assign(X_ind=_industry(m, r, ind, ew, label)[int(r.ledger.t.min()):int(r.ledger.t.max()) + 1])
     tests['8 own industry'] = regress(d_ind, 'X_ind')
-    if factors is not None:
-        fx = factors[m.sess.exact(d.date.to_numpy())] * d.E.to_numpy()[:, None]
+    if x.factors is not None:
+        fx = x.factors[m.sess.exact(d.date.to_numpy())]
         if not np.isfinite(fx).all():
             raise ValueError('factor returns are missing inside the period')
-        fit = stats.newey_west((d.y - d.E * d.rf).to_numpy(), fx, MAIN_LAG)
-        tests['8 factors'] = {k: {'coef': float(c), 't': float(v)} for k, c, v in zip(
-            ('constant', 'market', 'size', 'momentum'), fit.coef, fit.t, strict=True)}
-    if spy_div is not None:
-        dv = d.assign(X_spy=daily(m, r, bench.spy(m, spy_div), ew).X_spy)
+        for name, f3 in (('8 factors times the share of the capital invested', fx * d.E.to_numpy()[:, None]),
+                         ('8 factors as they are', fx)):
+            fit = stats.newey_west((d.y - d.E * d.rf).to_numpy(), f3, MAIN_LAG)
+            tests[name] = {k: {'coef': float(c), 't': float(v)} for k, c, v in zip(
+                ('constant', 'market', 'size', 'momentum'), fit.coef, fit.t, strict=True)}
+    if x.spy_dividends is not None:
+        dv = d.assign(X_spy=daily(m, r, bench.spy(m, x.spy_dividends), ew).X_spy)
         tests['9 SPY with dividends after tax'] = regress(dv)
     tests['11 equal weight per position and day'] = {'spy': equal_position_days(m, r, spy),
                                                      'ew': equal_position_days(m, r, ew)}
@@ -345,7 +389,7 @@ def study(x: Loaded, period: Period, spy_div: np.ndarray | None = None, factors:
             soft, r_soft, daily(soft, r_soft, spy, bench.equal_weight(soft, u, last)), 0)
     out['tests'] = tests
     out['small accounts'] = {n: small_accounts(m, events, period, n, small) for n in (10, 2)}
-    return {'summary': out, 'tables': tables}
+    return {'summary': out, 'tables': tables, 'silent': silent}
 
 
 def _dated(x: Loaded, m: Market) -> pd.DataFrame:

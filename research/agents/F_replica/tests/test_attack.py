@@ -51,7 +51,7 @@ def one_filing(accepted: str | None, report: str, filed: str | None = None,
     for r in (t, t + 1):                                          # the jump is put where the program sees it
         a = same(t - 80, r - 1, 50.0) | same(r, t + 40, 55.0)
         m = market({'SPY': same(t - 80, t + 40, 100.0), 'A': a}, t + 40)
-        f, _ = build_events(pd.DataFrame([row]), eps(('x', 2, 1, np.nan, np.nan)), m)
+        f, _ = build_events(pd.DataFrame([row]), eps(('x', 2, 1)), m)
         if len(f) and f.R[0] == r:
             t_ = run(m, f, FREE, replace(p, last_exit=min(p.last_exit, SESS.day[t + 40])), cuts()).trades
             return None if not len(t_) else [str(v)[:10] for v in t_.loc[0, ['b_date', 'R_date', 'entry_date',
@@ -92,29 +92,32 @@ def test_split_before_the_reaction_and_another_one_while_held() -> None:
     a |= same(R + 1, R + 10, 33.5) | same(R + 11, R + 40, 25.0)
     spy = same(R - 80, R - 1, 100.0) | same(R, R + 40, 101.0)
     m = market({'SPY': spy, 'A': a}, R + 40, {'A': {R: 2.0, R + 11: 3.0}}, bps=8)
-    f, _ = build_events(pd.DataFrame([filing(1, R, 'x')]), eps(('x', 2, 1, np.nan, np.nan)), m)
+    f, _ = build_events(pd.DataFrame([filing(1, R, 'x')]), eps(('x', 2, 1)), m)
     assert f.ear[0] == pytest.approx(66 / 60 - 1 - 0.01)
     t = run(m, f, MAIN, period(R - 60, R + 40), cuts()).trades.iloc[0]
     assert (t.shares, t.invested, t.shares_out, t.gross) == (38, 1273.0, 57, 152.0)
-    assert t.net == pytest.approx(152 - (1 + 1.0184) - (1 + 0.029355 + 0.011115 + 1.14))        # 147.80113
+    # 38 shares at 33.50, 57 at 25.00; 8 bp are more than half a cent; audit-trail fee on both sides
+    assert t.net == pytest.approx(152 - (1 + 1.0184 + .000114) - (1 + 0.029355 + 0.011115 + 1.14 + .000171))
 
 
 def test_reverse_split_and_the_one_percent_cap() -> None:
     a = same(R - 80, R, 6.4) | {R + 1: (6.4, 5.0)} | same(R + 2, R + 9, 0.3) | same(R + 10, R + 40, 3.0)
     m = market({'SPY': same(R - 80, R + 40, 100.0), 'A': a}, R + 40, {'A': {R + 10: 0.1}})
     t = run(m, frame([event(m, 'A', R)]), MAIN, period(R - 60, R + 40), cuts()).trades.iloc[0]
-    assert (t.shares, t.shares_out, t.fee_in) == (200, pytest.approx(20), 1.0)
-    assert t.net == pytest.approx(60 - 1280 - 1.0 - (0.60 + 0.001236 + 0.0039))
-    for n, p, usd in ((1280, 1.0, 6.40), (3200, 0.4, 12.80), (99, 1.0, 0.99), (101, 1.0, 1.0)):
-        assert fees(np.array([n]), np.array([p]), False, 'fixed')[0] == pytest.approx(usd)
+    assert (t.shares, t.shares_out, t.fee_in) == (200, pytest.approx(20), pytest.approx(1.0006))
+    # half a cent a share: 1.00 for 200 shares, 0.10 for 20
+    assert t.net == pytest.approx(60 - 1280 - (1.0006 + 1.00) - (0.60 + 0.001236 + 0.0039 + 0.00006 + 0.10))
+    for n, p, usd in ((1280, 1.0, 6.40384), (3200, 0.4, 12.8096), (99, 1.0, 0.990297), (101, 1.0, 1.000303)):
+        assert fees(np.array([n]), np.array([p]), False, 'fixed', np.array([False]))[0] == pytest.approx(usd)
 
 
 @pytest.mark.parametrize(('last', 'loss', 'net'), [
-    (4.0, 0.55, 180 - 1280 - 1 - (1 + 0.003708 + 0.0195)),
-    (4.0, 0.30, 280 - 1280 - 1 - (1 + 0.005768 + 0.0195)),
-    (15.0, 0.0, 1500 - 1280 - 1 - (1 + 0.0309 + 0.0195))])
+    (4.0, 0.55, 180 - 1280 - 1.5003 - (1.5003 + 0.003708 + 0.0195)),
+    (4.0, 0.30, 280 - 1280 - 1.5003 - (1.5003 + 0.005768 + 0.0195)),
+    (15.0, 0.0, 1500 - 1280 - 1.5003 - (1.5003 + 0.0309 + 0.0195))])
 def test_bankruptcy_and_takeover_while_held(last: float, loss: float, net: float) -> None:
-    """100 shares at 12.80. SPY opens 2% below the close before on the morning the money arrives."""
+    """100 shares at 12.80: one side costs 1.00, 0.0003 audit-trail fee and 0.50 spread (half a cent a share).
+    SPY opens 2% below the close before on the morning the money arrives."""
     a = same(R - 80, R + 5, 12.8) | {R + 6: (9.0, last)}
     spy = same(R - 80, R + 40, 100.0) | {R + 7: (98.0, 100.0)}
     m = market({'SPY': spy, 'A': a}, R + 40, gone={'A': (R + 6, loss)})
@@ -204,7 +207,7 @@ def test_chain_of_filings_and_the_quarter_of_a_reaction() -> None:
     for stamp, q in (('2010-06-30 07:00', 2), ('2010-06-30 17:00', 3)):
         row = filing(1, R, 'x', acc_ns=ns(stamp), filing_day=np.datetime64('2010-06-30', 's'),
                      report_day=np.datetime64('2010-06-30', 's'))
-        f, _ = build_events(pd.DataFrame([row]), eps(('x', 2, 1, np.nan, np.nan)), m)
+        f, _ = build_events(pd.DataFrame([row]), eps(('x', 2, 1)), m)
         assert f.quarter[0] == 40 * 4 + q - 1
     e = pd.DataFrame({'ear': np.arange(200) / 1000, 'quarter': 7})
     assert thresholds(e, 0.9) == {8: pytest.approx(0.1791)}       # place 199 x 0.9 = 179.1
@@ -215,9 +218,9 @@ def delisted_but_still_quoted() -> Market:
     return market({'SPY': same(a, z, 100.0), 'A': same(a, z, 50.0)}, z, gone={'A': (R - 3, 0.3)})
 
 
-def test_no_event_after_the_delisting_day() -> None:
-    """Bars that go on after the last trading day on the exchange: the basket leaves the stock out, so the
-    event table (and with it the threshold) must do the same."""
+def test_no_event_after_the_last_trading_day() -> None:
+    """Section 12a, reading 20. Even if bars went on after the last trading day: the basket leaves the stock
+    out, so the event table (and with it the threshold) must do the same."""
     m = delisted_but_still_quoted()
     f, funnel = build_events(pd.DataFrame([filing(1, R, 'x')]), eps(), m)
-    assert (len(f), funnel['drop: delisted before R']) == (0, 1)
+    assert (len(f), funnel['drop: after the last trading day']) == (0, 1)

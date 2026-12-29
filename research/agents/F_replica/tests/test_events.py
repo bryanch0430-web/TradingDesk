@@ -18,7 +18,7 @@ def filing(name_code: int, t: int, acc: str, cik: int = 1, hour: int = -2, **mor
 
 
 def eps(*rows: tuple) -> pd.DataFrame:
-    names = ['accession', 'eps', 'eps_year_ago', 'net_income', 'net_income_year_ago']
+    names = ['accession', 'eps', 'eps_year_ago']
     return pd.DataFrame([dict(zip(names, r, strict=True)) for r in rows], columns=names)
 
 
@@ -99,6 +99,27 @@ def test_price_and_volume_limits() -> None:
     assert [n(50, 1e7, also=(R - 1,)), n(50, 1e7, also=(R,))] == [0, 0]     # no price at b, no price on R
 
 
+@pytest.mark.parametrize(('empty', 'n'), [(5, 1), (6, 0)])
+def test_a_bar_without_volume_is_no_day_of_trading(empty: int, n: int) -> None:
+    """60 bars to b, of which 5 or 6 have no volume: traded in 55 or 54 of the 60 sessions."""
+    m = market({'SPY': stock(100), 'A': stock(50)}, R + 80)
+    b = m.bars
+    b.dv[(b.key // 8192 == 1) & (b.key % 8192 >= R - 30) & (b.key % 8192 < R - 30 + empty)] = 0
+    f, funnel = build(m, [filing(1, R, 'x')])
+    assert (len(f), funnel['drop: fewer than 55 of 60 days']) == (n, 1 - n)
+
+
+@pytest.mark.parametrize(('day', 'stays'), [('2004-08-27', False), ('2004-08-30', True)])
+def test_old_item_12_filings_count_for_the_45_day_rule(day: str, stays: bool) -> None:
+    """Item 12 on 14 July 2004 (never an event itself), Item 2.02 after 44 or 47 calendar days."""
+    old, new = (int(np.flatnonzero(SESS.day == np.datetime64(d))[0]) for d in ('2004-07-14', day))
+    a, z = new - 80, new + 40
+    m = market({'SPY': stock(100, a, z), 'A': stock(50, a, z)}, z)
+    f, funnel = build(m, [filing(1, old, 'item12', is_8k=False), filing(1, new, 'item202')])
+    assert f.accession.tolist() == (['item202'] if stays else [])
+    assert funnel['drop: not first news'] == (0 if stays else 1)
+
+
 def test_the_median_counts_untraded_days_as_zero() -> None:
     a = stock(50)
     del a[R - 20]
@@ -120,18 +141,35 @@ def test_threshold_comes_from_the_quarter_before_and_needs_200_events() -> None:
     cut = ev.thresholds(e, .9)
     assert list(cut) == [q + 1]
     assert cut[q + 1] == pytest.approx(np.quantile(e.ear[:200], .9))
-    s = ev.signals(e, MAIN)
+    s = ev.signals(ev.above(e, MAIN), 'up')
     assert set(s.quarter) == {q + 1}                                        # none in q (no cut) or q + 2
     assert (s.ear > cut[q + 1]).all()
 
 
 def test_earnings_surprise() -> None:
+    """Higher, level (no signal), one figure missing, a smaller loss, both missing, a filing without a row."""
     nan = np.nan
-    e = eps(('a', .31, .30, nan, nan), ('b', .30, .30, 9, 1), ('c', nan, .30, 9, 1), ('d', nan, nan, 1, 9),
-            ('e', .30, nan, nan, 1), ('f', -.10, -.20, nan, nan))
-    kind, up = ev.surprise(e, np.array(list('abcdefg'), object))
-    assert kind.tolist() == ['eps', 'eps', 'ni', 'ni', 'none', 'eps', 'none']
-    assert up.tolist() == [True, False, True, False, False, True, False]
+    e = eps(('a', .31, .30), ('b', .30, .30), ('c', nan, .30), ('d', -.10, -.20), ('e', nan, nan))
+    kind, up = ev.surprise(e, np.array(list('abcdef'), object))
+    assert kind.tolist() == ['eps', 'eps', 'unreadable', 'eps', 'unreadable', 'not_read']
+    assert up.tolist() == [True, False, False, True, False, False]
+    assert ev.surprise(eps(), np.array(['a'], object))[0].tolist() == ['not_read']
+
+
+def test_a_release_above_the_cut_off_that_was_never_read_stops_the_run() -> None:
+    """Section 12a, reading 26. a: below the cut-off, so its figures are not needed. b: read, unreadable: no
+    signal. c, d: above the cut-off without a row: the run stops and names both. e: jump below zero."""
+    e = pd.DataFrame({'accession': list('abcde'), 'ear': [.04, .06, .07, .08, -.01], 'quarter': 7,
+                      'kind': ['not_read', 'unreadable', 'not_read', 'not_read', 'not_read'], 'up': False})
+    a = ev.above(e, MAIN, {7: .05})
+    assert a.accession.tolist() == ['b', 'c', 'd']
+    for group in ('up', 'not_up', 'unreadable'):
+        with pytest.raises(ev.NotReadError, match=r'2 filings .*eps\.parquet: c d$'):
+            ev.signals(a, group)
+    assert ev.signals(a, 'any').accession.tolist() == ['b', 'c', 'd']            # test 6 needs no figures
+    assert ev.signals(a[:1], 'unreadable').accession.tolist() == ['b']
+    assert len(ev.signals(a[:1], 'up')) == 0
+    assert ev.above(e, MAIN, {7: -.05}).accession.tolist() == ['a', 'b', 'c', 'd']
 
 
 def test_fake_dates_move_everything_by_30_sessions() -> None:

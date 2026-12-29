@@ -1,0 +1,142 @@
+symbol,last_day,reason,evidence
+GSLC,2004-04-30,takeover,merged into Union Bankshares
+FNFN,2004-06-10,takeover,merged into Fifth Third
+MAL,2004-08-27,takeover,liquidated: units of the liquidating trust one for one
+PRSW,2004-11-05,takeover,bought by Progress Software
+NSDB,2005-02-18,takeover,merged into FNB Corp
+USFC,2005-05-24,takeover,bought by Yellow Roadway
+BLMT,2005-05-27,takeover,merged into Sky Financial
+KSL,2005-06-30,takeover,bought by Valero LP
+GOSH.A,2005-07-14,takeover,bought by Carter's
+NCRX,2005-07-28,takeover,bought by Omnicare
+CBN,2005-12-30,takeover,merged into NewAlliance
+FSBC,2006-01-03,takeover,merged into Capital Bank
+DRYR,2006-01-17,takeover,bought by Nestle
+CMPX,2006-02-24,takeover,bought by Encore Medical
+LARL,2006-08-25,takeover,bought by another bank (Form 25 and 15 within four days)
+NMIL,2006-10-06,takeover,merged into Webster Financial
+AGR,2007-03-30,takeover,merged into LSI Logic
+CFCP,2007-04-30,takeover,merged into BB&T
+PREM,2007-07-13,takeover,merged into United Bankshares
+APTM,2007-10-29,takeover,bought by Apollo Group
+EPEN,2007-11-09,takeover,merged into Harleysville National
+GLK,2008-02-15,takeover,merged into First Niagara
+LNCB,2008-12-31,takeover,merged into First Merchants
+ABNJ,2009-05-29,takeover,merged into Investors Bancorp
+LIMC,2009-07-02,takeover,merged into TAT Technologies
+AANB,2009-09-30,takeover,merged into Premier Financial Bancorp (checker's finding)
+ATBC,2010-11-15,takeover,merged into Jacksonville Bancorp
+KFED,2010-11-18,takeover,second-step conversion into Kaiser Federal Financial
+VIST,2012-08-01,takeover,merged into Tompkins Financial (checker's finding)
+NFSB,2013-09-06,takeover,merged into SI Financial
+ROMA,2013-12-06,takeover,merged into Investors Bancorp
+SPRO,2015-12-22,takeover,bought by Kaplan
+AABA,2019-10-02,takeover,liquidation: holders keep the liquidation payments
+FMKT,2004-06-30,takeover,merged into Ariba
+AVN,2006-01-17,takeover,goes on as AVNR on Nasdaq
+FBMT,2006-04-13,takeover,merged into Whitney Holding
+OSKY,2008-03-13,takeover,merged into ISB Financial
+COGO,2013-11-25,takeover,goes on as Viewtran
+COBK,2015-03-31,takeover,merged into Cape Bancorp
+IOT,2016-08-17,takeover,goes on as IOR
+CPG,2004-10-14,takeover,bought by Simon Property
+FRC,2007-09-21,takeover,bought by Merrill Lynch
+CG,2008-06-09,takeover,exchanged for Lorillard shares
+CMG.B,2009-12-21,takeover,turned into class A one for one
+MICC,2011-05-27,takeover,"left Nasdaq by choice, shares go on in Stockholm"
+NORD,2017-09-01,takeover,"Nord Anglia Education, bought by its main holder (the master's name is wrong)"
+LBY,2009-04-17,takeover,moved to another exchange under the same symbol (checker's finding)
+NYRT,2018-11-02,takeover,liquidation: units of the successor company one for one
+NWAC,2005-09-23,bankruptcy,chapter 11 on 2005-09-14
+HTZ,2020-10-29,bankruptcy,chapter 11 on 2020-05-22
+KIDS,2009-01-07,bankruptcy,chapter 11 on 2008-12-28
+TIS,2019-03-29,bankruptcy,chapter 11 on 2019-04-01
+FST,2014-12-15,cause,removed by the NYSE after the merger with Sabine; the shares went on over the counter (checker's finding)
+STRI,2015-09-29,cause,removed by the NYSE (checker's finding)
+HRZ,2011-10-19,cause,removed by the NYSE (checker's finding)
+TELK,2014-07-10,cause,"left Nasdaq after a reverse merger, over the counter as MabVax"
+TBIO,2017-02-21,cause,"removed by Nasdaq, over the counter"
+CCUR,2018-03-26,cause,left Nasdaq by choice after the sale of its business
+STLY,2018-03-14,cause,removed by Nasdaq after the sale of its business
+VLTS,2007-05-18,cause,removed by Nasdaq before the reverse merger
+PTGI,2013-11-27,cause,"left the NYSE, over the counter"
+SFP,2007-08-03,cause,"removed by the NYSE, over the counter"
+COA,2009-04-08,cause,"removed by the NYSE, over the counter"
+ALAN,2011-07-25,cause,removed by Nasdaq (checker's finding)
+PSID,2011-09-01,cause,removed by Nasdaq
+CHRZ,2007-03-30,cause,"plan of liquidation, removed by Nasdaq"
+HH,2017-05-01,cause,"removed by NYSE American before its merger, over the counter"
+SDIX,2013-07-23,cause,left Nasdaq after the sale of its business
+DPAC,2005-08-02,cause,removed by Nasdaq
+BVSN,2006-03-07,cause,removed by Nasdaq
+GLOI,2011-03-01,cause,removed by Nasdaq after the sale of its businesses
+INBP,2009-02-26,cause,removed by Nasdaq
+COSN,2005-06-15,cause,"removed by Nasdaq, pink sheets"
+POCC,2006-07-18,cause,removed by Nasdaq
+ERI,2011-02-22,cause,removed by NYSE Arca
+BDCO,2012-02-27,cause,"left Nasdaq after a reverse merger, over the counter"
+FSN,2009-06-17,cause,"removed by the exchange, over the counter"
+TLX,2010-11-16,cause,removed by NYSE Amex
+PDL.B,2011-09-20,cause,removed by NYSE Amex
+PUDA,2011-04-08,cause,"trading halted for fraud, removed by NYSE Amex"
+RGB,2004-06-10,cause,"removed by the NYSE, over the counter"
+AKC,2006-01-31,cause,removed by AMEX
+TSCC,2008-08-25,cause,removed by Nasdaq
+ENCO,2010-10-21,cause,removed by Nasdaq
+NIAG,2004-04-27,cause,left the exchange by choice (Form 15)
+WNML.A,2004-08-05,cause,left the exchange by choice (Form 15)
+JPST,2004-09-09,cause,left the exchange by choice (Form 15)
+LODG,2005-01-24,cause,left the exchange by choice (Form 15)
+SKFB,2005-03-16,cause,left the exchange by choice (Form 15)
+YOCM,2005-12-30,cause,left the exchange by choice (Form 15)
+CRDS,2006-01-12,cause,left the exchange by choice (Form 15)
+HIV,2006-08-30,cause,left AMEX (Form 25)
+MMA,2008-02-05,cause,removed for late reports
+CVN,2008-09-05,cause,left AMEX (Form 25)
+TTP,2008-12-24,cause,left the exchange (Form 25)
+FA,2009-01-08,cause,removed by the NYSE
+MVE,2009-02-18,cause,left the exchange (Form 25)
+TYM,2009-04-15,cause,"removed by the exchange, late reports"
+CSKI,2012-02-15,cause,halted and removed by Nasdaq
+HOKU,2012-07-03,cause,"left Nasdaq, late reports"
+DIAL,2012-11-23,cause,left Nasdaq by choice
+BKOR,2013-07-26,cause,left Nasdaq by choice
+TLL,2013-08-01,cause,"left the exchange, late reports"
+UPG,2013-11-12,cause,left the exchange by choice
+PFBX,2017-12-15,cause,left Nasdaq by choice
+CKSW,2015-07-10,takeover,bought by Francisco Partners
+RVSN,2012-06-04,takeover,bought by Avaya
+CNR,2016-08-17,takeover,China Metro-Rural: taken private by its main holder
+AESP,2004-08-18,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+ALGI,2006-03-31,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+ANR,2004-07-29,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+DATC,2004-03-24,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+DJT,2004-08-10,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+DYII,2004-04-15,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+EGAN,2004-03-05,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+FDT,2008-09-29,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+FNIN,2004-06-30,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+LQMT,2004-07-15,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+NAX,2005-04-15,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+OCQ,2004-05-10,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+QMM,2006-12-01,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+SMD,2009-07-06,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+VXGN,2004-08-06,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+JLI,2010-07-09,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+HCBC,2004-02-11,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+OPX,2007-09-27,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+NLN,2008-12-12,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+AND,2008-01-18,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+NLTX,2011-05-11,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+HEAT,2012-05-29,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+CHNG,2011-09-20,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+DEER,2012-08-10,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+CAGC,2011-03-11,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+CVVT,2012-07-13,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+LLEN,2013-11-15,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+JGBO,2011-05-31,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+SCEI,2012-05-18,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+BIQI,2019-07-09,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+UDF,2016-02-18,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+SIXD,2015-09-10,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"
+COYN,2017-04-05,cause,"left the exchange for low price, late reports or by choice; no merger and no bankruptcy among the filings around the day"

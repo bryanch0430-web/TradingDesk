@@ -8,6 +8,7 @@ from helpers import SESS, Naive, cuts, event, frame, market, period
 
 from replica import bench
 from replica.config import HAIRCUT_NASDAQ, HAIRCUT_OTHER, MAIN, Setting
+from replica.costs import SpreadTable
 from replica.market import Market
 from replica.study import daily
 from replica.trades import Run, run
@@ -41,19 +42,20 @@ def test_worked_by_hand() -> None:
     r = go(m, [event(m, 'A', R)], SHORT)
     t = r.trades.iloc[0]
     assert (t.shares, t.entry_price, t.exit_price, t.gross) == (25, 50, 53, 75)
-    assert t.fee_in == 1.00
+    assert t.fee_in == pytest.approx(1.000075)
     assert t.spread_in == pytest.approx(1.25)
-    assert t.fee_out == pytest.approx(1.00 + 0.027295 + 0.004875)
+    assert t.fee_out == pytest.approx(1.00 + 0.027295 + 0.004875 + 0.000075)
     assert t.spread_out == pytest.approx(1.325)
-    assert t.net == pytest.approx(75 - 2.25 - 2.35717)
+    assert t.net == pytest.approx(75 - 2.250075 - 2.357245)
     d = table(m, r)
-    assert d.pnl.tolist() == pytest.approx([22.75, 25.0, 25 - 2.35717])
+    assert d.pnl.tolist() == pytest.approx([22.749925, 25.0, 25 - 2.357245])
     assert (d.E * 128_000).tolist() == pytest.approx([0, 1275, 1300])
     assert (d.X_spy * 128_000).tolist() == pytest.approx(
         [1250 * (102 / 101 - 1), 1275 * (103.02 / 102 - 1), 1300 * (104 / 103.02 - 1)])
 
 
-def random_market(seed: int, bps: float) -> tuple[Market, list[dict]]:
+def random_market(seed: int, bps: float,
+                  surcharge: tuple[float, float] = (0, 0)) -> tuple[Market, list[dict]]:
     """Nine stocks, 260 sessions, with days without a trade, halts, splits, takeovers and bankruptcies."""
     rng = np.random.default_rng(seed)
     a, z = 900, 1160
@@ -80,7 +82,7 @@ def random_market(seed: int, bps: float) -> tuple[Market, list[dict]]:
             prices[name][t] = (None if rng.random() < .03 else o, None if rng.random() < .03 else p)
         if i % 3 == 0:
             gone[name] = (max(prices[name]), float(rng.choice([0, .3, .55])))
-    m = market(prices, z, adj, gone=gone, bps=bps)
+    m = market(prices, z, adj, gone=gone, bps=bps, surcharge=surcharge)
     events = [event(m, f'S{rng.integers(0, 9)}', int(r), round(rng.uniform(.06, .3), 2), acc=f'x{k:03}')
               for k, r in enumerate(np.sort(rng.integers(a + 61, z - 5, 70)))]
     return m, events
@@ -89,10 +91,10 @@ def random_market(seed: int, bps: float) -> tuple[Market, list[dict]]:
 @pytest.mark.parametrize('at_close', [False, True])
 @pytest.mark.parametrize('seed', range(12))
 def test_against_the_plain_simulator(seed: int, at_close: bool) -> None:
-    m, events = random_market(seed, 7.0)
+    m, events = random_market(seed, 7.0, (4.0, 2.5))
     s = Setting(hold=(5, 20)[seed % 2], slots=(3, 100)[seed % 3 == 0], at_close=at_close, capital=10_000.0)
     r = go(m, events, s)
-    done, day = Naive(m, 10_000.0, s.slots, s.hold, at_close, 7.0).run(events, R - 60, m.end)
+    done, day = Naive(m, 10_000.0, s.slots, s.hold, at_close, 7.0, (4.0, 2.5)).run(events, R - 60, m.end)
     t = r.trades
     assert len(t) > 8
     assert {k: v[0] for k, v in done.items()} == dict(zip(t.accession, SESS.exact(t.exit_date), strict=True))
@@ -248,12 +250,59 @@ def test_entry_before_the_news_stops_the_run() -> None:
         go(m, [bad])
 
 
+OPEN, AUCTION = 1.75, 1.50        # 1250 USD at 10 + 4 bp in the first minutes, at 10 + 2 bp in an auction
+
+
+@pytest.mark.parametrize(('at_close', 'last_bar', 'until', 'kind', 'spread_in', 'spread_out'), [
+    (False, R + 60, R + 60, 'sold', OPEN, OPEN), (True, R + 60, R + 60, 'sold', AUCTION, AUCTION),
+    (False, R + 5, R + 60, 'delisted', OPEN, OPEN), (True, R + 5, R + 60, 'delisted', AUCTION, OPEN),
+    (False, R + 5, R + 30, 'period_end', OPEN, AUCTION),
+    (True, R + 5, R + 30, 'period_end', AUCTION, AUCTION)])
+def test_kind_of_fill(at_close: bool, last_bar: int, until: int, kind: str, spread_in: float,
+                      spread_out: float) -> None:
+    """Section 12a, reading 17: opening orders pay the surcharge of the first minutes, N4 and what is closed
+    at the last close of a period the one of the auction. Money for a delisted stock is booked at an open.
+    In the Tiered plan 25 shares cost 0.075 at the exchange in the open and 0.04 in an auction."""
+    gone = {'A': (last_bar, 0.0)} if kind == 'delisted' else {}
+    m = market({'SPY': spy(R - 60, R + 60), 'A': flat(R - 60, last_bar)}, until, gone=gone, bps=10,
+               surcharge=(4, 2))
+    t = go(m, [event(m, 'A', R)], replace(MAIN, at_close=at_close)).trades.iloc[0]
+    assert (t.exit_kind, t.spread_in) == (kind, pytest.approx(spread_in))
+    assert t.spread_out == pytest.approx(spread_out)
+    t = go(m, [event(m, 'A', R)], replace(MAIN, at_close=at_close, plan='tiered')).trades.iloc[0]
+    rest = .35 + .0002583 + .005 + .000075                   # commission, pass-through, clearing, audit
+    venue = {OPEN: .075, AUCTION: .04}
+    assert t.fee_in == pytest.approx(rest + venue[spread_in])
+    assert t.fee_out == pytest.approx(rest + venue[spread_out] + .02575 + .004875)
+
+
+def test_spread_by_year_of_the_fill_and_volume_at_the_base() -> None:
+    """Bought in December 2009, sold in January 2010. The volume at b is 100 million, half way in the logs
+    between 10 million and 1 billion: 2009 sqrt(40 x 10) = 20 bp, 2010 sqrt(80 x 20) = 40 bp. Second model:
+    1 bp, half a cent."""
+    r = int(np.flatnonzero(SESS.day == np.datetime64('2009-12-14'))[0])
+    m = market({'SPY': spy(r - 60, r + 30), 'A': flat(r - 60, r + 30)}, r + 30)
+    volume, none = [1e7, 1e9], [1e-300, 1e-300]
+    m = replace(m, spread=SpreadTable({
+        ('main', 2009): np.log([volume, [40, 10], none, none]),
+        ('main', 2010): np.log([volume, [80, 20], none, none]),
+        ('second', 2009): np.log([[1e7], *[[1e-300]] * 3]),
+        ('second', 2010): np.log([[1e7], *[[1e-300]] * 3])}))
+    ev = [event(m, 'A', r) | {'dv60': 1e8}]
+    p = period(r - 60, r + 30)
+    t = run(m, frame(ev), MAIN, p, cuts()).trades.iloc[0]
+    assert (str(t.entry_date)[:4], str(t.exit_date)[:4]) == ('2009', '2010')
+    assert (t.spread_in, t.spread_out) == (pytest.approx(2.50), pytest.approx(5.00))
+    t = run(m, frame(ev), replace(MAIN, spread='second'), p, cuts()).trades.iloc[0]
+    assert (t.spread_in, t.spread_out) == (pytest.approx(.125), pytest.approx(.125))    # half a cent a share
+
+
 def test_delay_and_costs_on_both_sides() -> None:
     m = market({'SPY': spy(R - 60, R + 60), 'A': flat(R - 60, R + 60)}, R + 60, bps=10)
     base, late = (go(m, [event(m, 'A', R)], replace(MAIN, delay=k)).trades.iloc[0] for k in (0, 1))
     assert SESS.exact(late.entry_date) - SESS.exact(base.entry_date) == 1
     assert SESS.exact(late.exit_date) - SESS.exact(base.exit_date) == 1
     assert base.gross == 0
-    assert base.net == pytest.approx(-(1 + 1.25 + 1 + 1250 * 20.6e-6 + 25 * .000195 + 1.25))
+    assert base.net == pytest.approx(-(1 + 1.25 + 1 + 1250 * 20.6e-6 + 25 * .000195 + 1.25 + 50 * .000003))
     double = go(m, [event(m, 'A', R)], replace(MAIN, cost_mult=2.0)).trades.iloc[0]
     assert double.net == pytest.approx(2 * base.net)

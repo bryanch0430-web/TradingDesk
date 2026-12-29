@@ -7,7 +7,8 @@ csv or parquet. Names, trades: accession, sid, cik, b_date, R_date, entry_date, 
 exit_kind, ear, threshold, dv60, entry_price, exit_price, shares, shares_out, invested, gross, cost, net,
 net_pct (percent).
 Standard names, daily: date, pnl, y, E, X_spy, X_ew, rf. Common other spellings are found without --rename.
-A column that only one side has is reported once, not skipped silently.
+A column that only one side has is reported once, not skipped silently. The columns that decide whether two
+trades are identical, and net, must be on both sides: without one of them there is no verdict.
 
 Agreement asked for in section 11: 99% of trades identical (same stock, dates, shares and prices; share of all
 trades of either side), net gain per trade within 0.02 points, alpha t within 0.10, total profit within 1%.
@@ -84,7 +85,7 @@ def read(path: pathlib.Path, wanted: tuple[str, ...], renames: list[str]) -> pd.
             out[name] = df[hit]
     got = pd.DataFrame(out)
     days = wanted[0] == 'date'
-    needed = ('y', 'E', 'X_spy', 'X_ew', 'rf') if days else ('entry_date', 'shares', 'entry_price', 'net')
+    needed = ('y', 'E', 'X_spy', 'X_ew', 'rf') if days else (*SAME, 'net')
     lost = [c for c in (wanted[0], *needed) if c not in got]
     if lost:
         raise SystemExit(f'{path.name}: no column for {lost}; it has {list(df.columns)}. Use --rename-a/-b')

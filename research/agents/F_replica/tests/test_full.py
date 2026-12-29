@@ -8,11 +8,10 @@ import pytest
 
 import compare
 from replica import bench, fake
-from replica.adapter import Loaded, load, read_factors, read_spy_dividends
+from replica.adapter import Loaded, load
 from replica.bars import STEP, Bars
 from replica.config import MAIN, Period
 from replica.events import build_events
-from replica.run import made_up
 from replica.study import _dated, daily, measure, study
 from replica.trades import run
 
@@ -21,7 +20,7 @@ THREE = Period('discovery', np.datetime64('2005-01-03'), np.datetime64('2007-12-
 
 def make(folder: pathlib.Path, seed: int, drift: float, stocks: int = 420) -> Loaded:
     fake.write(folder, fake.Plan(stocks=stocks, first=2004, last=2007, drift=drift, seed=seed))
-    return load(made_up(folder), 2004, THREE.last_exit)
+    return load(folder, 2004, THREE.last_exit)
 
 
 def main_run(x: Loaded, mult: float = 1.0) -> dict:
@@ -34,15 +33,13 @@ def main_run(x: Loaded, mult: float = 1.0) -> dict:
 
 
 @pytest.fixture(scope='module')
-def planted(tmp_path_factory: pytest.TempPathFactory) -> tuple[Loaded, pathlib.Path]:
-    d = tmp_path_factory.mktemp('planted')
-    return make(d, 11, 0.04), d
+def planted(tmp_path_factory: pytest.TempPathFactory) -> Loaded:
+    return make(tmp_path_factory.mktemp('planted'), 11, 0.04)
 
 
-def test_planted_edge_is_found_and_the_whole_study_runs(planted: tuple[Loaded, pathlib.Path]) -> None:
-    x, folder = planted
-    r = study(x, THREE, read_spy_dividends(folder / 'spy_dividends.csv', x.market.sess),
-              read_factors(folder / 'factors.csv', x.market.sess), draws=300, small=50)
+def test_planted_edge_is_found_and_the_whole_study_runs(planted: Loaded) -> None:
+    x = planted
+    r = study(x, THREE, draws=300, small=50)
     s = r['summary']
     assert s['gate']['PASS']
     assert s['main']['alpha_ew']['t'] > 3
@@ -54,6 +51,10 @@ def test_planted_edge_is_found_and_the_whole_study_runs(planted: tuple[Loaded, p
     assert t['7 fake dates, jump only']['alpha_ew']['t'] < 2                # no gain where none was planted
     assert t['2 costs']['cost_2x']['cost_usd'] == pytest.approx(2 * s['main']['cost_usd'])
     assert t['2 costs']['cost_2x']['net_usd'] < s['main']['net_usd']
+    assert t['2 costs']['spread_second']['net_usd'] == s['main']['net_usd']     # no effect before 2018
+    assert 'were never read' in t['7 fake dates, with the later earnings figure (looks ahead)']['left out']
+    assert t['9 SPY with dividends after tax']['alpha_day'] < s['main']['alpha_spy']['alpha_day']
+    assert .8 < t['8 factors times the share of the capital invested']['market']['coef'] < 1.2
     assert s['small accounts'][2]['trades'] < s['small accounts'][10]['trades'] < s['main']['trades']
     soft = t['delisted without a known reason: no loss']                    # section 12a, reading 10
     assert soft['trades'] == s['main']['trades']
@@ -72,24 +73,27 @@ def test_planted_edge_is_found_and_the_whole_study_runs(planted: tuple[Loaded, p
 
 
 def test_zero_edge_is_not_found(tmp_path: pathlib.Path) -> None:
-    """Twelve markets without an edge. Before costs t is noise around zero; after costs no gate opens."""
+    """24 markets without an edge. Before costs t is noise around zero; after costs a gate opens by luck only.
+    (72 markets, run once by hand: before costs mean 0.10, deviation 1.18; after costs t >= 2 in 2 of 72.)"""
     before, after = [], []
-    for seed in range(12):
+    for seed in range(24):
         x = make(tmp_path / str(seed), 100 + seed, 0.0)
         before.append(main_run(x, 0.0)['alpha_ew']['t'])
         after.append(main_run(x)['alpha_ew']['t'])
-    assert abs(np.mean(before)) < 3 / 12**0.5
-    assert np.sum(np.abs(before) > 2) <= 3
+    assert abs(np.mean(before)) < 3 * 1.2 / 24**0.5
+    assert np.sum(np.abs(before) > 2) <= 5
     assert np.std(before) < 1.8
     assert np.mean(after) < np.mean(before)
-    assert np.sum(np.array(after) >= 2) <= 1
+    assert np.sum(np.array(after) >= 2) <= 3
 
 
 @pytest.mark.parametrize('day', ['2005-11-15', '2006-06-30', '2007-02-01'])
-def test_the_future_cannot_change_past_signals(planted: tuple[Loaded, pathlib.Path], day: str) -> None:
+def test_the_future_cannot_change_past_signals(planted: Loaded, day: str) -> None:
     """Prices after a session T are deleted, or replaced by nonsense, and filings accepted after its close are
     removed: every signal with R <= T, and every trade closed by then, stays the same to the last bit."""
-    x, _ = planted
+    x = planted
+    unread = x.filings.accession[~x.filings.accession.isin(x.eps.accession)].unique()
+    x = replace(x, eps=pd.concat([x.eps, pd.DataFrame({'accession': unread})], ignore_index=True))
     m = x.market
     cut = int(m.sess.last_on_or_before(np.datetime64(day)))
     b, t = m.bars, m.bars.key % STEP
@@ -118,9 +122,9 @@ def test_the_future_cannot_change_past_signals(planted: tuple[Loaded, pathlib.Pa
         assert len(done) > 20
 
 
-def test_compare_finds_every_change(planted: tuple[Loaded, pathlib.Path], tmp_path: pathlib.Path,
+def test_compare_finds_every_change(planted: Loaded, tmp_path: pathlib.Path,
                                     capsys: pytest.CaptureFixture[str]) -> None:
-    x, _ = planted
+    x = planted
     r = study(x, THREE, draws=0, extra=False)['tables']['main']
     files = [tmp_path / n for n in ('ta.csv', 'tb.csv', 'da.csv', 'db.parquet')]
 
