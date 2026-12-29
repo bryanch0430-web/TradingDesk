@@ -30,3 +30,14 @@ None of these is a PEAD result on the project's stock holdout. The holdout price
 | 16:58 | The agent that should write the main simulator returned a design but no code | Started again in two steps |
 | 18:05 | Price files complete: 204 of 204 months, 32,818,250 rows, 2004-01-02 to 2020-12-31, no double keys, no missing session | Checked against the NYSE calendar and the build log, not against the exit code |
 | 18:06 | The minute data changed on 2020-12-15 (share classes spelled `CMCSA` instead of `CMCS.A`; about 1,000 symbols end the day before) and holds over-the-counter stocks from 2020-12-18 | Would look like delistings in the last 12 sessions. 498 pairs joined by `hf_symbol_fix.py` (20 of them trade over USD 10 million a day). GOOGL has no rows after 2020-12-14: treated as missing data, not as a delisting. Over-the-counter symbols are not in the universe. Discovery (to 2014) is not touched |
+
+## 29 December 2026 (UTC+8)
+| Time | What happened | Effect and repair |
+|---|---|---|
+| morning | The session was interrupted; two background workflows stopped | Their agents had practically finished; the open parts were started again in one workflow |
+| morning | The event table used old security numbers after the price table had been renumbered. A plain join would have put about 17,300 events on other companies | The export maps the numbers again and asserts the symbol of every event |
+| morning | Agent Q2 found false opening prices, missed splits and wrong joins in the price table | Second version `panel2` (readings 28 to 30); the first version stays untouched |
+| 13:44 | Referee G: programs E and F agree on 230,647 made-up trades. `compare.py` stops because E does not follow reading 35; tests 4 to 8 of section 9 are defined differently | Open, see `HANDOFF.md` step 2 |
+| 14:54 | Checker T2: `panel2` usable after a short list of repairs | Open, see `HANDOFF.md` step 1 |
+| 14:56 | The user ended the session and asked for a handoff | Workflow stopped; agent R3 had changed nothing. No PEAD return was computed, nothing was pushed |
+| 15:20 | The list of press releases was made from an older event table without 17,381 of the frozen filings (2,793 of them common stocks, 2005 to 2020) | Open, see `HANDOFF.md` step 4 |
