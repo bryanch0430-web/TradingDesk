@@ -40,4 +40,4 @@ None of these is a PEAD result on the project's stock holdout. The holdout price
 | 13:44 | Referee G: programs E and F agree on 230,647 made-up trades. `compare.py` stops because E does not follow reading 35; tests 4 to 8 of section 9 are defined differently | Open, see `HANDOFF.md` step 2 |
 | 14:54 | Checker T2: `panel2` usable after a short list of repairs | Open, see `HANDOFF.md` step 1 |
 | 14:56 | The user ended the session and asked for a handoff | Workflow stopped; agent R3 had changed nothing. No PEAD return was computed, nothing was pushed |
-| 15:20 | The list of press releases was made from an older event table without 17,381 of the frozen filings (2,793 of them common stocks, 2005 to 2020) | Open, see `HANDOFF.md` step 4 |
+| 15:03 | The list of press releases was made from an older event table without 17,381 of the frozen filings (2,793 of them common stocks, 2005 to 2020) | Open, see `HANDOFF.md` step 4 |
