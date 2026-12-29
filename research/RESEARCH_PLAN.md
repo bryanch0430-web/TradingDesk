@@ -231,7 +231,7 @@ net gain per trade within 0.02 points; alpha t within 0.10; total profit within 
 
 ## 12. Data freeze and changes before the first run
 Frozen on 2026-12-29 (before any real PEAD performance number; see `research/reports/pead/01_data_feasibility.md` and `data/research/frozen/checksums.txt`). `G_referee/precheck.py` returned exit code 0 (`ok`, all 9 row-count checks `0`).
-- `events.parquet`: 312,253 rows (288,434 `common` undropped; 2,380 BDC/fund rows per Reading 33); `securities.parquet`: 52,269 (12,473 `common`); `delist.parquet`: 8,295; `companies.parquet`: 11,099; `eps.parquet`: 24,070 parsed (0 errors, 21,673 readable `table:`; 19,482/19,482 candidates fetched incl. retry of `0001193125-07-229741`).
+- `events.parquet`: 312,253 rows (288,434 `common` undropped; 2,380 BDC/fund rows per Reading 33); `securities.parquet`: 52,269 (12,473 `common`); `delist.parquet`: 8,295; `companies.parquet`: 11,099; `eps.parquet`: 24,073 parsed (0 errors, 21,676 readable `table:`; 19,482/19,482 candidates fetched incl. retry of `0001193125-07-229741`, plus 3 unread filings flagged by E before any calculation: `0001283699-14-000020`, `0001283699-14-000033`, `0001397187-14-000076`).
 - Eligible events by reaction year (`pead_candidates.py`, `close >= 5`, `mdv >= 10M`, `traded >= 55/60`, total 77,676): 2004: 851; 2005: 3,608; 2006: 4,169; 2007: 4,709; 2008: 4,711; 2009: 3,799; 2010: 4,130; 2011: 4,443; 2012: 4,289; 2013: 4,592; 2014: 5,220; 2015: 5,426; 2016: 5,210; 2017: 5,440; 2018: 5,796; 2019: 5,587; 2020: 5,696.
 - SHA-256 checksums of all 26 frozen files (`data/research/frozen/checksums.txt`):
   - `bars_2004.parquet`: `5dc8064287848617a811b4fa72ef4b8298d526d81232c579e7c1940b6a3fcfd4`
@@ -253,7 +253,7 @@ Frozen on 2026-12-29 (before any real PEAD performance number; see `research/rep
   - `bars_2020.parquet`: `696aa59e0d45d776e61ff4008b769362c9eb39e98bac3b063b5939e859c5e8eb`
   - `companies.parquet`: `e5ab1c9a19cd5b7ab221c79b7b9a308d64a7812c286d97e0287020ec8780d2b6`
   - `delist.parquet`: `1685055fa318ab9a9c1b8449fb1e8e97d0f71fffda3944ba9f425a3cbbb57a0f`
-  - `eps.parquet`: `05ee511908d666745c8b609f1cbb0032eb9f24c62167c021546a5da483bd36e3`
+  - `eps.parquet`: `49dafe6e58d21e618bda6be6c49c13bb53ebd88535be454ca8b3fe7b5ba74740`
   - `events.parquet`: `cf0711d93b63e6e6351eaa99aef1e1253f6563b5ece9b6a25300509277872ed8`
   - `factors.parquet`: `40db37e91813ad5bd74092f1f2f7bfcfeebec9b82e19698e1d09587d4ff9d308`
   - `irx.json`: `920119ff464d3757ecabb641722d5b2d68e86f327a2d167e93b23ae0aa68bbbe`
