@@ -47,14 +47,31 @@ def load_chain() -> pd.DataFrame:
         print(f'{PANEL.name}: {len(a)} stretches, {both} of them as in symbol_chain_final ({len(b)})', flush=True)
     files = [INPUTS[f'bars_{y}'].as_posix() for y in YEARS]
     last = db().execute(f'select sid, max(d)::timestamp z from read_parquet({files}) group by 1').df()
-    assert set(last.sid) == set(d.sid), 'chain and bars do not have the same securities'
+    assert set(last.sid) <= set(d.sid), 'bars contain sids missing from chain'
+    if extra := set(d.sid) - set(last.sid):
+        print(f'{PANEL.name}: dropping {len(extra)} chain-only sids without bars (e.g. rc=X placeholder)', flush=True)
+        d = d[d.sid.isin(last.sid)].copy()
     d = trim(d, last.set_index('sid').z)
+    if 'cik_periods' in INPUTS and INPUTS['cik_periods'].exists():
+        cp = pd.read_parquet(INPUTS['cik_periods'])
+        cp['from_d'] = pd.to_datetime(cp['from_d']).astype(d['first_d'].dtype)
+        cp['to_d'] = pd.to_datetime(cp['to_d']).astype(d['last_d'].dtype)
+        m = d.merge(cp[['sid', 'cik', 'from_d', 'to_d', 'evidence']].rename(columns={'cik': 'cik_p'}), on='sid')
+        m = m[(m['first_d'] <= m['to_d']) & (m['last_d'] >= m['from_d'])].copy()
+        m['first_d'] = m[['first_d', 'from_d']].max(axis=1)
+        m['last_d'] = m[['last_d', 'to_d']].min(axis=1)
+        override = ~m['evidence'].isin(['master list', 'no number in the master list'])
+        m['cik_p_f'] = m['cik_p'].astype('float64')
+        m['cik_zip'] = m['cik_zip'].where(~override, m['cik_p_f'])
+        m['cik_master'] = m['cik_master'].where(~override, m['cik_p_f'])
+        m['cik'] = m['cik_p_f']
+        d = m.drop(columns=['from_d', 'to_d', 'evidence', 'cik_p', 'cik_p_f'])
     day = cal.days()
-    d['s0'] = np.searchsorted(day, d.first_d.to_numpy('datetime64[D]'))
-    d['s1'] = np.searchsorted(day, d.last_d.to_numpy('datetime64[D]'))
+    d['s0'] = np.searchsorted(day, d.first_d.to_numpy('datetime64[D]'), side='left')
+    d['s1'] = np.searchsorted(day, d.last_d.to_numpy('datetime64[D]'), side='right') - 1
+    d = d[d.s0 <= d.s1].copy()
     d['key'] = d.symbol.str.replace('.', '', regex=False)
     d['permaticker'] = d.permaticker.astype('string')
-    assert (d.s0 <= d.s1).all()
     x = d.sort_values(['symbol', 's0'])
     clash = (x.symbol == x.symbol.shift()) & (x.s0 <= x.s1.shift())
     assert not clash.any(), 'a symbol belongs to two securities on one day'

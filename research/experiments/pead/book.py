@@ -90,11 +90,13 @@ def fill_slots(entry: Ints, exits: Ints, cik: Ints, slots: int) -> np.ndarray:
     return verdict
 
 
-def exit_terms(panel: Panel, trades: pd.DataFrame, end: Endings, rule: Settings) -> tuple[Floats, Floats]:
-    """Real price received per share and split factor at the exit.
+def exit_terms(
+    panel: Panel, trades: pd.DataFrame, end: Endings, rule: Settings
+) -> tuple[Floats, Floats, Floats]:
+    """Real price per share before the delisting loss, split factor at the exit, and the part received.
 
-    A delisting pays the part that is left of the last price, a period end the last price. The last price is
-    the entry price if there was no close since.
+    A delisting pays `left` of the last price (reading 35 writes the last price itself); a period end pays
+    the last price. The last price is the entry price if there was no close since.
     """
     sec, e, x = (trades[c].to_numpy() for c in ("sec", "e", "x"))
     kind = trades["exit_kind"].to_numpy(object)
@@ -105,7 +107,7 @@ def exit_terms(panel: Panel, trades: pd.DataFrame, end: Endings, rule: Settings)
     price = np.where(fresh, ticks, trades["entry_ticks"]) / TICKS
     factor = np.where(fresh, panel.adj[row], panel.factor(sec, e))
     left = np.where(sold | (kind == PERIOD_END), 1.0, end.left[sec])
-    return price * left, factor
+    return price, factor, left
 
 
 def cash_flows(data: Inputs, trades: pd.DataFrame, end: Endings, rule: Settings) -> pd.DataFrame:
@@ -113,15 +115,16 @@ def cash_flows(data: Inputs, trades: pd.DataFrame, end: Endings, rule: Settings)
     panel, days = data.panel, data.sessions.days
     factor_in = panel.factor(trades["sec"].to_numpy(), trades["e"].to_numpy())
     price_in = trades["entry_ticks"].to_numpy() / TICKS
-    price_out, factor_out = exit_terms(panel, trades, end, rule)
+    price_out, factor_out, left = exit_terms(panel, trades, end, rule)
+    price_received = price_out * left
     shares = trades["shares"].to_numpy(float)
     shares_out = shares * factor_out / factor_in
     volume = trades["dollar_volume"].to_numpy()  # at b: known at the entry, and one figure for both sides
     entry_day, exit_day = days[trades["e"]], days[trades["x"]]
     how = (COST_FILL[rule.fill], data.spreads[rule.spread], rule.plan, rule.cost_mult)
     buy = order_cost(False, shares, price_in, entry_day, volume, *how)
-    sell = order_cost(True, shares_out, price_out, exit_day, volume, *how)
-    paid, received = shares * price_in, shares_out * price_out
+    sell = order_cost(True, shares_out, price_received, exit_day, volume, *how)
+    paid, received = shares * price_in, shares_out * price_received
     net = received - paid - buy["total"] - sell["total"]
     return trades.assign(
         entry_day=entry_day,
@@ -129,6 +132,7 @@ def cash_flows(data: Inputs, trades: pd.DataFrame, end: Endings, rule: Settings)
         planned_exit_day=days[trades["e"] + rule.hold],
         entry_price=price_in,
         exit_price=price_out,
+        delist_loss=1.0 - left,
         exit_shares=shares_out,
         paid=paid,
         received=received,

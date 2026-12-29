@@ -27,6 +27,7 @@ FORMS = set(
 KINDS = {
     'fund': {'N-CSR', 'N-CSRS', 'N-Q', 'NPORT-P', 'N-PX', 'N-30D', 'NSAR-A', 'NSAR-B'},
     'bdc': {'N-54A'},
+    'bdc_exit': {'N-54C'},
     'k10': {'10-K', '10-K405', '10-KSB', '10-KT'},
     'q10': {'10-Q', '10-QSB'},
     'f20': {'20-F'},

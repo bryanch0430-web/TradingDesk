@@ -42,6 +42,8 @@ def make_signals(data: Inputs, rule: Settings) -> pd.DataFrame:
     drop(~ev["form"].isin(adapter.FORMS).to_numpy(), "amendment_or_other_form")
     early = public_day(ev["accepted"].to_numpy(), ev["filed"].to_numpy()) < FIRST_ITEM_202
     drop(early, "before_item_2_02")
+    items = ev["items"].fillna("").astype(str)
+    drop(~items.str.contains("2.02", regex=False).to_numpy(), "no_item_2_02")
     for reason in sorted(adapter.DROPPED):
         drop((ev["dropped"] == reason).to_numpy(bool), reason)
     drop(distance < 0, "no_report_date")

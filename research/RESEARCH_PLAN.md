@@ -230,7 +230,36 @@ Agent F gets this section, the frozen input files and their description, not age
 net gain per trade within 0.02 points; alpha t within 0.10; total profit within 1%. Every larger difference must be explained before a verdict.
 
 ## 12. Data freeze and changes before the first run
-(added before the first performance number; see the commit history)
+Frozen on 2026-12-29 (before any real PEAD performance number; see `research/reports/pead/01_data_feasibility.md` and `data/research/frozen/checksums.txt`). `G_referee/precheck.py` returned exit code 0 (`ok`, all 9 row-count checks `0`).
+- `events.parquet`: 312,253 rows (288,434 `common` undropped; 2,380 BDC/fund rows per Reading 33); `securities.parquet`: 52,269 (12,473 `common`); `delist.parquet`: 8,295; `companies.parquet`: 11,099; `eps.parquet`: 24,070 parsed (0 errors, 21,673 readable `table:`; 19,482/19,482 candidates fetched incl. retry of `0001193125-07-229741`).
+- Eligible events by reaction year (`pead_candidates.py`, `close >= 5`, `mdv >= 10M`, `traded >= 55/60`, total 77,676): 2004: 851; 2005: 3,608; 2006: 4,169; 2007: 4,709; 2008: 4,711; 2009: 3,799; 2010: 4,130; 2011: 4,443; 2012: 4,289; 2013: 4,592; 2014: 5,220; 2015: 5,426; 2016: 5,210; 2017: 5,440; 2018: 5,796; 2019: 5,587; 2020: 5,696.
+- SHA-256 checksums of all 26 frozen files (`data/research/frozen/checksums.txt`):
+  - `bars_2004.parquet`: `5dc8064287848617a811b4fa72ef4b8298d526d81232c579e7c1940b6a3fcfd4`
+  - `bars_2005.parquet`: `9853eec0c343a7b20ffc8fb5d83e6d5f566cc722e0f14de6bd09c1e6bff155c0`
+  - `bars_2006.parquet`: `f88935d446520e5ff58c73563f0b93625f0732bce10f7dcce7fc0a9e64b2890c`
+  - `bars_2007.parquet`: `89a6474014c864d9e6ab2d366d2e284dc3a26bd947f766e6a06824886fc05efc`
+  - `bars_2008.parquet`: `3812712174d4e0c43ac5bd5140b72ea28c3315ee3b055748e9cdbf5da57d5973`
+  - `bars_2009.parquet`: `64de40a5fa5ba34e92b396b06aa228649365a1f7e40d70d55ac3796937e3b231`
+  - `bars_2010.parquet`: `9e0bcd9f862bdc0b424de6406638351d3fe44bf9f8446ebc09ae8b5301432651`
+  - `bars_2011.parquet`: `d8ded79b30f791f0322fec75c4a0c0659b97deda04b59746e1530861603852ba`
+  - `bars_2012.parquet`: `a3057f0c30d53c4deeb4b671caf1092136f06f7c862911698e4ce1b41b12d34b`
+  - `bars_2013.parquet`: `09326b1e5afbcdacacfc0db2be5e24f9d8d7efd17244f53bd84b7c6f64205f0e`
+  - `bars_2014.parquet`: `09bf6af54f3355b34d38d8f8a5625f7a8b164cf0f1df7899febd90b76fc75215`
+  - `bars_2015.parquet`: `a09960a498f82b8cf9397ecae7f184d540eb7822e4e92ef143cafe29e9780444`
+  - `bars_2016.parquet`: `b22a9fc41a1c1d235c33ec98b20734c3278b54e3d63084ecebbfbabf39cd7df4`
+  - `bars_2017.parquet`: `8be7de0a0d0e5c183d661ce3c58cd4c28b92cfd176a5def6e8b9bcb6077e134a`
+  - `bars_2018.parquet`: `bffec2d41226f2c603dabf2c018e74ef395995c6e3faa814e8f51993f9c2e01f`
+  - `bars_2019.parquet`: `03752e015b53445aee9ae72f55afc8f96276651a28117047e78755fe6e289ddd`
+  - `bars_2020.parquet`: `696aa59e0d45d776e61ff4008b769362c9eb39e98bac3b063b5939e859c5e8eb`
+  - `companies.parquet`: `e5ab1c9a19cd5b7ab221c79b7b9a308d64a7812c286d97e0287020ec8780d2b6`
+  - `delist.parquet`: `1685055fa318ab9a9c1b8449fb1e8e97d0f71fffda3944ba9f425a3cbbb57a0f`
+  - `eps.parquet`: `05ee511908d666745c8b609f1cbb0032eb9f24c62167c021546a5da483bd36e3`
+  - `events.parquet`: `cf0711d93b63e6e6351eaa99aef1e1253f6563b5ece9b6a25300509277872ed8`
+  - `factors.parquet`: `40db37e91813ad5bd74092f1f2f7bfcfeebec9b82e19698e1d09587d4ff9d308`
+  - `irx.json`: `920119ff464d3757ecabb641722d5b2d68e86f327a2d167e93b23ae0aa68bbbe`
+  - `securities.parquet`: `b273429dbea1d603dca974ecbc511009cdb0ea4f6988beee1261b84afdcc7289`
+  - `spread.csv`: `5265aa472a1ddc8965dbf0f0c79d0e1756cc3b7bbfe2cb513377ad0e0fd8416b`
+  - `spy.json`: `301ebf3393cf02d973ba3192f5ced02b0126efcfc79e4b7313ad98de8848b270`
 
 ### 12a. Readings fixed on 2026-12-28, before any performance number
 The two programmers and a reviewer listed every sentence above that can be read in two ways. These readings hold for both programs.

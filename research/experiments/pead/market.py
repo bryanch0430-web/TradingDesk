@@ -105,15 +105,17 @@ def _to_ticks(price: Floats) -> Ints:
 def volume_rule(panel: Panel, sec: Ints, ses: Ints, window: int) -> tuple[Floats, Ints]:
     """Median dollar volume of the `window` sessions that end at `ses`, and on how many of them it traded.
 
-    A session without a trade, or before the first loaded one, counts as zero volume (reading 6).
+    A session without a trade, or before the first loaded one, counts as zero volume and is not traded
+    (reading 6); a loaded session with zero dollars traded is not traded either (D1).
     """
     median, traded = np.empty(len(sec)), np.empty(len(sec), np.int64)
     back = np.arange(-window + 1, 1)
     for part in np.array_split(np.arange(len(sec)), max(1, len(sec) // 50_000)):
         when = ses[part, None] + back
         row = np.where(when >= 0, panel.row[sec[part, None], np.maximum(when, 0)], -1)
-        median[part] = np.median(np.where(row >= 0, panel.dv[row], 0.0), axis=1)
-        traded[part] = (row >= 0).sum(axis=1)
+        dollars = np.where(row >= 0, panel.dv[row], 0.0)
+        median[part] = np.median(dollars, axis=1)
+        traded[part] = (dollars > 0).sum(axis=1)
     return median, traded
 
 
@@ -134,12 +136,11 @@ def endings(
     n = len(panel.sids)
     when, left, reason = np.full(n, NEVER, np.int64), np.ones(n), np.full(n, "", object)
     traded = panel.session[panel.row.max(axis=1)]  # rows of a security are in the order of time
-    home = dict(zip(securities["sid"], securities["exchange"], strict=True))
     table = delist.assign(sec=panel.locate(delist["sid"])).query("sec >= 0")
     if table["sec"].duplicated().any():
         raise DataError("two delistings for one sid")
     later = 0
-    for sid, sec, day, why, exchange in table[["sid", "sec", "last_day", "reason", "exchange"]].itertuples(
+    for _sid, sec, day, why, exchange in table[["sid", "sec", "last_day", "reason", "exchange"]].itertuples(
         index=False
     ):
         if why not in adapter.REASONS:
@@ -149,9 +150,9 @@ def endings(
         when[sec] = max(listed, traded[sec]) + 1
         reason[sec] = adapter.REASONS[why]
         if reason[sec] in ("bankruptcy", "cause") or (reason[sec] == "unknown" and unknown_loss):
-            # an exchange that is neither NYSE nor AMEX takes the larger loss
+            # an exchange that is neither NYSE nor AMEX, including an empty one, takes the larger loss (D2)
             left[sec] = LEFT_AFTER_REMOVAL.get(
-                exchange if isinstance(exchange, str) else home.get(sid), LEFT_AFTER_REMOVAL["NASDAQ"]
+                exchange if isinstance(exchange, str) else "NASDAQ", LEFT_AFTER_REMOVAL["NASDAQ"]
             )
     quiet = (when == NEVER) & (traded < panel.length - 1)
     counts = {

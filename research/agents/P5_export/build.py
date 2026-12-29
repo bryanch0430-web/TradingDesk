@@ -60,7 +60,7 @@ def tables() -> dict[str, pd.DataFrame]:
 
     sec = securities.table(chain, side, facts)
     numbers = pd.read_parquet(INPUTS['chain_final'], columns=['sid', 'sid0']).drop_duplicates('sid')
-    chain['sid0'] = chain.sid.map(numbers.set_index('sid').sid0)
+    chain['sid0'] = chain.sid.map(numbers.set_index('sid').sid0).fillna(chain.sid).astype('int64')
     ends = delist.build(chain, sec)
     with_event = set(side.sid[side.category.eq('common')].dropna().astype(int))
     ends['wanted'] = ends.category.eq('common') | ends.sid.isin(with_event)

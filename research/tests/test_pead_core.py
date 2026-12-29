@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import statsmodels.api as sm
+from scipy.stats import t as student_t
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pead_fake as fake  # noqa: E402
@@ -25,7 +26,7 @@ from pead.costs import (
 )
 from pead.costs import order_cost as order_cost_from  # noqa: E402
 from pead.guard import REPO, LockedError, open_period  # noqa: E402
-from pead.loaders import assemble, load  # noqa: E402
+from pead.loaders import assemble, load, load_events  # noqa: E402
 from pead.market import DataError, endings  # noqa: E402
 from pead.run import main  # noqa: E402
 from pead.sessions import base_and_reaction, calendar_of  # noqa: E402
@@ -330,6 +331,8 @@ def test_second_filing_is_dropped_and_blocks_the_next(world, result, picks):
         ("report", pd.NaT, "no_report_date"),
         ("category", "adr", "not_common_stock"),
         ("exchange", None, "not_on_nyse_amex_nasdaq"),
+        ("items", "5.02", "no_item_2_02"),
+        ("items", None, "no_item_2_02"),
         ("sid", pd.NA, "no_security_found"),
         ("sid", 987654, "no_price_rows"),
     ],
@@ -360,9 +363,19 @@ def test_price_and_volume_rule_at_b(world, picks):
     # 5 missing sessions leave 55, 6 leave 54
     assert status(drop_bars(world, sid, start, days[trade["b"] - 55])) == "traded"
     assert status(drop_bars(world, sid, start, days[trade["b"] - 54])) == "traded_on_too_few_sessions"
-    # missing sessions are zeros in the median: 31 of 60 at 20 million, 29 days at nothing
+    # a loaded session with zero dollars traded is not a traded session (D1): 5 leave 55, 6 leave 54
+    zero = change_bars(world, sid, start, days[trade["b"] - 55], dv=0.0)
+    positive = change_bars(zero, sid, days[trade["b"] - 54], b, dv=20e6)
+    assert status(positive) == "traded"
+    assert status(
+        change_bars(positive, sid, days[trade["b"] - 54], days[trade["b"] - 54], dv=0.0)
+    ) == "traded_on_too_few_sessions"
+    # tiny positive volume still counts as traded and sits near zero in the median: 31 of 60 at 20 million
+    small = change_bars(world, sid, start, days[trade["b"] - 31], dv=1.0)
+    assert status(change_bars(small, sid, days[trade["b"] - 30], b, dv=20e6)) == "traded"
+    # 29 zero-volume sessions sit in the median as zero, and are not traded sessions
     half = change_bars(world, sid, start, days[trade["b"] - 31], dv=0.0)
-    assert status(change_bars(half, sid, days[trade["b"] - 30], b, dv=20e6)) == "traded"
+    assert status(change_bars(half, sid, days[trade["b"] - 30], b, dv=20e6)) == "traded_on_too_few_sessions"
     # exactly 5.00 passes, one hundredth of a cent less does not (the split factor keeps the return)
     old = price(world, sid, b, "close")
     for target, reason in ((5.0, "traded"), (4.9999, "price_below_5")):
@@ -440,7 +453,8 @@ def test_item_12_filings_are_no_events_but_still_count_for_45_days():
     stock = {"OLD": 100, "NEXT": 100, "NEW": 101, "FREE": 102}
     events = [
         {"accession": name, "sid": stock[name], "cik": stock[name], "filed": day, "report": day,
-         "accepted": fake.utc(day, "08:00")} for name, day in rows
+         "accepted": fake.utc(day, "08:00"), "items": "12" if name.startswith("OLD") else "2.02"}
+        for name, day in rows
     ]  # fmt: skip
     events.append(events[0] | {"accession": "OLD2", "sid": 102, "cik": 102})  # 46 days before FREE
     found = make_signals(world.but(events=fake.event_table(events)).inputs(), Settings())
@@ -448,6 +462,32 @@ def test_item_12_filings_are_no_events_but_still_count_for_45_days():
     assert found["OLD"] == found["OLD2"] == "before_item_2_02"
     assert found["NEXT"] == "filing_in_45_days_before"
     assert found["NEW"] == found["FREE"] == "base_before_the_period"
+
+
+def test_loader_keeps_the_items_column(tmp_path):
+    """D3: events.parquet has items, and load_events brings it into the program."""
+    events = pd.DataFrame(
+        [
+            {
+                "event_id": 0,
+                "cik": 5000,
+                "accession": "A-1",
+                "form": "8-K",
+                "symbol": "S0",
+                "sid": 100,
+                "category": "common",
+                "exchange": "NYSE",
+                "items": " Item 2.02, 9.01 ",
+                "accepted": pd.Timestamp("2005-06-01 13:00"),
+                "filed": pd.Timestamp("2005-06-01"),
+                "report": pd.Timestamp("2005-06-01"),
+                "dropped": "",
+            }
+        ]
+    ).rename(columns=adapter.EVENTS)
+    events.to_parquet(tmp_path / adapter.EVENTS_FILE, index=False)
+    got = load_events(tmp_path, DISCOVERY)
+    assert got.loc[0, "items"] == "item 2.02, 9.01"
 
 
 def test_ear_and_threshold_by_hand(busy):
@@ -624,7 +664,8 @@ def ended(world, trade, sessions, reason, exchange):
         ("NASDAQ", "cause", 0.45),
         ("NYSE", "unknown", 0.70),
         ("NASDAQ", "unknown", 0.45),
-        (None, "bankruptcy", 0.70),  # exchange from the list of securities
+        (None, "bankruptcy", 0.45),  # empty exchange in the delist table takes the larger loss (D2)
+        ("", "cause", 0.45),
     ],
 )
 def test_delisting(world, picks, home, reason, left):
@@ -635,6 +676,10 @@ def test_delisting(world, picks, home, reason, left):
     final = price(world, trade["sid"], last, "close")
     assert new["exit_kind"] == reason
     assert new["exit_day"] == pd.Timestamp(session(last, 1))
+    assert new["exit_price"] == pytest.approx(final)  # reading 35: the last price before the loss
+    assert new["delist_loss"] == pytest.approx(1.0 - left)
+    assert new["exit_price"] * (1.0 - new["delist_loss"]) == pytest.approx(final * left)
+    assert new["received"] == pytest.approx(new["exit_shares"] * final * left)
     fee = order_cost(True, new["shares"], final * left, new["exit_day"], new["dollar_volume"], "open")[
         "total"
     ]
@@ -658,8 +703,11 @@ def test_delisting(world, picks, home, reason, left):
         held * benches.night[k] / 128_000, abs=1e-9
     )
     no_loss = run(changed.inputs(), replace(Settings(), unknown_loss=False))
-    expected = final if reason in ("takeover", "unknown") else final * left
-    assert the_trade(no_loss, trade["accession"])["exit_price"] == pytest.approx(expected)
+    unpaid = the_trade(no_loss, trade["accession"])
+    expected_loss = 0.0 if reason in ("takeover", "unknown") else 1.0 - left
+    assert unpaid["exit_price"] == pytest.approx(final)
+    assert unpaid["delist_loss"] == pytest.approx(expected_loss)
+    assert unpaid["received"] == pytest.approx(unpaid["shares"] * final * (1.0 - expected_loss))
 
 
 def test_end_of_the_data_is_no_delisting(world, picks):
@@ -1044,7 +1092,7 @@ def naive_days(world, result):
                 money = count * (last if np.isnan(closing) else closing)
                 row += [money - value - tr.exit_total, 0, *whole]
             elif final:
-                left = {"takeover": 1.0}.get(tr.exit_kind, tr.exit_price / last)
+                left = 1.0 - tr.delist_loss
                 assert left in (1.0, pytest.approx(0.70), pytest.approx(0.45))
                 row += [count * last * left - value - tr.exit_total, 0, *night]
             else:
@@ -1231,12 +1279,25 @@ def test_plain_statistics_by_hand():
     assert np.isnan(stats.monthly_profit_factor(days, np.abs(pnl)))
     assert stats.drawdown(np.array([-50.0, 100.0, -80.0]), 1000.0) == pytest.approx(80 / 1050)
     assert stats.drawdown(np.array([-100.0, 50.0]), 1000.0) == pytest.approx(0.1)  # the start is a peak
-    values = np.array([0.01, 0.03, -0.02, 0.06])
+    values = np.array([0.01, 0.03, -0.02, 0.08])
     month = np.array(["2005-01-03", "2005-01-10", "2005-02-01", "2005-02-28"], "datetime64[D]")
     got = stats.mean_by_month(values, month)
-    e = values - 0.02
-    assert got["mean"] == pytest.approx(0.02)
-    assert got["se"] == pytest.approx((((e[0] + e[1]) ** 2 + (e[2] + e[3]) ** 2) ** 0.5) / 4)
+    mean = 0.025
+    e = values - mean
+    group = np.array([e[0] + e[1], e[2] + e[3]])
+    assert group.tolist() == pytest.approx([-0.01, 0.01])
+    se = ((group**2).sum() * 2 / (2 - 1)) ** 0.5 / 4  # G/(G-1) with G = 2 (reading 38)
+    assert got["mean"] == pytest.approx(mean)
+    assert got["se"] == pytest.approx(se)
+    assert got["se"] == pytest.approx(0.005)
+    assert got["t"] == pytest.approx(mean / se)
+    half = student_t.ppf(0.975, 1) * se  # Student t with G - 1 = 1 degree of freedom
+    assert got["low95"] == pytest.approx(mean - half)
+    assert got["high95"] == pytest.approx(mean + half)
+    assert got["low95"] != pytest.approx(mean - 1.96 * se)
+    one = stats.mean_by_month(np.array([0.01, 0.03]), np.array(["2005-01-03", "2005-01-10"], "datetime64[D]"))
+    assert one["mean"] == pytest.approx(0.02)
+    assert all(np.isnan(one[k]) for k in ("se", "t", "low95", "high95"))  # G < 2
 
 
 def test_bootstrap_against_a_slow_second_version():

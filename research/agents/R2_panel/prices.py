@@ -93,7 +93,7 @@ with q as (
   from d
 ), g as (
   select *, case when rc = '' then close0
-    when act = 'vwx' then vwx when act = 's' then s when rc = 'F' then px when rc = 'X' then null
+    when act = 'vwx' then vwx when act = 's' then s when act = 'lc' then lc when act = 'pc' then px when rc = 'F' then px when rc = 'X' then null
     when only16 and abs(ln(lc / px)) < 0.5 * abs(xp) then lc
     when abs(ln(s / px)) > 0.7 then px
     when rc = 'A' and (abs(ln(s / px)) > 0.5 * abs(xp) or abs(ln(vwx / s)) < 0.02 or (vwx - s) / nullif(close0 - s, 0) not between 0 and 0.25) then vwx
@@ -118,14 +118,33 @@ with q as (
   select *, case when ln(o / py) * ln(o / ref) > 0 then least(abs(ln(o / py)), abs(ln(o / ref))) else 0 end eo from l
 ), n as (
   select *, coalesce(m0 < 600, false) early,
-    s5 >= {solid} and v5 is not null and v5 <> o and abs(ln(v5 / o)) < 0.5 * eo and eo < {omax} solid,
+    coalesce(m0 < 575, false) and (
+      (s5 >= {solid} and v5 is not null and v5 <> o and abs(ln(v5 / o)) < 0.5 * eo
+        and (eo < {omax} or (af is not null and af > 0 and abs(ln(af / py)) > 0.20)))
+      or (s5 >= {solid} and v5 is not null and v5 > 0 and v5 <> o and q5 * py >= 100000 and abs(ln(v5 / o)) <= ln(1.07))
+      or (af is not null and af > 0 and abs(ln(af / o)) <= ln(1.07))
+    ) solid,
+    coalesce(m0 < 600 and pc > 0 and v5 > 0 and af > 0
+      and abs(ln(o / pc)) > ln(1.07) and abs(ln(o / v5)) > ln(1.07) and abs(ln(o / af)) > ln(1.07)
+      and abs(ln(v5 / pc)) <= ln(1.03) and abs(ln(af / pc)) <= ln(1.03) and abs(ln(af / v5)) <= ln(1.03), false) odd_first,
     case when pc is null then ln(2) else least(greatest({olo}, case when s5 < {othin} then {ok3} else {ok} end * no), greatest({ohi}, {okh} * case when s5 < {othin} and af is null then own else no end)) end lim
   from m
+), d_fix as (
+  select *,
+    list_sort([struct_pack(k := abs(ln(x / py)), x := x) for x in [
+      case when v5 > 0 and abs(ln(v5 / o)) > 0.05 then v5 end,
+      case when r2 > 0 then r2 end
+    ] if x is not null])[1].x d_alt
+  from n
 ), z as (
-  select *, early and (eo >= lim and not solid or coalesce(wild, false)) bad, r1ok is null and rep = close1 and close1 = pc and rc <> '' carried
-  from (select *, pc >= 0.05 and abs(ln(o / pc)) >= ln({wild}) and abs(ln(o / close1)) >= ln({wild}) and abs(ln(close1 / pc)) <= ln(2) wild from n)
+  select *, early and (eo >= lim and not coalesce(solid, false) or odd_first or coalesce(wild, false)) bad,
+    r1ok is null and rep = close1 and close1 = pc and rc <> '' carried,
+    case when r1ok is not null and d_alt is not null
+      and abs(ln(r1ok / py)) > ln(1.05) and abs(ln(r1ok / d_alt)) > ln(1.03) and abs(ln(d_alt / py)) <= ln(1.15)
+      then d_alt when odd_first then af else rep end rep_final
+  from (select *, pc >= 0.05 and abs(ln(o / pc)) >= ln({wild}) and abs(ln(o / close1)) >= ln({wild}) and abs(ln(close1 / pc)) <= ln(2) wild from d_fix)
 )
-select sid, sid0, symbol, d, si, close1, case when not early or bad and carried then null when bad then rep else o end open1, rc, bad, r1ok is not null by_ten, early, o, m0, pc, gap,
+select sid, sid0, symbol, d, si, close1, case when not early or bad and carried then null when bad then rep_final else o end open1, rc, bad, r1ok is not null by_ten, early, o, m0, pc, gap,
   s5, eo, ex, no, mdv, mad, open0, close0, adj0, flags0, hi, lo, vol, dv, n, v5, af, lc, c16, vw
 from z
 """

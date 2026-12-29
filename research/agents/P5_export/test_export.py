@@ -63,6 +63,25 @@ def test_canadian_by_incorporation_not_by_seat():
     assert [c.word(i, '2010-01-04', 'common') for i in (1, 2, 3)] == ['canadian', 'common', 'canadian']
 
 
+def test_bdc_is_fund_until_withdrawal():
+    table = pd.DataFrame(
+        {
+            'cik': [1, 2],
+            'name': ['BDC A', 'BDC B'],
+            'former': ['[]', '[]'],
+            'inc': ['DE', 'DE'],
+            'seat': ['NY', 'NY'],
+            'bdc_first': ['2008-03-01', '2006-01-10'],
+            'bdc_exit_last': [None, '2012-06-01'],
+        }
+    )
+    c = words.Companies(table)
+    assert c.word(1, '2008-02-29', 'common') == 'common'
+    assert c.word(1, '2008-03-01', 'common') == 'fund'
+    assert c.word(2, '2010-01-04', 'common') == 'fund'
+    assert c.word(2, '2012-06-01', 'common') == 'common'
+
+
 def test_mode_goes_to_the_later_word():
     assert words.mode_later(['partnership', 'common']) == 'common'
     assert words.mode_later(['partnership', 'partnership', 'common']) == 'partnership'

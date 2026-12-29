@@ -457,9 +457,9 @@ SETTINGS = {
     'cost_2x': {'times': 2.0},
     'tiered': {'plan': 'tiered'},
     'spread_second': {'model': 'second'},
-    'not_up': {},
-    'unreadable': {},
-    'fake_any': {},
+    'not_up': {'slots': 10**9},
+    'unreadable': {'slots': 10**9},
+    'fake_any': {'slots': 10**9},
 }
 
 
@@ -471,7 +471,7 @@ def test_random_worlds_against_a_simulator_written_from_the_rules(tmp_path: path
     x = load(tmp_path, 2004, TWO_YEARS.last_exit)
     got = study(x, TWO_YEARS, draws=0, small=2)
     o = Plain(tmp_path, 2004, '2006-12-31')
-    real, fake = o.eligible(), o.eligible(-30)
+    real, fake = o.eligible(), o.eligible(-30, drop_overlaps=True)
     assert len(real) == got['summary']['funnel']['eligible'] > 2000
     for name, how in SETTINGS.items():
         wanted = {'not_up': ('down',), 'unreadable': ('bad',), 'fake_any': None}.get(name, ('up',))
@@ -498,7 +498,7 @@ def test_random_worlds_against_a_simulator_written_from_the_rules(tmp_path: path
             ('net', 'net'),
         ):
             np.testing.assert_allclose(t[b].to_numpy(float), mine[a].to_numpy(float), rtol=1e-9, atol=1e-9)
-        want = o.daily(done, day, 1280.0 * how.get('slots', 100))
+        want = o.daily(done, day, 1280.0 * (200 if name in ('N2_hold40', 'N3_top_fifth') else 100))
         assert want.date.tolist() == d.date.astype(str).str[:10].tolist()
         for c in ('pnl', 'E', 'X_spy', 'X_ew', 'rf'):
             np.testing.assert_allclose(d[c], want[c], rtol=0, atol=1e-9, err_msg=f'{name} {c}')

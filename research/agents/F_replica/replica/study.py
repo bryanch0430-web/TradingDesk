@@ -20,6 +20,7 @@ from .config import (
     MIN_TRADED,
     NEIGHBOURS,
     SEED,
+    UNLIMITED_SLOTS,
     Period,
     Setting,
 )
@@ -158,12 +159,19 @@ def small_accounts(m: Market, events: pd.DataFrame, p: Period, slots: int,
 
 def random_control(m: Market, u: bench.Universe, filings: pd.DataFrame, r: Run, last: int,
                    draws: int = CONTROL_DRAWS) -> dict[str, object]:
-    """For each trade another stock of the basket, same volume third, same dates, without an Item 2.02 filing
-    whose reaction session is one of the 20 sessions before entry (or the entry session itself)."""
+    """For each trade another stock of the basket, same volume third, same dates, without an Item 2.02
+    filing whose reaction session is one of the 20 sessions before entry, or one on the entry session that
+    was already public before the open (unknown acceptance time counts as public)."""
     t, s = r.trades, r.setting
     e = m.sess.exact(t.entry_date.to_numpy())
     news = filings[filings.R >= 0]
-    news_key = np.sort(news.cik.to_numpy() * STEP + news.R.to_numpy())
+    r_news = news.R.to_numpy(np.int64)
+    base = news.cik.to_numpy() * STEP
+    news_key = np.sort(base + r_news)
+    known = news.known.to_numpy(bool)
+    acc = news.acc_ns.to_numpy(np.int64)
+    public = (~known) | (acc < m.sess.open_ns[r_news])
+    open_key = np.sort((base + r_news)[public])
     rng = np.random.default_rng(SEED)
     total, used, pool = np.zeros(draws), 0, []
     month = np.searchsorted(u.ends, e, 'left') - 1
@@ -177,8 +185,9 @@ def random_control(m: Market, u: bench.Universe, filings: pd.DataFrame, r: Run, 
         third = np.searchsorted(cut, dv, 'right') == np.searchsorted(cut, t.dv60[i], 'right')
         c = s0[third & (s0 != own[i]) & (m.cik[s0] != t.cik[i])]
         k = m.cik[c] * STEP + e[i]
-        quiet = np.searchsorted(news_key, k, 'right') == np.searchsorted(news_key, k - 20, 'left')
-        c = c[quiet]
+        early = np.searchsorted(news_key, k - 1, 'right') == np.searchsorted(news_key, k - 20, 'left')
+        same_open = np.searchsorted(open_key, k, 'left') == np.searchsorted(open_key, k, 'right')
+        c = c[early & same_open]
         f = fill(m, c, np.full(len(c), e[i]), s.hold, last, s.at_close)
         dvc = dv[np.searchsorted(s0, c)]
         ok = f.ok & (whole_shares(s.position, f.p_in) >= 1)
@@ -196,46 +205,137 @@ def random_control(m: Market, u: bench.Universe, filings: pd.DataFrame, r: Run, 
             'real net % per trade': real, 'p one-sided': float((1 + np.sum(mean >= real)) / (1 + draws))}
 
 
-def jumps(m: Market, events: pd.DataFrame, filings: pd.DataFrame, spy: bench.Bench, q: float) -> pd.DataFrame:
-    """One-day moves above the same quarterly cut-off, no Item 2.02 filing within 10 sessions either side."""
+def _main_lengths(events: pd.DataFrame, q: float) -> np.ndarray:
+    """b-to-R session lengths observed in the main-rule signals, with one day as the fallback."""
+    a = above(events, replace(MAIN, quantile=q))
+    if MAIN.group == 'any':
+        s = a
+    elif MAIN.group == 'unreadable':
+        s = a[(a.kind == 'unreadable').to_numpy()]
+    else:
+        up = (a.kind == 'eps').to_numpy() & a.up.to_numpy(bool)
+        s = a[up if MAIN.group == 'up' else ~up]
+    lens = np.unique((s.R - s.b).to_numpy(np.int64))
+    lens = lens[lens > 0]
+    return lens if len(lens) else np.array([1], np.int64)
+
+
+def jumps(m: Market, events: pd.DataFrame, filings: pd.DataFrame, spy: bench.Bench, q: float,
+          lengths: np.ndarray | None = None) -> pd.DataFrame:
+    """Moves from b to R above the same quarterly cut-off, over every session length seen in main-rule
+    signals, with no Item 2.02 filing whose reaction session lies in [b - 10, R + 10]."""
     b = m.bars
     cuts = thresholds(events, q)
     cut = np.array([cuts.get(int(x), np.inf) for x in m.sess.quarter])
-    found = []
-    for lo in range(1, len(b.key), 2_000_000):                # in blocks, to keep the memory peak low
-        row = np.arange(lo, min(lo + 2_000_000, len(b.key)))
-        sid, t = b.key[row] // STEP, b.key[row] % STEP
-        k = (b.key[row] == b.key[row - 1] + 1) & m.common[sid] & (m.cik[sid] >= 0)
-        row, t = row[k], t[k]
-        move = b.close[row] * b.adj[row] / (b.close[row - 1] * b.adj[row - 1]) - 1 - spy.cc[t]
-        k = (move > cut[t]) & (move > 0) & (b.close[row - 1] >= MIN_CLOSE)
-        found.append((row[k], move[k]))
-    row, ear = (np.concatenate(x) for x in zip(*found, strict=True))
-    s, r = b.key[row] // STEP, b.key[row] % STEP
+    if lengths is None:
+        lengths = _main_lengths(events, q)
+    use = sorted({int(x) for x in np.atleast_1d(lengths) if int(x) > 0})
     news = np.sort(filings.cik.to_numpy()[filings.R >= 0] * STEP + filings.R.to_numpy()[filings.R >= 0])
-    k = m.cik[s] * STEP + r
-    quiet = np.searchsorted(news, k + 10, 'right') == np.searchsorted(news, k - 10, 'left')
-    row, ear, s, r = row[quiet], ear[quiet], s[quiet], r[quiet]
-    dv, n = b.liquidity(s, r - 1)
+    found = []
+    for length in use:
+        for lo in range(1, len(b.key), 2_000_000):            # in blocks, to keep the memory peak low
+            row = np.arange(lo, min(lo + 2_000_000, len(b.key)))
+            if length == 1:
+                ok = b.key[row] == b.key[row - 1] + 1
+                row_b, row_r = row[ok] - 1, row[ok]
+            else:
+                target = b.key[row] - length
+                pos = np.searchsorted(b.key, target)
+                good = pos < len(b.key)
+                pos_safe = np.where(good, pos, 0)
+                ok = good & (b.key[pos_safe] == target)
+                row_b, row_r = pos_safe[ok], row[ok]
+                ok = (b.key[row_b] // STEP == b.key[row_r] // STEP) if len(row_r) else np.zeros(0, bool)
+                row_b, row_r = row_b[ok], row_r[ok]
+            if not len(row_r):
+                continue
+            s = b.key[row_r] // STEP
+            r = (b.key[row_r] % STEP).astype(np.int64)
+            bs = r - length
+            keep = m.common[s] & (m.cik[s] >= 0) & (bs >= 0)
+            row_b, row_r, s, r, bs = row_b[keep], row_r[keep], s[keep], r[keep], bs[keep]
+            if not len(r):
+                continue
+            comp = np.ones(len(r))
+            for d in range(1, length + 1):
+                comp *= 1 + spy.cc[r - length + d]
+            ear = (b.close[row_r] * b.adj[row_r] / (b.close[row_b] * b.adj[row_b]) - 1
+                   - (comp - 1))
+            keep = np.isfinite(ear) & (ear > cut[r]) & (ear > 0) & (b.close[row_b] >= MIN_CLOSE)
+            if keep.any():
+                found.append((row_r[keep], row_b[keep], ear[keep], s[keep], bs[keep], r[keep]))
+    if found:
+        row_r, row_b, ear, s, bs, r = (np.concatenate(x) for x in zip(*found, strict=True))
+    else:
+        row_r = row_b = s = bs = r = np.zeros(0, np.int64)
+        ear = np.zeros(0, float)
+    news_key = m.cik[s] * STEP + r
+    low_key = m.cik[s] * STEP + np.maximum(bs - 10, 0)
+    quiet = np.searchsorted(news, news_key + 10, 'right') == np.searchsorted(news, low_key, 'left')
+    row_r, row_b, ear, s, bs, r = row_r[quiet], row_b[quiet], ear[quiet], s[quiet], bs[quiet], r[quiet]
+    dv, n = b.liquidity(s, bs)
     ok = (dv >= MIN_DOLLAR_VOLUME) & (n >= MIN_TRADED)
-    row, ear, s, r, dv = row[ok], ear[ok], s[ok], r[ok], dv[ok]
+    row_r, row_b, ear, s, bs, r, dv = row_r[ok], row_b[ok], ear[ok], s[ok], bs[ok], r[ok], dv[ok]
     day = m.sess.day[r]
-    name = pd.Series(m.sids[s]).astype(str) + '@' + pd.Series(day).astype(str)
+    name = (pd.Series(m.sids[s]).astype(str) + '@' + pd.Series(day).astype(str)
+            + '@' + pd.Series((r - bs).astype(str)))
     return pd.DataFrame({
-        'accession': name, 'cik': m.cik[s], 'sid': s, 'b': r - 1, 'R': r, 'ear': ear, 'dv60': dv,
-        'close_b': b.close[row - 1], 'kind': 'not_read', 'up': False, 'quarter': m.sess.quarter[r],
+        'accession': name, 'cik': m.cik[s], 'sid': s, 'b': bs, 'R': r, 'ear': ear, 'dv60': dv,
+        'close_b': b.close[row_b], 'kind': 'not_read', 'up': False, 'quarter': m.sess.quarter[r],
         'known': False, 'acc_ns': 0, 'filing_day': day.astype('datetime64[s]'), 'real': False})
 
 
+def _true_item_windows(m: Market, filings: pd.DataFrame, delay: int = 0,
+                       hold: int = 20) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Same company, true Item 2.02 filing dates: from the start of the true event to the planned exit."""
+    f = filings.reset_index(drop=True)
+    d = date_events(f.known.to_numpy(bool), f.acc_ns.to_numpy(np.int64), f.filing_day.to_numpy(),
+                    f.report_day.to_numpy(), m.sess)
+    b, R, k = d['b'].astype(np.int64), d['R'].astype(np.int64), d['k']
+    report = f.report_day.to_numpy().astype('datetime64[D]')
+    has_report = ~np.isnat(report)
+    report_at = m.sess.last_before(np.where(has_report, report, m.sess.day[0]))
+    start = np.where((k > 1) & has_report, np.minimum(b, np.maximum(report_at, R - 10)), b)
+    exit_ = R + 1 + delay + hold
+    ok = f.is_8k.to_numpy(bool) & (R >= 0) & (b >= 0)
+    return f.cik.to_numpy(np.int64)[ok], start[ok], exit_[ok]
+
+
+def _drop_fake_overlaps(fake: pd.DataFrame, true: tuple[np.ndarray, np.ndarray, np.ndarray],
+                        delay: int = 0, hold: int = 20) -> pd.DataFrame:
+    """Moved events whose b-to-exit window overlaps a true Item 2.02 event of the same company."""
+    if not len(fake):
+        return fake
+    tc, ts, tx = true
+    by_cik: dict[int, list[tuple[int, int]]] = {}
+    for c, a, z in zip(tc, ts, tx, strict=True):
+        by_cik.setdefault(int(c), []).append((int(a), int(z)))
+    b_fake = fake.b.to_numpy(np.int64)
+    x_fake = fake.R.to_numpy(np.int64) + 1 + delay + hold
+    c_fake = fake.cik.to_numpy(np.int64)
+    keep = np.ones(len(fake), bool)
+    for i in range(len(fake)):
+        for a, z in by_cik.get(int(c_fake[i]), ()):
+            if b_fake[i] <= z and a <= x_fake[i]:
+                keep[i] = False
+                break
+    return fake[keep].reset_index(drop=True)
+
+
 def breakeven_position(m: Market, sig: pd.DataFrame, f: Fills, s: Setting) -> float:
-    """Smallest position (USD, 5% steps) from which on the average trade has a net gain, else inf."""
+    """Smallest target position (USD, 5% steps) from which on the average executed main-rule trade has a net
+    gain per USD of target position size, else inf."""
+    pref = np.empty(len(sig), np.int64)
+    pref[np.lexsort((sig.sid.to_numpy(), sig.accession.to_numpy(str), -sig.ear))] = np.arange(len(sig))
+    take = allocate(f.e, f.x, pref, sig.cik.to_numpy(), s.slots)
+    sig, f = sig[take].reset_index(drop=True), f.pick(take)
     sizes = 50 * 1.05 ** np.arange(200)
     good = [False] * len(sizes)
     for i, size in enumerate(sizes):
         ok = whole_shares(size, f.p_in) >= 1
         if ok.any():
             c = settle(m, f.pick(ok), sig.dv60.to_numpy(float)[ok], replace(s, position=float(size)))
-            good[i] = float(np.mean(c['net'] / c['invested'])) > 0
+            good[i] = float(np.mean(c['net'] / float(size))) > 0
     bad = [i for i, g in enumerate(good) if not g]
     start = bad[-1] + 1 if bad else 0
     return float(sizes[start]) if start < len(sizes) else float('inf')
@@ -356,17 +456,22 @@ def study(x: Loaded, period: Period, draws: int = DRAWS, small: int = CONTROL_DR
                                  breakeven_position(m, sig, f, replace(MAIN, plan='tiered'))}
     tests['3 and 10 groups'] = groups(t)
     tests['4 random control'] = random_control(m, u, _dated(x, m), r, last, small)
-    tests['5 earnings not up'] = go(replace(MAIN, name='not_up', group='not_up'), required=False)
-    tests['5 earnings unreadable'] = go(replace(MAIN, name='unreadable', group='unreadable'), required=False)
+    tests['5 earnings not up'] = go(
+        replace(MAIN, name='not_up', group='not_up', slots=UNLIMITED_SLOTS), required=False)
+    tests['5 earnings unreadable'] = go(
+        replace(MAIN, name='unreadable', group='unreadable', slots=UNLIMITED_SLOTS), required=False)
     any_ = replace(MAIN, group='any')
     jump = jumps(m, events, _dated(x, m), spy, MAIN.quantile)
-    tests['6 jumps without a filing'] = go(replace(any_, name='jumps'), jump,
+    tests['6 jumps without a filing'] = go(replace(any_, name='jumps', slots=UNLIMITED_SLOTS), jump,
                                            thresholds(events, MAIN.quantile), required=False)
     fake, _ = build_events(x.filings, x.eps, m, shift=-30)
-    tests['7 fake dates, jump only'] = go(replace(any_, name='fake_any'), fake, required=False)
+    fake = _drop_fake_overlaps(fake, _true_item_windows(m, x.filings, MAIN.delay, MAIN.hold),
+                               MAIN.delay, MAIN.hold)
+    tests['7 fake dates, jump only'] = go(replace(any_, name='fake_any', slots=UNLIMITED_SLOTS), fake,
+                                          required=False)
     unread = not_read(m, fake, (MAIN,), period)
     tests['7 fake dates, with the later earnings figure (looks ahead)'] = go(
-        replace(MAIN, name='fake_up'), fake, required=False) if not len(unread) else {
+        replace(MAIN, name='fake_up', slots=UNLIMITED_SLOTS), fake, required=False) if not len(unread) else {
             'left out': f'{len(unread)} filings above the cut-off of the fake dates were never read'}
     label = np.unique(m.sic2, return_inverse=True)[1]
     ind = bench.equal_weight(m, u, last, label)
@@ -405,15 +510,40 @@ def _dated(x: Loaded, m: Market) -> pd.DataFrame:
 
 
 def _industry(m: Market, r: Run, ind: bench.Bench, ew: bench.Bench, label: np.ndarray) -> np.ndarray:
-    """Exposure to the basket of the stock's own two-digit SIC group, or the whole basket if empty."""
+    """Exposure to the equal-weight basket of the stock's own two-digit SIC peers in the basket, leaving the
+    stock itself out; when fewer than five peers are in the basket that month, the whole basket is used."""
     led = r.ledger
     code = {v: i for i, v in enumerate(m.sids)}
-    g = label[r.trades.sid.map(code).to_numpy()][led.trade]
-    unknown = m.sic2[r.trades.sid.map(code).to_numpy()][led.trade] < 0
+    trade_code = r.trades.sid.map(code).to_numpy()
+    trade_unknown = m.sic2[trade_code] < 0
+    groups = ind.groups
+    if groups is None:                                             # a plain basket passed without groups
+        g = label[trade_code][led.trade]
+        unknown = trade_unknown[led.trade]
+        out = np.zeros(m.end + 1)
+        for hours, a, b in ((BOUGHT, ind.oc, ew.oc), (HELD, ind.cc, ew.cc), (LEFT, ind.co, ew.co)):
+            k = led.hours == hours
+            t = led.t[k]
+            own = np.where(unknown[k], np.nan, a[g[k], t])
+            out += np.bincount(t, led.value[k] * np.where(np.isfinite(own), own, b[t]), m.end + 1)
+        return out / r.setting.capital
+    peer: dict[int, bench.Bench] = {}
     out = np.zeros(m.end + 1)
-    for hours, a, b in ((BOUGHT, ind.oc, ew.oc), (HELD, ind.cc, ew.cc), (LEFT, ind.co, ew.co)):
+    for hours, attr in ((BOUGHT, 'oc'), (HELD, 'cc'), (LEFT, 'co')):
         k = led.hours == hours
-        t = led.t[k]
-        own = np.where(unknown[k], np.nan, a[g[k], t])
-        out += np.bincount(t, led.value[k] * np.where(np.isfinite(own), own, b[t]), m.end + 1)
+        if not k.any():
+            continue
+        t, value, tr = led.t[k], led.value[k], led.trade[k]
+        cs = trade_code[tr]
+        valid = ~trade_unknown[tr]
+        own = np.full(len(t), np.nan)
+        for c in np.unique(cs[valid]):
+            if int(c) not in peer:
+                peer[int(c)] = groups.peer(int(c), 5)
+            arr = getattr(peer[int(c)], attr)
+            sel = valid & (cs == c)
+            own[sel] = arr[t[sel]]
+        back = getattr(ew, attr)
+        benchmark = np.where(np.isfinite(own), own, back[t])
+        out += np.bincount(t, value * benchmark, m.end + 1)
     return out / r.setting.capital

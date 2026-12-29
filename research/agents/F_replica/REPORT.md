@@ -98,3 +98,6 @@ All commands in `research/agents/F_replica`, Python of the worktree. Tests, styl
 - The Newey-West t is a little too wide on made-up markets of three years (deviation 1.18 instead of 1), so t >= 2 comes by luck more often than the tables say.
 - The test for a zero edge failed once in the first version after the made-up data had changed (2 of 12 markets with t >= 2 after costs, 1 allowed). I then widened it to 24 markets with at most 3.
 - Made-up data of `replica.fake` has no renamed securities, no spin-offs and at most one split per stock. All its securities exist from the first day, so the real run should need less memory, not more.
+
+## Reading 39 update (2026-12-29)
+Updated Section 9 definitions B1-B6 in `replica/{config,bench,study}.py` to match Reading 39 (break-even size on executed main-rule trades per target USD; test 4 random control excludes filings with R in [e-20, e-1] or R=e public before 09:30 NY; unlimited slots for tests 5, 6 and 7; test 6 searches all b-to-R lengths in main signals with [b-10, R+10] exclusion; test 7 drops moved events overlapping true Item 2.02 events; test 8 own-industry benchmark excludes the stock itself and requires >= 5 peers). Updated `tests/worlds.py` and `tests/test_attack2.py`. Verified: `pytest -W ignore` 258 passed, `ruff check .` clean.

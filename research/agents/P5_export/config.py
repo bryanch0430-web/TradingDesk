@@ -37,6 +37,14 @@ INPUTS = {
     **{f'bars_{y}': PANEL / f'bars_{y}.parquet' for y in YEARS},
     'panel_chain': PANEL / 'symbol_chain.parquet',
     'panel_sessions': PANEL / 'sessions.parquet',
+    **(
+        {
+            'cik_periods': PANEL / 'cik_periods.parquet',
+            'series_changes': PANEL / 'series_changes.csv',
+        }
+        if PANEL.name != 'panel'
+        else {}
+    ),
     'chain_final': P2 / 'symbol_chain_final.parquet',
     'filings': SEC / 'filings.parquet',
     'companies': SEC / 'companies.parquet',

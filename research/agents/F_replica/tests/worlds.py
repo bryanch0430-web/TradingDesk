@@ -288,17 +288,35 @@ class Plain:
         v, n = self.volume(sid, i)
         return v if p is not None and p >= 5 and n >= 55 and v >= 10_000_000 else None
 
-    def eligible(self, shift: int = 0) -> list[dict]:
+    def eligible(self, shift: int = 0, drop_overlaps: bool = False) -> list[dict]:
         rows = []
         for e in self.events.itertuples():
             t = None if pd.isna(e.acceptance) else e.acceptance.to_pydatetime()
             day = str(e.filing_date)[:10] if t is None else str(t.astimezone(NY).date())
             if day <= self.until:
                 rows.append((e, t, day))
-        out, family, best = [], {}, {}
+        out, family, best, true_windows = [], {}, {}, {}
         for e, t, day in rows:
             order = (t is None, 0 if t is None else t.timestamp(), e.accession)
             family.setdefault(e.cik, []).append((dt.date.fromisoformat(day), order, e.accession))
+            if drop_overlaps and e.form == '8-K':
+                if t is None:
+                    tr = next((i for i, d in enumerate(DAYS) if d > day), None)
+                    tb = max(i for i, d in enumerate(DAYS) if d <= day)
+                else:
+                    tr = next((i for i, c in enumerate(CLOSE) if c > t), None)
+                    tb = max(i for i, c in enumerate(CLOSE) if c < t)
+                rep = None if pd.isna(e.report_date) else str(e.report_date)[:10]
+                between = 0 if rep is None else sum(rep < d <= day for d in DAYS)
+                if between == 1 and rep is not None:
+                    tb = max(i for i, d in enumerate(DAYS) if d < rep)
+                if tr is not None and tb >= 0:
+                    start = tb
+                    if between > 1 and rep is not None:
+                        before = [i for i, d in enumerate(DAYS) if d < rep]
+                        if before:
+                            start = min(tb, max(before[-1], tr - 10))
+                    true_windows.setdefault(int(e.cik), []).append((start, tr + 21))
         for e, t, day in rows:
             here = (t is None, 0 if t is None else t.timestamp(), e.accession)
             earlier = False
@@ -331,6 +349,8 @@ class Plain:
             if r is None:
                 continue
             b, r, sid = b + shift, r + shift, int(e.sid)
+            if drop_overlaps and any(b <= z and a <= r + 21 for a, z in true_windows.get(int(e.cik), ())):
+                continue
             if r > self.end:
                 continue
             size = self.volume(sid, b)[0]  # two classes: the larger one

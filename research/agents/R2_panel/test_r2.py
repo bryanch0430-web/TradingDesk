@@ -234,3 +234,41 @@ def test_number_unknown_before_the_first_paper():
     q = q.sort_values(['sid', 'from_d'])
     assert q.cik.isna().tolist() == [True, False, False, True]
     assert q.to_d.iloc[0] == T('2008-01-09')
+
+
+def test_reading36_confirmed_first_trade_kept_over_large_gap():
+    """First trade before 09:35 confirmed by 5-min volume (>= $100k, <=7%) or half-hour stays regardless of gap size (AIG/APRN/OCG/PSTV)."""
+    # APRN-like: +60% gap at open, fades back to previous close by end of day
+    x = day(line(1), 50, m0=570, o=32.0, v5=31.4, q5=5e5, v30=32.2, q30=1e6, vol=5e6, dv=22.0 * 5e6, close0=20.0, lc=20.0, c16=20.0)
+    r = run(x).iloc[50]
+    assert not r.bad and r.open1 == 32.0
+    # AIG-like: -64% gap at open, massive 5-min volume within 0.5 * eo, fades back by close
+    x2 = day(line(1, px=5.0), 50, m0=570, o=1.84, v5=1.63, q5=4e7, v30=2.35, q30=8e7, vol=5e8, dv=3.1 * 5e8, close0=3.94, lc=3.94, c16=3.95)
+    r2 = run(x2).iloc[50]
+    assert not r2.bad and r2.open1 == 1.84
+
+
+def test_reading36_odd_first_print_replaced_by_half_hour():
+    """Print >7% from pc, v5, and af while those three agree within 3% is a misprint replaced by af."""
+    x = day(line(1, px=20.0, wiggle=0.0), 50, m0=570, o=21.6, v5=20.1, q5=2e4, v30=20.05, q30=1e5)
+    r = run(x).iloc[50]
+    assert r.bad and r.open1 == pytest.approx(r.af)
+
+
+def test_reading36_kind_d_misprint_in_half_hour_average():
+    """If af itself holds another misprint (>5% from pc and >3% from v5/r2 while v5/r2 is within 7% of pc), use the nearer of v5 and r2."""
+    x = day(line(1, px=20.0, wiggle=0.0), 50, m0=570, o=40.0, v5=20.0, q5=1e4, v30=22.0, q30=5e4)
+    r = run(x).iloc[50]
+    assert r.bad and r.open1 == pytest.approx(20.0, abs=0.2)
+
+
+def test_hand_close_lc_and_pc():
+    x = day(line(1, px=20.0, wiggle=0.0), 50, lc=20.5, c16=25.0, close0=25.0)
+    assert run(x, hand=[('T1', 51, 'lc')]).close1.iloc[50] == 20.5
+    assert run(x, hand=[('T1', 51, 'pc')]).close1.iloc[50] == pytest.approx(20.0)
+
+
+def test_reading36_post_0935_first_trade_not_confirmed_by_half_hour():
+    """First trade at or after 09:35 (m0 >= 575) must NOT be confirmed by the 09:35-10:00 average."""
+    x = day(line(1, px=20.0, wiggle=0.0), 50, m0=576, o=32.0, v5=np.nan, q5=0.0, v30=31.0, q30=1e5, close0=20.0, lc=20.0, c16=20.0)
+    assert run(x).bad.iloc[50]

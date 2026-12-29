@@ -1,5 +1,5 @@
 """SPY and the equal-weight basket: returns of the whole day, of the day part and of the overnight part."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -12,6 +12,7 @@ class Bench:
     cc: np.ndarray         # close to close
     oc: np.ndarray         # open to close
     co: np.ndarray         # close to open
+    groups: object | None = field(default=None, repr=False, compare=False)
 
     @staticmethod
     def of(value_open: np.ndarray, value_close: np.ndarray, before: np.ndarray) -> 'Bench':
@@ -71,10 +72,88 @@ def basket_values(m: Market, s: np.ndarray, t0: int, t1: int) -> tuple[np.ndarra
     return o.reshape(n, k), close.reshape(n, k)
 
 
+class GroupBaskets:
+    """Equal-weight group baskets, keeping the sums so that one stock can be left out of its group."""
+
+    def __init__(self, m: Market, u: Universe, last: int, label: np.ndarray) -> None:
+        self.m, self.u, self.last, self.label = m, u, last, label
+        self.g = int(label.max()) + 1
+        self._peers: dict[tuple[int, int], Bench] = {}
+        n = m.end + 1
+        self.count = np.zeros((self.g, n), np.int64)
+        self.sum_o = np.full((self.g, n), np.nan)
+        self.sum_c = np.full((self.g, n), np.nan)
+        self.before_sum = np.full((self.g, n), np.nan)
+        self.member_sets: list[list[set[int]]] = [[set() for _ in u.ends] for _ in range(self.g)]
+        for i, t0 in enumerate(u.ends):
+            t1 = min(int(u.ends[i + 1]) if i + 1 < len(u.ends) else last, last)
+            s = u.members[i]
+            if t1 <= int(t0) or not len(s):
+                continue
+            o, c = basket_values(m, s, int(t0), t1)
+            lab = label[s]
+            size = np.bincount(lab, minlength=self.g).astype(float)
+            present = size > 0
+            rows = np.flatnonzero(present)
+            if not len(rows):
+                continue
+            k = t1 - int(t0)
+            so = np.column_stack([np.bincount(lab, o[:, j], self.g)[present] for j in range(k)])
+            sc = np.column_stack([np.bincount(lab, c[:, j], self.g)[present] for j in range(k)])
+            cols = np.arange(int(t0) + 1, t1 + 1)
+            self.sum_o[np.ix_(rows, cols)] = so
+            self.sum_c[np.ix_(rows, cols)] = sc
+            self.before_sum[np.ix_(rows, cols[:1])] = size[present, None]
+            if k > 1:
+                self.before_sum[np.ix_(rows, cols[1:])] = sc[:, :-1]
+            self.count[np.ix_(rows, cols)] = np.repeat(size[present, None].astype(np.int64), k, axis=1)
+            for gid in rows:
+                self.member_sets[int(gid)][i] = set(s[lab == gid].tolist())
+
+    def inclusive(self) -> Bench:
+        q = self.count.astype(float)
+        den = np.where(q > 0, q, np.nan)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            vo, vc, before = self.sum_o / den, self.sum_c / den, self.before_sum / den
+            return Bench(vc / before - 1, vc / vo - 1, vo / before - 1, self)
+
+    def peer(self, code: int, min_peers: int = 5) -> Bench:
+        """The same basket of the code's group without that code, nan where fewer than `min_peers` remain."""
+        key = (int(code), int(min_peers))
+        if key in self._peers:
+            return self._peers[key]
+        g = int(self.label[code])
+        q = self.count[g].astype(float).copy()
+        so, sc, sb = self.sum_o[g].copy(), self.sum_c[g].copy(), self.before_sum[g].copy()
+        for i, t0 in enumerate(self.u.ends):
+            if code not in self.member_sets[g][i]:
+                continue
+            t1 = min(int(self.u.ends[i + 1]) if i + 1 < len(self.u.ends) else self.last, self.last)
+            if t1 <= int(t0):
+                continue
+            o, c = basket_values(self.m, np.array([code]), int(t0), t1)
+            sl = slice(int(t0) + 1, t1 + 1)
+            so[sl] -= o[0]
+            sc[sl] -= c[0]
+            sb[sl] -= np.r_[1.0, c[0, :-1]]
+            q[sl] -= 1.0
+        ok = q >= min_peers
+        den = np.where(ok, q, np.nan)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            vo, vc, before = so / den, sc / den, sb / den
+            out = Bench(vc / before - 1, vc / vo - 1, vo / before - 1)
+        self._peers[key] = out
+        return out
+
+
 def equal_weight(m: Market, u: Universe, last: int, group: np.ndarray | None = None) -> Bench:
     """Equal dollars at each month end, no trading until the next one. With `group` (a small whole number per
     code) the result has one line per group; a group without members in a month has nan."""
-    g = 1 if group is None else int(group.max()) + 1
+    if group is not None:
+        gb = GroupBaskets(m, u, last, group)
+        b = gb.inclusive()
+        return Bench(b.cc, b.oc, b.co, gb)
+    g = 1
     vo, vc, before = (np.full((g, m.end + 1), np.nan) for _ in range(3))
     for i, t0 in enumerate(u.ends):
         t1 = min(int(u.ends[i + 1]) if i + 1 < len(u.ends) else last, last)

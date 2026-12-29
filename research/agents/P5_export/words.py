@@ -68,6 +68,18 @@ class Companies:
             if is_partnership(n) or PARTNERSHIP.search(self.former[c].replace('"', ' , '))
         ]
         self.maybe_lp = set(lp)
+        self.bdc_first = t['bdc_first'].dropna().to_dict() if 'bdc_first' in t.columns else {}
+        self.bdc_exit = t['bdc_exit_last'].dropna().to_dict() if 'bdc_exit_last' in t.columns else {}
+
+    def is_bdc(self, cik: int, day: str) -> bool:
+        """Reading 33: elected under Investment Company Act via Form N-54A and not withdrawn via N-54C."""
+        start = self.bdc_first.get(cik)
+        if not isinstance(start, str) or day < start:
+            return False
+        end = self.bdc_exit.get(cik)
+        if isinstance(end, str) and end >= start and day >= end:
+            return False
+        return True
 
     def name_on(self, cik: int, day: str) -> str:
         return name_on(day, self.name.get(cik, ''), self.former.get(cik, '[]'))
@@ -82,6 +94,8 @@ class Companies:
         cik = int(cik)
         if cik in self.in_canada:
             return 'canadian'
+        if self.is_bdc(cik, day):
+            return 'fund'
         if cik in self.maybe_lp and is_partnership(self.name_on(cik, day)):
             return 'partnership'
         return 'common'

@@ -79,14 +79,14 @@ def table(chain: pd.DataFrame, events: pd.DataFrame, facts: Companies) -> pd.Dat
     rows = []
     for sid, g in chain.sort_values(['sid', 's0']).groupby('sid', sort=True):
         cik, words = who.cik.get(sid), []
-        for a, b, base in zip(g.s0, g.s1, g.base, strict=True):
+        for a, b, base, cp in zip(g.s0, g.s1, g.base, g['cik'] if 'cik' in g.columns else [cik] * len(g), strict=True):
             points = np.unique(np.r_[np.arange(a, b, STEP), b])
             if base != 'common':
                 words += [base or 'other'] * len(points)
                 continue
             for p in points:
-                c = cik
-                if sid in near:
+                c = cp if pd.notna(cp) else cik
+                if pd.isna(cp) and sid in near:
                     at, num = near[sid]
                     c = num[np.abs(at - p).argmin()]
                 words.append(facts.word(c, str(day[p]), base))

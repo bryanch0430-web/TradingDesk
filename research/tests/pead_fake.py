@@ -88,7 +88,14 @@ def utc(day: object, clock: str) -> pd.Timestamp:
 
 def event_table(rows: list[dict]) -> pd.DataFrame:
     """Filings from short descriptions; what is left out gets an ordinary value."""
-    usual = {"form": "8-k", "category": "common", "exchange": "NYSE", "report": pd.NaT, "accepted": pd.NaT}
+    usual = {
+        "form": "8-k",
+        "category": "common",
+        "exchange": "NYSE",
+        "items": "2.02",
+        "report": pd.NaT,
+        "accepted": pd.NaT,
+    }
     usual["dropped"] = ""
     out = pd.DataFrame([usual | row for row in rows])
     out["event_id"] = np.arange(len(out))
@@ -200,6 +207,7 @@ def _filings(rng: np.random.Generator, plan: Plan, ses: object, length: int) -> 
             "category": "common",
             "dropped": "",
             "exchange": np.where(who % 2 == 0, "NYSE", "NASDAQ"),
+            "items": "2.02",
             "accepted": accepted.as_unit("ns"),
             "filed": day.astype("datetime64[s]"),
             "report": report.astype("datetime64[s]"),

@@ -74,3 +74,10 @@ The SEC archive (1.5 GB) is compared by size and date, not hashed.
 - The strangers, right_company and known-company lists were read by me alone. The 118 unknown ends were not researched further.
 - `--panel panel2` was tried only with a copy of the present panel under another name. With the real one expect LOST HAND LINES where a series is cut anew.
 - Not checked: acceptance times against EDGAR (checked by Q3), places of incorporation on the day (SEC data are as of today), sic codes of the day.
+
+## P6 rebuild on `panel2` (2026-12-29, Reading 33 + `cik_periods.parquet`)
+- Switched `config.py` / `mapping.py` / `build.py` / `securities.py` to `data/research/panel2` and integrated `cik_periods.parquet` (splitting chain stretches at period boundaries with inclusive `s1 = searchsorted(right) - 1`, overriding `cik_zip`/`cik_master` where `cik_periods` amended or nulled the CIK).
+- Dropped 26 bar-less chain-only sids (`rc=X` placeholders in `panel2`, 0 bars missing from chain).
+- Implemented Reading 33 (`scan_sec.py` adds `bdc_exit: {'N-54C'}`, `words.py` returns `'fund'` while a company is an active BDC): 2,304 BDC filing rows across 64 companies and 86 securities reclassified from `common` to `fund` (105 rows remain `common` before election or after `N-54C` withdrawal).
+- Clean build **without `--loose`**: **0 lost hand lines**, `summary.py` exit 0, 46/46 pytest passed, `ruff` clean.
+- Two consecutive builds produced byte-for-byte identical `checksums.txt` across all 21 exported files (`events`: 312,253, `securities`: 52,269 [12,473 `common`], `delist`: 8,295, `companies`: 11,099).

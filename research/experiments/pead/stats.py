@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-from scipy.stats import norm
+from scipy.stats import norm, t
 
 from pead.market import Floats
 from pead.settings import SEED
@@ -114,7 +114,7 @@ def _interval(values: Floats) -> list[float]:
 
 
 def mean_by_month(values: Floats, entry_day: np.ndarray, weights: Floats | None = None) -> dict[str, float]:
-    """Mean with a standard error whose errors may be related within an entry month (no correction)."""
+    """Mean with a cluster standard error by entry month (G/(G-1)) and a Student t interval (reading 38)."""
     weights = np.ones(len(values)) if weights is None else weights
     whole = float(weights.sum())
     if whole == 0:
@@ -122,13 +122,17 @@ def mean_by_month(values: Floats, entry_day: np.ndarray, weights: Floats | None 
     mean = float((weights * values).sum() / whole)
     month = np.asarray(entry_day, "datetime64[M]")
     group = pd.Series(weights * (values - mean)).groupby(month).sum().to_numpy()
-    se = math.sqrt(float((group**2).sum())) / whole
+    g = len(group)
+    if g < 2:
+        return {"mean": mean, "se": math.nan, "t": math.nan, "low95": math.nan, "high95": math.nan}
+    se = math.sqrt(float((group**2).sum()) * g / (g - 1)) / whole
+    half = float(t.ppf(0.975, g - 1)) * se
     return {
         "mean": mean,
         "se": se,
         "t": _ratio(mean, se),
-        "low95": mean - 1.96 * se,
-        "high95": mean + 1.96 * se,
+        "low95": mean - half,
+        "high95": mean + half,
     }
 
 

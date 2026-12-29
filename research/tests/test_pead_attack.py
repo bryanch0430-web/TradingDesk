@@ -633,7 +633,13 @@ def half_spread(price: float, day: dt.date, volume: float, fill: str) -> float:
 
 @pytest.fixture(scope="module")
 def nasty():
-    return slow.nasty_world(8)
+    world = slow.nasty_world(8)
+    # make the delist exchange explicit so this fixture is independent of the empty-exchange rule (D2)
+    home = world.securities.set_index("sid")["exchange"]
+    exchange = world.delist["exchange"].where(
+        world.delist["exchange"].notna(), world.delist["sid"].map(home).fillna("NASDAQ")
+    )
+    return world.but(delist=world.delist.assign(exchange=exchange))
 
 
 @pytest.fixture(scope="module")

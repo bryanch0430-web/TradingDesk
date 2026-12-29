@@ -16,18 +16,22 @@ VALUE_MAX = 30.0  # largest labelled one: HLSS 2015-04-28, 25.3 (company wound u
 
 
 def factors() -> None:
-    """One factor per event: share splits as given, value days from the repaired prices."""
+    """One factor per event: share splits as given, value days from the repaired prices (reading 37)."""
+    import numpy as np
+
     c = connect()
     c.register('ev', pd.read_parquet(OUT / 'events.parquet'))
     x = c.execute(f"""
       select ev.*, p.d, p.pc, p.open1, p.o, p.af, p.close1, p.vw, p.mdv, p.mad, p.gap, p.bad
       from ev join '{(OUT / 'px_*.parquet').as_posix()}' p using (sid, si)""").df()
     assert len(x) == len(pd.read_parquet(OUT / 'events.parquet'))
-    x['first'] = x.open1.fillna(x.af).fillna(x.vw)
+    odd_val = x.value & x.af.notna() & x.open1.notna() & (x.af > 0) & (x.open1 > 0) & (np.abs(np.log(x.open1 / x.af)) > np.log(1.05))
+    x['val_open'] = np.where(odd_val, x.af, np.nan)
+    x['first'] = np.where(odd_val, x.af, x.open1.fillna(x.af).fillna(x.vw))
     s = x[x.f.notna()].assign(factor=lambda t: t.f, action='share_split')
     v = x[x.value].assign(factor=lambda t: t.pc / t['first'], action='value')
     odd = v[~v.factor.between(1.0, VALUE_MAX)]
-    print('value days', len(v), 'below 1 or above', VALUE_MAX, len(odd))
+    print('value days', len(v), 'odd first print replaced (reading 37)', int(odd_val.sum()), 'below 1 or above', VALUE_MAX, len(odd))
     print(odd[['symbol', 'd', 'pc', 'first', 'factor']].to_string())
     v = v[v.factor.between(1.0, VALUE_MAX)]
     pd.concat([s, v]).sort_values(['sid', 'si', 'action']).to_parquet(OUT / 'factors.parquet')
@@ -56,15 +60,18 @@ def rules_sql() -> str:
 
 def part(k: int) -> None:
     c = connect()
-    c.register('fac', pd.read_parquet(OUT / 'factors.parquet')[['sid', 'si', 'factor']])
+    fac = pd.read_parquet(OUT / 'factors.parquet')[['sid', 'si', 'factor', 'val_open']]
+    c.register('fac', fac)
     c.register('joins', pd.read_parquet(OUT / 'joins.parquet')[['sid', 'si']])
     pc = pd.read_parquet(OUT / 'pieces.parquet')
     c.register('cuts', pc[pc.lo > pc.groupby('sid0').lo.transform('min')][['sid0', 'lo']])
     src, out = (OUT / f'px_{k:02d}.parquet').as_posix(), (STAGE / f'part_{k:02d}.parquet').as_posix()
     c.execute(f"""
     copy (
-      with e as (select sid, si, product(factor) f from fac group by 1, 2), a as (
-        select p.*, e.f is not null ev, j.si is not null joined, u.lo is not null cut,
+      with e as (select sid, si, product(factor) f, max(val_open) val_open from fac group by 1, 2), a as (
+        select p.* replace (coalesce(e.val_open, p.open1) as open1, (p.bad or e.val_open is not null) as bad,
+                            (p.by_ten or e.val_open is not null) as by_ten),
+          e.f is not null ev, e.val_open is not null val_fixed, j.si is not null joined, u.lo is not null cut,
           product(coalesce(e.f, 1.0)) over (partition by p.sid order by p.si) adj1,
           row_number() over (partition by p.sid order by p.si) = 1 first
         from (select * from '{src}' where rc <> 'X') p left join e using (sid, si) left join joins j using (sid, si)
@@ -73,6 +80,7 @@ def part(k: int) -> None:
       select sid::int sid, sid0::int sid0, symbol, d, open1, close1, hi, lo, vol, dv, n, adj1,
         ({rules_sql()})::int flags1, open0, close0, adj0, flags0,
         case when open0 is not distinct from open1 then ''
+          when val_fixed then 'open: value day odd first print, half-hour average (reading 37)'
           when bad and open1 is null then 'open: only junk prints, no opening' when bad and not by_ten then 'open: misprint, no sound average 09:35-10:00, rest of the day'
           when bad then 'open: misprint, average 09:35-10:00 (reading 28)' when open0 is null then 'open: first trade before 10:00 (reading 28)'
           when open1 is null then 'open: no trade by 10:00' else 'open: real print instead of an average (reading 28)' end r_open,
@@ -180,12 +188,14 @@ def tables() -> None:
     c = connect()
     g = pd.read_parquet(OUT / 'removed.parquet')
     c.register('g', g[['sid']].drop_duplicates())
-    c.execute(f"""copy (select * from '{(OLD / 'excluded.parquet').as_posix()}' union all
+    c.execute(f"""copy (select * from (
+      select * from '{(OLD / 'excluded.parquet').as_posix()}' union all
       select symbol, d, dv, n, dv / vol px, 'test symbol' reason from {bars(OLD)} where sid in (select sid from g) union all
-      select symbol, d, dv, n, dv / vol px, 'no sound price' reason from '{(OUT / 'px_*.parquet').as_posix()}' where rc = 'X')
+      select symbol, d, dv, n, dv / vol px, 'no sound price' reason from '{(OUT / 'px_*.parquet').as_posix()}' where rc = 'X'
+      ) order by symbol, d, reason, dv)
       to '{(STAGE / 'excluded.parquet').as_posix()}' (format parquet, compression zstd)""")
     spikes(c)
-    c.execute(f"""copy (select * from read_parquet('{(STAGE / 'changes_????.parquet').as_posix()}'))
+    c.execute(f"""copy (select * from read_parquet('{(STAGE / 'changes_????.parquet').as_posix()}') order by sid, d, "column")
       to '{(STAGE / 'changes.parquet').as_posix()}' (format parquet, compression zstd)""")
     series_table(p, g, day)
     print('chain', len(ch), 'splits', n.action.value_counts().to_dict(), 'evidence', len(e), 'unresolved', len(u))

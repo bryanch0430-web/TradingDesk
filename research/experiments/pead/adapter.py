@@ -25,6 +25,7 @@ EVENTS = {
     "sid": "sid",
     "category": "category",
     "exchange": "exchange",
+    "items": "items",
     "accepted": "acceptance",  # UTC, with or without a time zone mark
     "filed": "filing_date",
     "report": "report_date",

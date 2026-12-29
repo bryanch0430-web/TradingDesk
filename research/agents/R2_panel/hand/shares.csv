@@ -17,7 +17,7 @@ sid0,symbol,d,share,value,why
 17035,DGLY,2012-08-24,0.125,0,1-for-8 reverse split; the filings show it (price step 1 to 11 at the open)
 27094,SRC,2013-07-18,1.9048,0,merger with Cole Credit Property Trust II: 1.9048 new shares per share
 1627,CSC,2015-11-30,1,1,spin-off of CSRA and special dividend of 10.50 dollars
-19758,CFU,2010-03-16,2.0,0,exchange-traded fund
+19758,CFU,2010-03-16,1,0,false split from bad close 26.08 the day before (T2 certain)
 14440,SZK,2012-10-05,0.25,0,ProShares reverse splits of that day
 14431,RXD,2012-10-05,0.25,0,ProShares reverse splits of that day
 22032,BIS,2012-10-05,0.25,0,ProShares reverse splits of that day
@@ -110,3 +110,31 @@ sid0,symbol,d,share,value,why
 3477,INMD,2006-06-22,1.25,0,company split
 1098,CASB,2006-05-22,1.25,0,company split
 1161,CCBN,2005-03-01,1.25,0,company split
+971,BSC,2008-03-24,1,0,false split; JPMorgan raised takeover bid (T2 certain)
+15679,PXF,2007-11-23,1,0,false split from prints near 400 (T2 certain)
+21304,BXDC,2010-02-10,1,0,false split from prints near 399 (T2 certain)
+45838,AWTM,2019-04-15,1,0,false split from one print 25.33 (T2 certain)
+19216,BGI,2008-11-28,1,0,false split from 200 shares at 20.78 (T2 certain)
+8600,SRRR,2007-03-16,1,0,false split from 200 shares at 9.12 (T2 certain)
+747,BELF.A,2016-01-14,1,0,false split from 700 shares at 9.69; BELF.B had no split (T2 certain)
+17978,EGK,2008-10-14,1,0,false split; level 4.94 before vs 5.55 after (T2 certain)
+6732,TG,2020-12-21,1,1,Tredegar special cash dividend $5.97 ex-date; not a 3-for-2 split (reading 29/37 value day)
+40203,MLPZ,2020-03-19,1,0,false reverse split during March 2020 selloff (level 5.43 before vs 4.00 after)
+12509,CYDS,2008-01-22,1,0,false reverse split in penny stock (level 0.66 before vs 0.61 after)
+1317,CHNL,2008-10-02,1,0,false reverse split in penny stock (level 0.42 before vs 0.39 after)
+12032,CAPB,2008-12-01,1,0,false reverse split in penny stock (level 0.57 before vs 0.76 after)
+5203,OVRL,2008-11-25,1,0,false reverse split in penny stock (level 0.26 before vs 0.35 after)
+8886,LIBH.B,2004-05-21,1,0,false split; LIBH.A fell 40% same day without a split
+245,AIV,2020-12-01,0.80762,0,reverse split confirmed by Yahoo (T2 certain)
+1678,CTHR,2006-01-31,1.25,0,5-for-4 stock split (public split record)
+6983,TWI,2008-08-18,1.25,0,5-for-4 stock split (public split record)
+3709,JOSB,2004-08-19,1.25,0,5-for-4 stock split (public split record)
+4051,LPHI,2007-09-28,1.25,0,5-for-4 stock split (public split record)
+1352,CINF,2004-04-28,1.05,0,5% stock dividend (IR / SEC record)
+1352,CINF,2005-04-04,1.05,0,5% stock dividend (IR / SEC record)
+3593,ITU,2008-06-10,1.25,0,25% stock bonus (SEC 20-F)
+7427,WIT,2019-03-15,1.3333333333333333,0,1-for-3 bonus issue (company release)
+676,BBD,2015-03-27,1.2,0,20% stock bonus
+676,BBD,2019-04-01,1.2,0,20% stock bonus
+1344,CIG,2009-05-14,1.25,0,25% stock dividend (SEC 20-F)
+1344,CIG,2012-05-14,1.25,0,25% stock dividend (SEC 20-F)

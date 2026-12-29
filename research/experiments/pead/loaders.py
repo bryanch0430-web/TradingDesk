@@ -209,6 +209,7 @@ def load_events(data: Path, period: Period) -> pd.DataFrame:
         category=_words(raw["category"]),
         exchange_word=_words(raw["exchange"]),
         exchange=_words(raw["exchange"]).map(adapter.EXCHANGES),
+        items=_words(raw["items"]).fillna(""),
         sid=raw["sid"].astype("Int64"),
         dropped=_words(raw["dropped"]).fillna(""),
     )
