@@ -12,7 +12,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from replica import fake
-from replica.adapter import load
+from replica.adapter import bar_files, load
 from replica.config import ClosedHoldoutError
 from replica.events import surprise
 from replica.run import check_freeze, main
@@ -218,28 +218,53 @@ def test_real_data_needs_the_word_of_the_lead(folder: pathlib.Path, tmp_path: pa
     assert not (tmp_path / 'out').exists()
 
 
-def test_every_file_must_have_the_frozen_checksum(folder: pathlib.Path, tmp_path: pathlib.Path) -> None:
-    n = len(check_freeze(folder))
-    assert n == 2 + 9
+def test_every_file_must_have_the_frozen_checksum(folder: pathlib.Path) -> None:
+    bars = bar_files(folder, 2004, 2005)
+    found, loud = check_freeze(folder, bars)
+    assert (len(found), loud) == (2 + 9, [])
     sums = folder / 'checksums.txt'
     good = sums.read_text()
-    swapped = re.sub(r'^(\S+)  (\S+)$', r'data/research/frozen/\2 \1', good, flags=re.M)
-    sums.write_text(swapped)                                                # file name first, with a path
-    assert len(check_freeze(folder)) == n
     sums.write_text(good.replace('  spy.json', '  other.json'))
     with pytest.raises(SystemExit, match=r'not in checksums\.txt, or changed since: spy\.json'):
-        main(['--input', str(folder), '--out', str(tmp_path / 'out')])
-    sums.write_text(good + '0' * 64 + '  bars_2006.parquet\n')
-    with pytest.raises(SystemExit, match=r'not in the folder: .*bars_2006'):
-        check_freeze(folder)
+        check_freeze(folder, bars)
     sums.write_text(good)
     with open(folder / 'spread.csv', 'a') as h:
         h.write('\n')
     with pytest.raises(SystemExit, match=r'changed since: spread\.csv'):
-        check_freeze(folder)
+        check_freeze(folder, bars)
     (folder / 'eps.parquet').unlink()
     with pytest.raises(SystemExit, match=r'not in the frozen folder: eps\.parquet'):
-        check_freeze(folder)
+        check_freeze(folder, bars)
+
+
+def test_the_lines_of_checksums_txt(folder: pathlib.Path) -> None:
+    """The format page: SHA-256, two spaces, file name. Anything else, or a second line for a file: stop."""
+    bars, sums = bar_files(folder, 2004, 2005), folder / 'checksums.txt'
+    good = sums.read_text()
+    for bad in (re.sub(r'^(\S+)  (\S+)$', r'\2  \1', good, flags=re.M), good.replace('  ', ' '),
+                good.replace('  ', ' *'), '# made on Monday\n' + good, good[1:]):
+        sums.write_text(bad)
+        with pytest.raises(SystemExit, match=r'checksums\.txt, line 1: it must be a SHA-256, two spaces'):
+            check_freeze(folder, bars)
+    sums.write_text('\ufeff' + good.replace('\n', '\r\n') + '\r\n', encoding='utf-8', newline='')
+    assert len(check_freeze(folder, bars)[0]) == 2 + 9                      # as Windows programs may write it
+    sums.write_text(good + '0' * 64 + '  eps.parquet\n')
+    with pytest.raises(SystemExit, match=r'two lines for eps\.parquet'):
+        check_freeze(folder, bars)
+
+
+def test_price_files_of_other_years_are_not_hashed(folder: pathlib.Path) -> None:
+    """Section 12a, reading 34. Of files that are not read only the names are compared with checksums.txt."""
+    (folder / 'bars_2004.parquet').write_bytes(b'junk with the wrong sum')  # before the years needed
+    (folder / 'bars_2006.parquet').write_bytes(b'junk without a line')      # after them
+    sums = folder / 'checksums.txt'
+    sums.write_text(sums.read_text() + '0' * 64 + '  bars_2007.parquet\n')
+    found, loud = check_freeze(folder, bar_files(folder, 2005, 2005))
+    assert [n for n in found if n.startswith('bars')] == ['bars_2005.parquet']
+    assert loud == ["files without a line in checksums.txt, not opened: ['bars_2006.parquet']",
+                    "files of checksums.txt that are not in the folder, not opened: ['bars_2007.parquet']"]
+    with pytest.raises(SystemExit, match=r'changed since: bars_2004\.parquet'):
+        check_freeze(folder, bar_files(folder, 2004, 2005))
 
 
 def test_validation_needs_the_committed_verdict_and_there_is_no_holdout(folder: pathlib.Path,
@@ -390,8 +415,12 @@ def test_is_common_and_category_must_agree(folder: pathlib.Path) -> None:
     put(folder / 'securities.parquet', 'is_common', False, row)
     with pytest.raises(ValueError, match='do not agree in 1 rows'):
         load(folder, 2004, END)
-    put(folder / 'securities.parquet', 'exchange', '', row)            # not listed: out in either reading
-    assert int(sec.sid[row]) not in load(folder, 2004, END).market.sids[load(folder, 2004, END).market.common]
+    put(folder / 'securities.parquet', 'exchange', '', row)            # no exchange: the rule still holds
+    with pytest.raises(ValueError, match='do not agree in 1 rows'):
+        load(folder, 2004, END)
+    put(folder / 'securities.parquet', 'is_common', True, row)         # a common stock, but not in the basket
+    m = load(folder, 2004, END).market
+    assert int(sec.sid[row]) not in m.sids[m.common]
 
 
 def test_a_gap_among_whole_numbers_does_not_lose_every_security(folder: pathlib.Path) -> None:
@@ -415,6 +444,8 @@ def test_command_line_as_on_real_data(tmp_path: pathlib.Path, period: str) -> No
     d = tmp_path / 'in'
     fake.write(d, fake.Plan(stocks=330, first=first, last=last, drift=0.05, seed=5))
     (d / 'MADE_UP').unlink()
+    for y in {first - 1, min(last + 1, 2020)} - {last}:                     # nobody may open these two
+        (d / f'bars_{y}.parquet').write_bytes(b'junk')
     head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=pathlib.Path(__file__).parent, check=True,
                           capture_output=True, text=True).stdout.strip()
     (tmp_path / 'verdict').write_text(f'{head} PASS')

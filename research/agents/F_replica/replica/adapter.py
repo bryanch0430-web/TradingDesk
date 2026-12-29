@@ -22,7 +22,6 @@ from .config import (
     FIRST_CLOSED_DAY,
     HAIRCUT_NASDAQ,
     HAIRCUT_OTHER,
-    MISSING_NOT_ENDED,
     ClosedHoldoutError,
 )
 from .costs import SpreadTable
@@ -167,7 +166,7 @@ def read_securities(path: pathlib.Path) -> pd.DataFrame:
                         'exchange': exchange.to_numpy(),
                         'common': ((category == 'common') & (exchange != '')).to_numpy()},
                        index=numbers(s.sid))
-    clash = (s.is_common.fillna(False).astype(bool) != (category == 'common')) & (exchange != '')
+    clash = s.is_common.fillna(False).astype(bool) != (category == 'common')
     if clash.any():
         raise ValueError(f'securities.parquet: is_common and category do not agree in {int(clash.sum())} '
                          'rows, '
@@ -177,16 +176,16 @@ def read_securities(path: pathlib.Path) -> pd.DataFrame:
     return out
 
 
-def bar_files(folder: pathlib.Path, first_year: int, last_year: int) -> tuple[list[pathlib.Path],
-                                                                              list[pathlib.Path]]:
-    """Files of the years needed, and the later ones."""
+def bar_files(folder: pathlib.Path, first_year: int, last_year: int) -> list[pathlib.Path]:
+    """The price files of the years needed. Of the others only the names are seen; nothing opens them, not
+    even for a hash (section 12a, reading 34)."""
     files = {int(f.stem.split('_')[1]): f for f in folder.glob('bars_*.parquet')}
     if any(y >= 2021 for y in files):
         raise ClosedHoldoutError('the frozen folder holds a price file of 2021 or later')
     use = [files[y] for y in range(first_year, last_year + 1) if y in files]
     if len(use) != last_year - first_year + 1:
         raise FileNotFoundError(f'price files missing between {first_year} and {last_year}')
-    return use, [files[y] for y in sorted(files) if y > last_year]
+    return use
 
 
 def check_symbols(files: list[pathlib.Path]) -> int:
@@ -206,32 +205,31 @@ def check_symbols(files: list[pathlib.Path]) -> int:
 
 
 def read_bars(files: list[pathlib.Path], sess: Sessions, until: np.datetime64,
-              sids: np.ndarray) -> tuple[np.ndarray, Bars, np.ndarray, int]:
+              sids: np.ndarray) -> tuple[np.ndarray, Bars, int]:
     """Bars of the wanted securities up to `until`. Every row goes straight to its final place, so nothing
-    has to be sorted or copied as a whole. Returns the numbers that have bars, the bars, which of them have
-    more bars after `until` in the last file, and how many bars were on days without a session."""
-    def rows(f: pathlib.Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    has to be sorted or copied as a whole. Returns the numbers that have bars, the bars, and how many bars
+    were on days without a session."""
+    def rows(f: pathlib.Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         t = pq.read_table(f, columns=['sid', 'd'])
         sid = t['sid'].to_numpy()
         code = np.minimum(np.searchsorted(sids, sid), len(sids) - 1)
         code = np.where(sids[code] == sid, code, -1)
         day = pc.cast(t['d'], 'date32').to_numpy().astype('datetime64[D]')
         refuse_closed(day, f.name)
-        return code, day, sess.exact(day), (code >= 0) & (day <= until)
+        return code, sess.exact(day), (code >= 0) & (day <= until)
 
-    count, later, dropped = np.zeros(len(sids), np.int64), np.zeros(len(sids), bool), 0
+    count, dropped = np.zeros(len(sids), np.int64), 0
     for f in files:
-        code, day, i, ok = rows(f)
+        code, i, ok = rows(f)
         count += np.bincount(code[ok & (i >= 0)], minlength=len(sids))
         dropped += int(np.sum(ok & (i < 0)))
-        later[code[(code >= 0) & (day > until)]] = True
     have = count > 0
     number = np.cumsum(have) - 1
     free = np.r_[0, np.cumsum(count)[:-1]].astype(np.int64)
     n = int(count.sum())
     key, values = np.empty(n, np.int64), {c: np.empty(n) for c in ('open_ok', 'close_ok', 'adj', 'dv')}
     for f in files:
-        code, _, i, ok = rows(f)
+        code, i, ok = rows(f)
         pick = np.flatnonzero(ok & (i >= 0))
         k = number[code[pick]] * STEP + i[pick]
         pick, k = (x[np.argsort(k, kind='stable')] for x in (pick, k))
@@ -249,7 +247,7 @@ def read_bars(files: list[pathlib.Path], sess: Sessions, until: np.datetime64,
             # whole hundredths of a cent: 12.80 may be stored as 12.80000019, and 1280 / 12.80 is 100 shares
             out[place] = np.round(v, 4) if name in ('open_ok', 'close_ok') else v
     bars = Bars.of_sorted(key, values['open_ok'], values['close_ok'], values['adj'], values['dv'])
-    return sids[have], bars, later[have], dropped
+    return sids[have], bars, dropped
 
 
 def split_direction(b: Bars) -> dict[str, int]:
@@ -363,27 +361,14 @@ def series_ends(folder: pathlib.Path, sess: Sessions, sids: np.ndarray, info: pd
     return last, haircut, no_reason, loud
 
 
-def silent_series(later_files: list[pathlib.Path], sess: Sessions, sids: np.ndarray, symbol: np.ndarray,
-                  exchange: pd.Series, quiet: np.ndarray, later: np.ndarray,
+def silent_series(sess: Sessions, sids: np.ndarray, info: pd.DataFrame, code: np.ndarray,
                   final: np.ndarray) -> pd.DataFrame:
-    """Series whose bars stop before the end of the period although delist.parquet has no row for them.
-
-    halted : there are bars of the same security after the period (section 12a, reading 19). For this the
-             column `sid` of the later price files is read, and nothing else of them.
-    gap    : reading 27, missing data (GOOGL).
-    ended  : no bar ever again: an end without a known reason (reading 10). The table should have had it.
-    """
-    code = np.flatnonzero(quiet)
-    again = later[code].copy()
-    if (~again).any():
-        want = pa.array(sids[code[~again]])
-        for f in later_files:
-            t = pq.read_table(f, columns=['sid'], filters=pc.field('sid').isin(want))
-            again |= np.isin(sids[code], t['sid'].to_numpy())
-    gap = np.isin(symbol[code], sorted(MISSING_NOT_ENDED))
-    what = np.where(again, 'halted', np.where(gap, 'gap', 'ended'))
-    return pd.DataFrame({'sid': sids[code], 'symbol': symbol[code], 'exchange': exchange.to_numpy()[code],
-                         'last_bar': sess.day[final[code]], 'taken_as': what, 'code': code})
+    """The series `code`, whose bars stop before the end of the period although delist.parquet has no row for
+    them. Only that file tells an end (section 12a, reading 34): they keep their last price and lose nothing,
+    and nobody looks into a later price file to see whether they trade again."""
+    return pd.DataFrame({'sid': sids[code], 'symbol': info.symbol.fillna('').to_numpy()[code],
+                         'exchange': info.exchange.fillna('').to_numpy()[code],
+                         'last_bar': sess.day[final[code]], 'code': code})
 
 
 def load(folder: pathlib.Path, first_year: int, until: np.datetime64) -> Loaded:
@@ -392,12 +377,12 @@ def load(folder: pathlib.Path, first_year: int, until: np.datetime64) -> Loaded:
         raise ClosedHoldoutError('2021 and later is closed')
     pa.set_cpu_count(4)
     sess = nyse()
-    files, later_files = bar_files(folder, first_year, int(str(until)[:4]))
+    files = bar_files(folder, first_year, int(str(until)[:4]))
     filings, notes, loud = read_filings(folder / 'events.parquet', until)
     info = read_securities(folder / 'securities.parquet')
     spy_sid = check_symbols(files)
     wanted = np.unique(np.r_[info.index[info.common], filings.number[filings.allowed], spy_sid])
-    sids, bars, later, dropped = read_bars(files, sess, until, wanted)
+    sids, bars, dropped = read_bars(files, sess, until, wanted)
     spy, end = int(np.searchsorted(sids, spy_sid)), int(sess.last_on_or_before(until))
     info = info.reindex(sids)
     filings['sid'] = pd.Index(sids).get_indexer(filings.number)
@@ -408,16 +393,10 @@ def load(folder: pathlib.Path, first_year: int, until: np.datetime64) -> Loaded:
     last, haircut, no_reason, more = series_ends(folder, sess, sids, info, final, end)
     loud += more
     quiet = (last == NEVER) & (final < end) & (np.arange(len(sids)) != spy)
-    exchange = info.exchange.fillna('')
-    silent = silent_series(later_files, sess, sids, info.symbol.fillna('').to_numpy(), exchange, quiet, later,
-                           final)
-    ended = silent.code[silent.taken_as == 'ended'].to_numpy()
-    last[ended], no_reason[ended], haircut[ended] = final[ended], True, loss(exchange)[ended]
+    silent = silent_series(sess, sids, info, np.flatnonzero(quiet), final)
     if len(silent):
-        n = silent.taken_as.value_counts().to_dict()
         loud.append(f'{len(silent)} series stop before the end of the period and have no row in '
-                    f'delist.parquet: {n}. '
-                    '"ended" costs 30% or 55%; all of them are in series_without_end_row.csv')
+                    'delist.parquet: held at the last price, no loss. List: series_without_end_row.csv')
     c = table(folder / 'companies.parquet', ('cik', 'sic')).drop_duplicates('cik').set_index('cik').sic
     cik = info.cik.fillna(-1).to_numpy(np.int64)
     sic = pd.to_numeric(c.reindex(cik), errors='coerce').fillna(-100).to_numpy()
@@ -429,8 +408,7 @@ def load(folder: pathlib.Path, first_year: int, until: np.datetime64) -> Loaded:
     notes |= {'securities loaded': len(sids), 'bars loaded': len(bars.key), 'splits': split_direction(bars),
               'bars on days that are not sessions': dropped,
               'filings of a security without a single bar in the loaded years': lost,
-              'series that end in the loaded years': int(np.sum(last <= end)),
-              'series without a row in delist.parquet': silent.taken_as.value_counts().to_dict()}
+              'series that end in the loaded years': int(np.sum(last <= end))}
     return Loaded(m, filings.drop(columns='number'), eps, notes, loud, silent,
                   read_spy_dividends(folder / 'spy.json', sess),
                   read_factors(folder / 'factors.parquet', sess))

@@ -52,10 +52,10 @@ def main(source: pathlib.Path, result: pathlib.Path) -> None:
         for t in some:
             n, p, n1, p1, dv = (float(t[k]) for k in ('shares', 'entry_price', 'shares_out', 'exit_price',
                                                       'dv60'))
-            out = t['exit_kind'] == 'period_end' or (close and t['exit_kind'] == 'sold')
-            c = fee(n, p, False, plan, close) + fee(n1, p1, True, plan, out)
+            p1 *= 1 - float(t['delist_loss'])
+            c = fee(n, p, False, plan, close) + fee(n1, p1, True, plan, close)
             c += n * p * half_spread(grid['main', t['entry_date'][:4]], dv, p, close) / 1e4
-            c += n1 * p1 * half_spread(grid['main', t['exit_date'][:4]], dv, p1, out) / 1e4
+            c += n1 * p1 * half_spread(grid['main', t['exit_date'][:4]], dv, p1, close) / 1e4
             worst = max(worst, abs(mult * c - float(t['cost'])))
         print(f'{name}: {len(some)} trades, largest difference in cost {worst:.1e} USD')
 

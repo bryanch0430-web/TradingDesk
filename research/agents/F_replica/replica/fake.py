@@ -125,7 +125,7 @@ def block(p: Plan, rng: np.random.Generator, sess: Sessions, t0: int, market: np
     trades[np.setdiff1d(np.arange(k), leaves), -1] = True        # nobody else stops before the end
     size = p.volume * np.exp(rng.normal(0, 1.0, k))[:, None] * np.exp(rng.normal(0, .35, (k, n)))
     close, opening = np.round(np.exp(path) / adj, 4), np.round(np.exp(path - day) / adj, 4)
-    opening[rng.random((k, n)) < 0.001] = np.nan                 # no price by 09:35
+    opening[rng.random((k, n)) < 0.001] = np.nan                 # no trade by 10:00
     for y, f in files.items():
         c = np.flatnonzero(year == y)
         a, b = np.nonzero(trades[:, c])

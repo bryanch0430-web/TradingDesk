@@ -1,0 +1,395 @@
+symbol,d,verdict,why
+FMTI,2004-04-06,news,5 times the normal dollar volume; 384 minutes with trades
+OSIP,2004-04-26,news,102 times the normal dollar volume; 390 minutes with trades
+PHRM,2004-05-20,news,39 times the normal dollar volume; 389 minutes with trades
+NCRX,2004-05-24,news,40 times the normal dollar volume; 388 minutes with trades
+CYBX,2004-06-16,news,85 times the normal dollar volume; 390 minutes with trades
+RIO.PR,2004-09-07,repaired,missed split
+MAXM,2004-09-20,news,7 times the normal dollar volume; 377 minutes with trades
+AGIX,2004-09-28,news,62 times the normal dollar volume; 390 minutes with trades
+ELN,2005-02-28,news,18 times the normal dollar volume; 390 minutes with trades
+CTIC,2005-03-07,news,6 times the normal dollar volume; 390 minutes with trades
+ELN,2005-03-31,news,3 times the normal dollar volume; 390 minutes with trades
+MATK,2005-04-28,news,28 times the normal dollar volume; 390 minutes with trades
+ABRX,2005-05-19,news,33 times the normal dollar volume; 232 minutes with trades
+PANC,2005-08-22,news,52 times the normal dollar volume; 390 minutes with trades
+CYPB,2005-09-29,news,16 times the normal dollar volume; 390 minutes with trades
+NABI,2005-11-01,news,17 times the normal dollar volume; 390 minutes with trades
+RIGL,2005-12-01,news,19 times the normal dollar volume; 390 minutes with trades
+RMKR.D,2005-12-19,repaired,junk close on the day before
+RHEO,2006-02-03,news,9 times the normal dollar volume; 390 minutes with trades
+PXT,2006-02-17,news,25 times the normal dollar volume; 390 minutes with trades
+ENCY,2006-03-27,news,21 times the normal dollar volume; 390 minutes with trades
+DOVP,2006-04-25,news,8 times the normal dollar volume; 388 minutes with trades
+NBIX,2006-05-16,news,20 times the normal dollar volume; 390 minutes with trades
+RIO.PR,2006-06-07,repaired,missed split
+POZN,2006-06-09,news,20 times the normal dollar volume; 330 minutes with trades
+SCT,2006-07-31,news,20 times the normal dollar volume; 389 minutes with trades
+KCI,2006-08-04,news,7 times the normal dollar volume; 387 minutes with trades
+ADLR,2006-09-05,news,37 times the normal dollar volume; 390 minutes with trades
+RNVS,2006-10-26,news,24 times the normal dollar volume; 390 minutes with trades
+NUVO,2006-12-11,news,33 times the normal dollar volume; 390 minutes with trades
+NFLD,2006-12-20,news,5 times the normal dollar volume; 389 minutes with trades
+TELK,2006-12-26,news,9 times the normal dollar volume; 389 minutes with trades
+ONXX,2007-02-12,news,103 times the normal dollar volume; 390 minutes with trades
+NEW,2007-03-05,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+LEND,2007-03-13,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+AGIX,2007-03-19,news,3 times the normal dollar volume; 389 minutes with trades
+DNDN,2007-03-30,news,94 times the normal dollar volume; 390 minutes with trades
+ADLR,2007-04-10,news,6 times the normal dollar volume; 383 minutes with trades
+DNDN,2007-05-09,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+AQNT,2007-05-18,news,52 times the normal dollar volume; 390 minutes with trades
+CYPB,2007-05-23,news,73 times the normal dollar volume; 390 minutes with trades
+AHM,2007-07-31,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+POZN,2007-08-02,news,8 times the normal dollar volume; 389 minutes with trades
+ZYYZ.Z,2007-08-13,repaired,test symbol; line removed
+RIO.PR,2007-09-13,repaired,missed split
+WCG,2007-10-25,news,33 times the normal dollar volume; 329 minutes with trades
+NBIX,2007-12-13,news,7 times the normal dollar volume; 389 minutes with trades
+MGI,2008-01-15,news,6 times the normal dollar volume; 390 minutes with trades
+ABK,2008-01-23,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+SIRF,2008-02-05,news,9 times the normal dollar volume; 390 minutes with trades
+RHD,2008-02-28,news,8 times the normal dollar volume; 390 minutes with trades
+DBD,2008-03-03,news,40 times the normal dollar volume; 390 minutes with trades
+KERX,2008-03-10,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+PGNX,2008-03-12,news,12 times the normal dollar volume; 389 minutes with trades
+BSC,2008-03-17,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+MF,2008-03-17,news,12 times the normal dollar volume; 386 minutes with trades
+ACWX,2008-04-01,repaired,junk close on the day before
+BPOP.P,2008-06-03,repaired,junk close on the day before
+ZYYZ.Z,2008-06-30,repaired,test symbol; line removed
+ROH,2008-07-10,news,29 times the normal dollar volume; 390 minutes with trades
+FNM,2008-07-11,news,rescue or failure of the issuer
+FRE,2008-07-11,news,rescue or failure of the issuer
+AGO,2008-07-22,news,6 times the normal dollar volume; 390 minutes with trades
+PHLY,2008-07-23,news,37 times the normal dollar volume; 389 minutes with trades
+CROX,2008-07-25,news,4 times the normal dollar volume; 386 minutes with trades
+FNM,2008-09-08,news,rescue or failure of the issuer
+FNM.PRS,2008-09-08,news,rescue or failure of the issuer
+FNM.PRT,2008-09-08,news,rescue or failure of the issuer
+FRE.PRZ,2008-09-08,news,rescue or failure of the issuer
+PDGI,2008-09-12,news,10 times the normal dollar volume; 384 minutes with trades
+LEH.PRJ,2008-09-15,news,rescue or failure of the issuer
+ABK,2008-09-19,news,bank crisis of autumn 2008
+MTG,2008-09-19,news,bank crisis of autumn 2008
+WB,2008-09-19,news,bank crisis of autumn 2008
+PAGG,2008-09-22,repaired,junk close on the day before
+SOV,2008-09-29,news,bank crisis of autumn 2008
+WB,2008-09-29,news,bank crisis of autumn 2008
+GGP,2008-10-02,news,bank crisis of autumn 2008
+UBD,2008-10-02,repaired,junk close on the day before
+WB.PRS,2008-10-03,news,6 times the normal dollar volume; 362 minutes with trades
+WB.PRT,2008-10-03,news,bank crisis of autumn 2008
+XL,2008-10-09,news,bank crisis of autumn 2008
+CNB,2008-10-23,news,bank crisis of autumn 2008
+GJP,2008-10-24,repaired,junk close on the day before
+SVNT,2008-10-27,news,bank crisis of autumn 2008
+LVS,2008-10-29,news,bank crisis of autumn 2008
+HIG,2008-10-30,news,bank crisis of autumn 2008
+AMAG,2008-11-13,news,14 times the normal dollar volume; 390 minutes with trades
+WCG,2008-11-13,news,9 times the normal dollar volume; 390 minutes with trades
+MNT,2008-12-01,news,123 times the normal dollar volume; 377 minutes with trades
+SAY,2008-12-16,news,19 times the normal dollar volume; 390 minutes with trades
+GDLX.V,2008-12-26,repaired,junk close on the day before
+SAY,2009-01-07,news,fraud confessed; last trades before the halt (hand/closes.csv)
+STT,2009-01-20,news,8 times the normal dollar volume; 390 minutes with trades
+VPHM,2009-02-09,news,7 times the normal dollar volume; 375 minutes with trades
+DNDN,2009-04-14,news,92 times the normal dollar volume; 390 minutes with trades
+TZG,2009-04-17,repaired,junk close on the day before
+DNDN,2009-04-28,news,5 times the normal dollar volume; 238 minutes with trades
+DNDN,2009-04-29,news,8 times the normal dollar volume; 390 minutes with trades
+SQNM,2009-04-30,news,17 times the normal dollar volume; 390 minutes with trades
+NEP,2009-06-16,repaired,junk close on the day before
+BEJ,2009-06-17,repaired,junk close on the day before
+MBL,2009-06-24,repaired,junk close on the day before
+MEDX,2009-07-23,news,70 times the normal dollar volume; 388 minutes with trades
+HURN,2009-08-03,news,36 times the normal dollar volume; 390 minutes with trades
+AIG,2009-08-05,news,19 times the normal dollar volume; 390 minutes with trades
+SYP,2009-08-10,repaired,junk close on the day before
+ACAD,2009-09-01,news,11 times the normal dollar volume; 384 minutes with trades
+PER,2009-09-21,news,339 times the normal dollar volume; 388 minutes with trades
+PARD,2009-11-16,news,8 times the normal dollar volume; 379 minutes with trades
+SPMD,2010-01-05,unclear,second day of a line with junk prints on its first day; hardly any trades; the volume median is false
+UNIS,2010-02-17,unclear,second day of a line with junk prints on its first day; hardly any trades; the volume median is false
+MDVN,2010-03-03,news,19 times the normal dollar volume; 390 minutes with trades
+TIVO,2010-03-04,news,71 times the normal dollar volume; 388 minutes with trades
+ITMN,2010-03-05,news,34 times the normal dollar volume; 390 minutes with trades
+ITMN,2010-03-10,news,28 times the normal dollar volume; 390 minutes with trades
+ITMN,2010-05-05,news,7 times the normal dollar volume; 390 minutes with trades
+EROC.W,2010-07-12,repaired,junk close on the day before
+VVUS,2010-07-16,news,4 times the normal dollar volume; 390 minutes with trades
+AMLN,2010-10-20,news,12 times the normal dollar volume; 390 minutes with trades
+MELA,2010-11-16,news,7 times the normal dollar volume; 384 minutes with trades
+ITMN,2010-12-17,news,148 times the normal dollar volume; 390 minutes with trades
+OREX,2011-02-01,news,24 times the normal dollar volume; 390 minutes with trades
+NSM,2011-04-05,news,52 times the normal dollar volume; 389 minutes with trades
+AMSC,2011-04-06,news,25 times the normal dollar volume; 390 minutes with trades
+XNPT,2011-04-07,news,30 times the normal dollar volume; 390 minutes with trades
+AMRN,2011-04-18,news,59 times the normal dollar volume; 390 minutes with trades
+HNZ.PR,2011-04-26,repaired,junk close on the day before
+PBI.PR,2011-04-26,repaired,junk close on the day before
+HRBN,2011-06-16,news,6 times the normal dollar volume; 381 minutes with trades
+HRBN,2011-06-20,news,7 times the normal dollar volume; 390 minutes with trades
+HK,2011-07-15,news,67 times the normal dollar volume; 390 minutes with trades
+DNDN,2011-08-04,news,8 times the normal dollar volume; 390 minutes with trades
+LNG,2011-10-26,news,24 times the normal dollar volume; 390 minutes with trades
+MDVN,2011-11-03,news,69 times the normal dollar volume; 390 minutes with trades
+CARV.D,2011-11-08,repaired,junk close on the day before
+TRGT,2011-11-08,news,15 times the normal dollar volume; 389 minutes with trades
+RMBS,2011-11-16,news,6 times the normal dollar volume; 247 minutes with trades
+VRUS,2011-11-21,news,27 times the normal dollar volume; 390 minutes with trades
+DFG,2011-12-21,news,112 times the normal dollar volume; 390 minutes with trades
+INHX,2012-01-09,news,29 times the normal dollar volume; 390 minutes with trades
+VVUS,2012-02-23,news,43 times the normal dollar volume; 390 minutes with trades
+HGSI,2012-04-19,news,47 times the normal dollar volume; 390 minutes with trades
+BKS,2012-04-30,news,44 times the normal dollar volume; 390 minutes with trades
+MITK,2012-05-03,news,4 times the normal dollar volume; 384 minutes with trades
+ANDA,2012-05-14,repaired,junk close on the day before
+END,2012-05-31,news,13 times the normal dollar volume; 293 minutes with trades
+GDOT,2012-07-27,news,29 times the normal dollar volume; 390 minutes with trades
+SHAW,2012-07-30,news,65 times the normal dollar volume; 390 minutes with trades
+HALO,2012-08-02,news,8 times the normal dollar volume; 379 minutes with trades
+KCG,2012-08-02,news,34 times the normal dollar volume; 390 minutes with trades
+QCOR,2012-09-19,news,34 times the normal dollar volume; 305 minutes with trades
+PPHM,2012-09-24,news,4 times the normal dollar volume; 389 minutes with trades
+SRPT,2012-10-03,news,45 times the normal dollar volume; 390 minutes with trades
+MMR,2012-12-05,news,34 times the normal dollar volume; 390 minutes with trades
+CLSN,2013-01-31,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+AFFY,2013-02-25,news,10 times the normal dollar volume; 390 minutes with trades
+CRMB.U,2013-03-25,repaired,junk close on the day before
+ZIOP,2013-03-26,news,5 times the normal dollar volume; 381 minutes with trades
+AVEO,2013-05-02,news,5 times the normal dollar volume; 157 minutes with trades
+EBIX,2013-06-20,news,29 times the normal dollar volume; 390 minutes with trades
+LEAP,2013-07-15,news,46 times the normal dollar volume; 386 minutes with trades
+SRC,2013-07-18,repaired,missed exchange ratio
+MAKO,2013-09-25,news,97 times the normal dollar volume; 390 minutes with trades
+ACHN,2013-09-30,news,15 times the normal dollar volume; 390 minutes with trades
+ARIA,2013-10-09,news,8 times the normal dollar volume; 374 minutes with trades
+AMRN,2013-10-17,news,4 times the normal dollar volume; 385 minutes with trades
+SRPT,2013-11-12,news,8 times the normal dollar volume; 390 minutes with trades
+VNDA,2013-11-12,news,33 times the normal dollar volume; 390 minutes with trades
+ICPT,2014-01-09,news,107 times the normal dollar volume; 388 minutes with trades
+ITMN,2014-02-25,news,72 times the normal dollar volume; 390 minutes with trades
+PLUG,2014-03-11,news,19 times the normal dollar volume; 390 minutes with trades
+ECYT,2014-03-21,news,42 times the normal dollar volume; 387 minutes with trades
+PRAN,2014-03-31,news,6 times the normal dollar volume; 369 minutes with trades
+SRPT,2014-04-21,news,17 times the normal dollar volume; 389 minutes with trades
+CYTK,2014-04-25,news,7 times the normal dollar volume; 386 minutes with trades
+ECYT,2014-05-02,news,5 times the normal dollar volume; 387 minutes with trades
+MM,2014-05-08,news,5 times the normal dollar volume; 390 minutes with trades
+WWE,2014-05-16,news,16 times the normal dollar volume; 390 minutes with trades
+IDIX,2014-06-09,news,143 times the normal dollar volume; 390 minutes with trades
+KPTI,2014-06-13,news,46 times the normal dollar volume; 353 minutes with trades
+PBYI,2014-07-23,news,74 times the normal dollar volume; 388 minutes with trades
+GTAT,2014-10-06,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+SNSS,2014-10-06,news,7 times the normal dollar volume; 390 minutes with trades
+SZYM,2014-11-06,news,8 times the normal dollar volume; 387 minutes with trades
+FXCM,2015-01-20,news,23 times the normal dollar volume; 389 minutes with trades
+AERI,2015-04-24,news,14 times the normal dollar volume; 389 minutes with trades
+CLDN,2015-04-27,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+GEVA,2015-05-06,news,97 times the normal dollar volume; 390 minutes with trades
+AAVL,2015-06-16,news,13 times the normal dollar volume; 382 minutes with trades
+CIVB.P,2015-06-16,unclear,one trade of a preferred share; the volume median is false (junk print of 8 June)
+LOCK,2015-07-21,news,34 times the normal dollar volume; 280 minutes with trades
+OMER,2015-08-18,news,127 times the normal dollar volume; 390 minutes with trades
+TVIX,2015-08-24,news,leveraged or inverse fund on a day of a large market move
+UVXY,2015-08-24,news,leveraged or inverse fund on a day of a large market move
+TTPH,2015-09-09,news,10 times the normal dollar volume; 390 minutes with trades
+ITCI,2015-09-16,news,52 times the normal dollar volume; 389 minutes with trades
+AERI,2015-09-17,news,55 times the normal dollar volume; 390 minutes with trades
+FOLD,2015-10-02,news,10 times the normal dollar volume; 390 minutes with trades
+FPRX,2015-10-15,news,30 times the normal dollar volume; 384 minutes with trades
+STRP,2015-11-05,news,11 times the normal dollar volume; 377 minutes with trades
+ICON,2015-11-06,news,12 times the normal dollar volume; 390 minutes with trades
+CLVS,2015-11-16,news,13 times the normal dollar volume; 390 minutes with trades
+NMBL,2015-11-20,news,12 times the normal dollar volume; 390 minutes with trades
+CSC,2015-11-30,repaired,missed value day
+ZFGN,2015-12-02,news,12 times the normal dollar volume; 384 minutes with trades
+GMCR,2015-12-07,news,13 times the normal dollar volume; 390 minutes with trades
+CMRX,2015-12-28,news,18 times the normal dollar volume; 390 minutes with trades
+SRPT,2016-01-15,news,6 times the normal dollar volume; 390 minutes with trades
+AXLL,2016-01-29,news,14 times the normal dollar volume; 354 minutes with trades
+DATA,2016-02-05,news,8 times the normal dollar volume; 390 minutes with trades
+BCRX,2016-02-08,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+RATE,2016-02-25,news,9 times the normal dollar volume; 375 minutes with trades
+CLDX,2016-03-07,news,3 times the normal dollar volume; 390 minutes with trades
+GWPH,2016-03-14,news,46 times the normal dollar volume; 389 minutes with trades
+RLYP,2016-04-07,news,26 times the normal dollar volume; 350 minutes with trades
+SRPT,2016-04-26,news,10 times the normal dollar volume; 390 minutes with trades
+CPXX,2016-05-31,news,32 times the normal dollar volume; 390 minutes with trades
+LDRH,2016-06-07,news,78 times the normal dollar volume; 385 minutes with trades
+HTWR,2016-06-27,news,78 times the normal dollar volume; 389 minutes with trades
+TSRO,2016-06-29,news,57 times the normal dollar volume; 390 minutes with trades
+MCRB,2016-07-29,news,48 times the normal dollar volume; 390 minutes with trades
+MFRM,2016-08-08,news,83 times the normal dollar volume; 387 minutes with trades
+AERI,2016-09-15,news,72 times the normal dollar volume; 389 minutes with trades
+NVAX,2016-09-16,news,8 times the normal dollar volume; 390 minutes with trades
+SRPT,2016-09-19,news,54 times the normal dollar volume; 386 minutes with trades
+ITCI,2016-09-29,news,15 times the normal dollar volume; 386 minutes with trades
+ALNY,2016-10-06,news,16 times the normal dollar volume; 390 minutes with trades
+ADPT,2016-11-02,news,16 times the normal dollar volume; 390 minutes with trades
+MDCA,2016-11-04,news,14 times the normal dollar volume; 385 minutes with trades
+PTCT,2016-11-11,news,26 times the normal dollar volume; 390 minutes with trades
+CRBP,2016-11-14,news,11 times the normal dollar volume; 371 minutes with trades
+DVAX,2016-11-14,news,12 times the normal dollar volume; 362 minutes with trades
+OPHT,2016-12-12,news,8 times the normal dollar volume; 390 minutes with trades
+CEMP,2016-12-29,news,5 times the normal dollar volume; 390 minutes with trades
+ARIA,2017-01-09,news,69 times the normal dollar volume; 390 minutes with trades
+OCN,2017-04-20,news,22 times the normal dollar volume; 341 minutes with trades
+BRZU,2017-05-18,news,leveraged or inverse fund on a day of a large market move
+DVAX,2017-07-31,news,27 times the normal dollar volume; 389 minutes with trades
+ZYNE,2017-08-07,news,6 times the normal dollar volume; 359 minutes with trades
+INSM,2017-09-05,news,116 times the normal dollar volume; 390 minutes with trades
+CCC,2017-09-21,news,67 times the normal dollar volume; 390 minutes with trades
+VSAR,2017-09-22,news,11 times the normal dollar volume; 388 minutes with trades
+AXON,2017-09-26,news,10 times the normal dollar volume; 390 minutes with trades
+ZGNX,2017-09-29,news,72 times the normal dollar volume; 390 minutes with trades
+ACRX,2017-10-12,news,7 times the normal dollar volume; 384 minutes with trades
+DBVT,2017-10-23,news,24 times the normal dollar volume; 384 minutes with trades
+SAGE,2017-12-07,news,19 times the normal dollar volume; 381 minutes with trades
+RXDX,2017-12-22,news,89 times the normal dollar volume; 390 minutes with trades
+AXON,2018-01-08,news,6 times the normal dollar volume; 387 minutes with trades
+BIVV,2018-01-22,news,66 times the normal dollar volume; 390 minutes with trades
+SVXY,2018-02-06,news,leveraged or inverse fund on a day of a large market move
+TVIX,2018-02-06,news,leveraged or inverse fund on a day of a large market move
+UVXY,2018-02-06,news,leveraged or inverse fund on a day of a large market move
+XIV,2018-02-06,news,leveraged or inverse fund on a day of a large market move
+FOSL,2018-02-14,news,34 times the normal dollar volume; 389 minutes with trades
+DERM,2018-03-05,news,15 times the normal dollar volume; 390 minutes with trades
+MFGP,2018-03-19,news,26 times the normal dollar volume; 390 minutes with trades
+LFIN,2018-03-29,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+ZSAN,2018-03-29,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+AVXS,2018-04-09,news,69 times the normal dollar volume; 390 minutes with trades
+PRTA,2018-04-23,news,9 times the normal dollar volume; 389 minutes with trades
+ARMO,2018-05-10,news,40 times the normal dollar volume; 390 minutes with trades
+HEAR,2018-05-10,news,28 times the normal dollar volume; 386 minutes with trades
+MDGL,2018-05-31,news,60 times the normal dollar volume; 381 minutes with trades
+SVU,2018-07-26,news,59 times the normal dollar volume; 389 minutes with trades
+HMNY,2018-07-27,news,4 times the normal dollar volume; 385 minutes with trades
+LCI,2018-08-20,news,16 times the normal dollar volume; 387 minutes with trades
+NIO,2018-09-13,news,3 times the normal dollar volume; 390 minutes with trades
+QTT,2018-09-17,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+VKTX,2018-09-18,news,42 times the normal dollar volume; 390 minutes with trades
+GERN,2018-09-27,news,3 times the normal dollar volume; 389 minutes with trades
+AKRX,2018-10-01,news,7 times the normal dollar volume; 360 minutes with trades
+ESIO,2018-10-30,news,39 times the normal dollar volume; 390 minutes with trades
+MB,2018-12-24,news,19 times the normal dollar volume; 213 minutes with trades
+LOXO,2019-01-07,news,51 times the normal dollar volume; 390 minutes with trades
+PCG,2019-01-14,news,4 times the normal dollar volume; 390 minutes with trades
+PCG,2019-01-24,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+MGNX,2019-02-06,news,109 times the normal dollar volume; 390 minutes with trades
+SLDB,2019-02-07,news,18 times the normal dollar volume; 383 minutes with trades
+UNIT,2019-02-19,news,27 times the normal dollar volume; 390 minutes with trades
+STMP,2019-02-22,news,28 times the normal dollar volume; 390 minutes with trades
+ONCE,2019-02-25,news,99 times the normal dollar volume; 390 minutes with trades
+ASND,2019-03-04,news,47 times the normal dollar volume; 377 minutes with trades
+DERM,2019-03-18,news,72 times the normal dollar volume; 390 minutes with trades
+STMP,2019-05-09,news,12 times the normal dollar volume; 390 minutes with trades
+BCRX,2019-05-21,news,14 times the normal dollar volume; 389 minutes with trades
+CBAY,2019-06-11,news,8 times the normal dollar volume; 389 minutes with trades
+TWOU,2019-07-31,news,37 times the normal dollar volume; 386 minutes with trades
+ALLK,2019-08-05,news,48 times the normal dollar volume; 388 minutes with trades
+GLYC,2019-08-05,news,8 times the normal dollar volume; 386 minutes with trades
+GDOT,2019-08-08,news,10 times the normal dollar volume; 389 minutes with trades
+GGAL,2019-08-12,news,16 times the normal dollar volume; 390 minutes with trades
+SUPV,2019-08-12,news,7 times the normal dollar volume; 375 minutes with trades
+TGS,2019-08-12,news,6 times the normal dollar volume; 356 minutes with trades
+DCPH,2019-08-13,news,53 times the normal dollar volume; 387 minutes with trades
+PVTL,2019-08-15,news,27 times the normal dollar volume; 390 minutes with trades
+ACAD,2019-09-09,news,33 times the normal dollar volume; 389 minutes with trades
+SEMG,2019-09-16,news,61 times the normal dollar volume; 390 minutes with trades
+MDR,2019-09-18,news,6 times the normal dollar volume; 166 minutes with trades
+RARX,2019-10-10,news,91 times the normal dollar volume; 390 minutes with trades
+PRTY,2019-11-07,news,10 times the normal dollar volume; 390 minutes with trades
+ANAB,2019-11-08,news,23 times the normal dollar volume; 386 minutes with trades
+BOLD,2019-12-03,news,138 times the normal dollar volume; 390 minutes with trades
+AUPH,2019-12-05,news,59 times the normal dollar volume; 390 minutes with trades
+SAGE,2019-12-05,news,22 times the normal dollar volume; 378 minutes with trades
+ARQL,2019-12-09,news,52 times the normal dollar volume; 390 minutes with trades
+DTIL,2019-12-09,news,7 times the normal dollar volume; 377 minutes with trades
+LMPX,2019-12-10,news,bad or good news in an already busy stock; many trades all day and the level holds the next day
+AXSM,2019-12-16,news,14 times the normal dollar volume; 390 minutes with trades
+WVE,2019-12-16,news,9 times the normal dollar volume; 383 minutes with trades
+ITCI,2019-12-23,news,133 times the normal dollar volume; 386 minutes with trades
+SPPI,2019-12-26,news,6 times the normal dollar volume; 389 minutes with trades
+SSI,2020-01-13,news,4 times the normal dollar volume; 381 minutes with trades
+DLPH,2020-01-28,news,38 times the normal dollar volume; 390 minutes with trades
+APT,2020-02-27,news,60 times the normal dollar volume; 386 minutes with trades
+CODX,2020-02-27,news,32 times the normal dollar volume; 358 minutes with trades
+VIR,2020-02-27,news,55 times the normal dollar volume; 344 minutes with trades
+FTSV,2020-03-02,news,106 times the normal dollar volume; 390 minutes with trades
+DRIP,2020-03-09,news,leveraged or inverse fund on a day of a large market move
+DWT,2020-03-09,news,leveraged or inverse fund on a day of a large market move
+ERY,2020-03-09,news,leveraged or inverse fund on a day of a large market move
+GUSH,2020-03-09,news,leveraged or inverse fund on a day of a large market move
+INO,2020-03-09,news,28 times the normal dollar volume; 356 minutes with trades
+MRC,2020-03-09,news,crash of March 2020
+MTDR,2020-03-09,news,crash of March 2020
+NBLX,2020-03-09,news,crash of March 2020
+NGL,2020-03-09,news,crash of March 2020
+NS,2020-03-09,news,crash of March 2020
+OILD,2020-03-09,news,leveraged or inverse fund on a day of a large market move
+OILU,2020-03-09,news,leveraged or inverse fund on a day of a large market move
+OVV,2020-03-09,news,crash of March 2020
+PDCE,2020-03-09,news,crash of March 2020
+TVIX,2020-03-09,news,leveraged or inverse fund on a day of a large market move
+VNOM,2020-03-09,news,crash of March 2020
+XEC,2020-03-09,news,crash of March 2020
+BRZU,2020-03-12,news,leveraged or inverse fund on a day of a large market move
+JNUG,2020-03-12,news,leveraged or inverse fund on a day of a large market move
+DUST,2020-03-13,news,leveraged or inverse fund on a day of a large market move
+JDST,2020-03-13,news,leveraged or inverse fund on a day of a large market move
+JNUG,2020-03-13,news,leveraged or inverse fund on a day of a large market move
+NUGT,2020-03-13,news,leveraged or inverse fund on a day of a large market move
+BRZU,2020-03-16,news,leveraged or inverse fund on a day of a large market move
+DUST,2020-03-16,news,leveraged or inverse fund on a day of a large market move
+EVRI,2020-03-16,news,crash of March 2020
+GASX,2020-03-16,news,leveraged or inverse fund on a day of a large market move
+GLIB.A,2020-03-16,repaired,false lone first print after the market-wide halt of that morning
+JDST,2020-03-16,news,leveraged or inverse fund on a day of a large market move
+NUGT,2020-03-16,news,leveraged or inverse fund on a day of a large market move
+NVEE,2020-03-16,repaired,false lone first print after the market-wide halt of that morning
+PEGA,2020-03-16,repaired,false lone first print after the market-wide halt of that morning
+TCPC,2020-03-16,repaired,false lone first print after the market-wide halt of that morning
+BNTX,2020-03-17,news,32 times the normal dollar volume; 353 minutes with trades
+DBVT,2020-03-17,news,crash of March 2020
+JDST,2020-03-17,news,leveraged or inverse fund on a day of a large market move
+TPC,2020-03-17,news,crash of March 2020
+CHEF,2020-03-18,news,crash of March 2020
+JNUG,2020-03-18,news,leveraged or inverse fund on a day of a large market move
+MITT,2020-03-18,news,crash of March 2020
+CNK,2020-03-19,news,crash of March 2020
+DWT,2020-03-19,news,leveraged or inverse fund on a day of a large market move
+GES,2020-03-19,news,crash of March 2020
+OILD,2020-03-19,news,leveraged or inverse fund on a day of a large market move
+PLAY,2020-03-19,news,crash of March 2020
+PMT,2020-03-25,news,crash of March 2020
+AMRN,2020-03-31,news,crash of March 2020
+LK,2020-04-02,news,5 times the normal dollar volume; 343 minutes with trades
+IMMU,2020-04-06,news,14 times the normal dollar volume; 390 minutes with trades
+PTLA,2020-05-05,news,130 times the normal dollar volume; 390 minutes with trades
+MYOK,2020-05-11,news,31 times the normal dollar volume; 389 minutes with trades
+SAVA,2020-05-15,news,15 times the normal dollar volume; 374 minutes with trades
+NERV,2020-05-29,news,27 times the normal dollar volume; 291 minutes with trades
+CHK,2020-06-08,news,59 times the normal dollar volume; 300 minutes with trades
+NKLA,2020-06-08,news,12 times the normal dollar volume; 386 minutes with trades
+CHK,2020-06-09,news,11 times the normal dollar volume; 103 minutes with trades
+CEMI,2020-06-17,news,10 times the normal dollar volume; 386 minutes with trades
+VXRT,2020-06-26,news,278 times the normal dollar volume; 382 minutes with trades
+ZYNE,2020-06-30,news,6 times the normal dollar volume; 389 minutes with trades
+ADT,2020-08-03,news,230 times the normal dollar volume; 365 minutes with trades
+MNTA,2020-08-19,news,78 times the normal dollar volume; 388 minutes with trades
+AIMT,2020-08-31,news,103 times the normal dollar volume; 390 minutes with trades
+AKBA,2020-09-03,news,19 times the normal dollar volume; 390 minutes with trades
+CRBP,2020-09-08,news,6 times the normal dollar volume; 389 minutes with trades
+ITCI,2020-09-09,news,144 times the normal dollar volume; 390 minutes with trades
+IMMU,2020-09-14,news,84 times the normal dollar volume; 390 minutes with trades
+SPI,2020-10-15,news,14 times the normal dollar volume; 389 minutes with trades
+BCLI,2020-11-17,news,9 times the normal dollar volume; 387 minutes with trades
+KODK,2020-12-07,news,37 times the normal dollar volume; 390 minutes with trades
+IGMS,2020-12-08,news,29 times the normal dollar volume; 352 minutes with trades
+ARVN,2020-12-14,news,85 times the normal dollar volume; 388 minutes with trades
+SCPS,2020-12-17,news,15 times the normal dollar volume; 254 minutes with trades
+WNW,2020-12-17,news,5 times the normal dollar volume; 251 minutes with trades
+XL,2020-12-23,news,42 times the normal dollar volume; 381 minutes with trades
+QS.WS,2020-12-28,news,warrant follows the share

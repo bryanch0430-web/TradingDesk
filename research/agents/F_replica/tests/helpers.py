@@ -109,14 +109,14 @@ class Naive:
     def __init__(self, m: Market, capital: float, slots: int, hold: int, at_close: bool, bps: float,
                  surcharge: tuple[float, float]) -> None:
         self.m, self.capital, self.slots, self.hold, self.at_close = m, capital, slots, hold, at_close
-        self.bps, self.surcharge = bps, {'open': surcharge[0], 'close': surcharge[1]}
+        self.bps, self.surcharge = bps, surcharge[1] if at_close else surcharge[0]      # reading 32
         self.price = {}
         for k, o, c, a in zip(m.bars.key, m.bars.open, m.bars.close, m.bars.adj, strict=True):
             self.price[int(k) // 8192, int(k) % 8192] = (float(o), float(c), float(a))
 
-    def cost(self, n: float, p: float, sale: bool, when: str) -> float:
+    def cost(self, n: float, p: float, sale: bool) -> float:
         fee = min(max(0.005 * n, 1.0), 0.01 * n * p) + 3 * n / 1e6
-        half = max(self.bps / 1e4 * n * p, n / 200) + self.surcharge[when] / 1e4 * n * p
+        half = max(self.bps / 1e4 * n * p, n / 200) + self.surcharge / 1e4 * n * p
         return fee + half + (n * p * 20.60 / 1e6 + min(0.000195 * n, 9.79) if sale else 0.0)
 
     def run(self, sig: list[dict], a: int, last: int) -> tuple[dict, dict]:
@@ -162,14 +162,13 @@ class Naive:
                         p['n'] * p['last_adj'] / p['adj'],
                         p['value'] / (p['n'] * p['last_adj'] / p['adj']),
                         True,
-                        'close',
                     )
                     day[t]['pnl'] -= c
                     done[p['acc']] = (t, p['value'] - p['paid'] - p['cost'] - c)
         return done, day
 
     def leave(self, p: dict, value: float, n: float, t: int, day: dict, done: dict, part: str) -> None:
-        c = self.cost(n, value / n, True, 'close' if part == 'cc' else 'open')
+        c = self.cost(n, value / n, True)
         day[t]['pnl'] += value - p['before'] - c
         day[t]['parts'].append((part, p['before']))
         done[p['acc']] = (t, value - p['paid'] - p['cost'] - c)
@@ -182,7 +181,7 @@ class Naive:
         if n < 1 or len(book) >= self.slots or s['cik'] in book:
             return
         paid = n * px[side]
-        c = self.cost(n, px[side], False, 'close' if side else 'open')
+        c = self.cost(n, px[side], False)
         day[t]['pnl'] -= c
         book[s['cik']] = {
             'sid': s['sid'],

@@ -289,7 +289,7 @@ def not_read(m: Market, events: pd.DataFrame, settings: tuple[Setting, ...], per
 
 def touched(x: Loaded, trades: pd.DataFrame, u: bench.Universe) -> pd.DataFrame:
     """The series without an end row, with the main trades still open at their last bar or later, and whether
-    they were in the basket at that time."""
+    they were in the basket at that time. They are held at the last price (section 12a, reading 34)."""
     s = x.silent.drop(columns='code', errors='ignore').copy()
     if not len(s):
         return s
@@ -335,6 +335,10 @@ def study(x: Loaded, period: Period, draws: int = DRAWS, small: int = CONTROL_DR
     near = {s.name: go(s) for s in NEIGHBOURS}
     out |= {'main': main, 'neighbours': near, 'gate': gate(period, main, near)}
     silent = touched(x, tables['main'][0], u)
+    out['series that stop without a row in delist.parquet'] = {'series': len(silent)} | {
+        name: int((silent[c] > 0).sum()) if len(silent) else 0
+        for name, c in (('with an open main trade', 'main_trades_open_then'),
+                        ('in the basket then', 'in_the_basket_then'))}
     if not extra:
         return {'summary': out, 'tables': tables, 'silent': silent}
     r = run(m, events, MAIN, period)

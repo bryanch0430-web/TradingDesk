@@ -163,6 +163,7 @@ def test_delisting(loss: float) -> None:
     r = go(m, [event(m, 'A', R)], replace(MAIN, cost_mult=0.0))
     t = r.trades.iloc[0]
     assert (t.exit_kind, SESS.exact(t.exit_date)) == ('delisted', R + 8)
+    assert (t.exit_price, t.delist_loss) == (40, loss)                      # section 12a, reading 35
     assert t.net == pytest.approx(25 * (40 * (1 - loss) - 50))
     d = table(m, r)
     assert d.pnl.iloc[-1] == pytest.approx(-25 * 40 * loss)
@@ -255,14 +256,14 @@ OPEN, AUCTION = 1.75, 1.50        # 1250 USD at 10 + 4 bp in the first minutes, 
 
 @pytest.mark.parametrize(('at_close', 'last_bar', 'until', 'kind', 'spread_in', 'spread_out'), [
     (False, R + 60, R + 60, 'sold', OPEN, OPEN), (True, R + 60, R + 60, 'sold', AUCTION, AUCTION),
-    (False, R + 5, R + 60, 'delisted', OPEN, OPEN), (True, R + 5, R + 60, 'delisted', AUCTION, OPEN),
-    (False, R + 5, R + 30, 'period_end', OPEN, AUCTION),
+    (False, R + 5, R + 60, 'delisted', OPEN, OPEN), (True, R + 5, R + 60, 'delisted', AUCTION, AUCTION),
+    (False, R + 5, R + 30, 'period_end', OPEN, OPEN),
     (True, R + 5, R + 30, 'period_end', AUCTION, AUCTION)])
 def test_kind_of_fill(at_close: bool, last_bar: int, until: int, kind: str, spread_in: float,
                       spread_out: float) -> None:
-    """Section 12a, reading 17: opening orders pay the surcharge of the first minutes, N4 and what is closed
-    at the last close of a period the one of the auction. Money for a delisted stock is booked at an open.
-    In the Tiered plan 25 shares cost 0.075 at the exchange in the open and 0.04 in an auction."""
+    """Section 12a, reading 32: every order of the main rule pays the surcharge of the first minutes, every
+    order of N4 the one of the auction, also a delisting and what is closed at the end of a period. In the
+    Tiered plan 25 shares cost 0.075 at the exchange in the open and 0.04 in an auction."""
     gone = {'A': (last_bar, 0.0)} if kind == 'delisted' else {}
     m = market({'SPY': spy(R - 60, R + 60), 'A': flat(R - 60, last_bar)}, until, gone=gone, bps=10,
                surcharge=(4, 2))

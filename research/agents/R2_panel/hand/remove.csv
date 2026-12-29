@@ -1,0 +1,19 @@
+symbol,from_d,to_d,why
+ZYST.F,2004-01-01,2020-12-31,test symbol of an exchange
+ZEXI.T,2004-01-01,2020-12-31,test symbol of an exchange
+ZIEX.T,2004-01-01,2020-12-31,test symbol of an exchange
+ZXIE.T,2004-01-01,2020-12-31,test symbol of an exchange
+ZZO,2007-01-01,2007-12-31,test symbol of an exchange
+ZX,2007-01-01,2007-12-31,test symbol of an exchange (China Zenix uses the letters from 2011)
+Z,2007-01-01,2007-12-31,test symbol of an exchange (Zillow uses the letter from 2011)
+*ZS.T,2004-01-01,2020-12-31,test symbols of Nasdaq (AAZST and the like)
+ZYSE,2004-01-01,2020-12-31,test symbol of an exchange (only days with placeholder or unrelated prices; no name)
+ZYSK.K,2004-01-01,2020-12-31,test symbol of an exchange (only days with placeholder or unrelated prices; no name)
+ZYSB.B,2004-01-01,2020-12-31,test symbol of an exchange (only days with placeholder or unrelated prices; no name)
+ZYSI.I,2004-01-01,2020-12-31,test symbol of an exchange (only days with placeholder or unrelated prices; no name)
+ZYSG.G,2004-01-01,2020-12-31,test symbol of an exchange (only days with placeholder or unrelated prices; no name)
+ZYSZ.Z,2004-01-01,2020-12-31,test symbol of an exchange (only days with placeholder or unrelated prices; no name)
+ZYYZ.Z,2004-01-01,2020-12-31,test symbol of an exchange (only days with placeholder or unrelated prices; no name)
+ZZY,2004-01-01,2020-12-31,test symbol of an exchange (only days with placeholder or unrelated prices; no name)
+ZZZ,2004-01-01,2020-12-31,test symbol of an exchange (only days with placeholder or unrelated prices; no name)
+ZZV,2004-01-01,2020-12-31,test symbol of an exchange (only days with placeholder or unrelated prices; no name)

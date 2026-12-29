@@ -1,4 +1,4 @@
-"""How a series ends (section 12a, readings 9, 10, 11, 19, 27), from the files to the money. Stock 1001 costs
+"""How a series ends (section 12a, readings 9, 10, 11, 34, 35), from the files to the money. Stock 1001 costs
 50.00 until its last bar on Friday 9 December 2005 and 40.00 on that day; bought on 1 December, planned sale
 on 30 December 2005, the last session of the made-up period. Security 1002 trades to the end at 50.00."""
 import pathlib
@@ -77,60 +77,53 @@ def basket(x: Loaded) -> float:
     return float(np.prod(1 + b.cc[u.ends[0] + 1:]) - 1)
 
 
-def test_ended_without_a_row_is_an_end_without_a_known_reason(folder: pathlib.Path) -> None:
-    """Reading 10: 25 shares, 40.00 less 30% = 28.00 on Monday 12 December. Basket (0.8 x 0.7 + 1) / 2."""
+@pytest.mark.parametrize('case', ['never again', 'trades again', 'junk', 'GOOGL'])
+def test_without_a_row_it_keeps_its_last_price_and_loses_nothing(folder: pathlib.Path, case: str) -> None:
+    """Reading 34. Whether it ever trades again is in the file of 2006, which nobody may open, so all four
+    cases give the same: closed at 40.00 on 30 December, 25 shares, and a basket of (0.8 + 1) / 2. (The other
+    of the two series is 1014, which the made-up data halts over the end of 2005.)"""
+    if case == 'trades again':
+        stock(folder, 2006, 1001)
+    elif case == 'junk':
+        (folder / 'bars_2006.parquet').write_bytes(b'not a parquet file')
+    elif case == 'GOOGL':                                                   # reading 27: no case of its own
+        sec = pd.read_parquet(folder / 'securities.parquet')
+        sec.assign(symbol=sec.symbol.mask(sec.sid == 1001, 'GOOGL')).to_parquet(folder / 'securities.parquet')
     x = load(folder, 2004, END)
-    s = x.silent.set_index('sid').loc[1001]
-    assert (s.taken_as, str(s.last_bar)[:10]) == ('ended', '2005-12-09')
-    assert re.search(r"no row in delist\.parquet: .*'ended': 1", x.warnings[0])
+    assert str(x.silent.set_index('sid').last_bar[1001])[:10] == '2005-12-09'
+    assert re.search(r'^2 series stop .* no row in delist\.parquet: held at the last price', x.warnings[0])
+    assert not x.market.no_reason[np.flatnonzero(x.market.sids == 1001)[0]]
     r = trade(x)
     t = r.trades.set_index('sid')
-    assert (t.exit_kind[1001], str(t.exit_date[1001])[:10]) == ('delisted', '2005-12-12')
-    assert t.net[1001] == pytest.approx(25 * 28 - 1250)
+    assert (t.exit_kind[1001], str(t.exit_date[1001])[:10]) == ('period_end', '2005-12-30')
+    assert (t.exit_price[1001], t.delist_loss[1001], t.net[1001]) == (40, 0, -250)
     assert (t.exit_kind[1002], str(t.exit_date[1002])[:10]) == ('sold', '2005-12-30')
-    assert basket(x) == pytest.approx(-.22)
-    assert x.market.no_reason[np.flatnonzero(x.market.sids == 1001)[0]]
+    assert basket(x) == pytest.approx(-.1)
     u = bench.universe(x.market, x.market.end - 30, x.market.end)
     line = touched(x, r.trades, u).set_index('sid').loc[1001]
     assert (line.main_trades_open_then, line.in_the_basket_then) == (1, True)
 
 
-def test_halted_over_the_end_of_the_period_is_no_end(folder: pathlib.Path) -> None:
-    """Reading 19: it trades again in 2006, so reading 11 applies: closed at 40.00 on 30 December. Of the
-    later file only the security numbers are read: it holds nothing else here. Basket: 0.9."""
-    pq.write_table(pa.table({'sid': pa.array([1001, 1002], pa.int32())}), folder / 'bars_2006.parquet')
-    x = load(folder, 2004, END)
-    assert x.silent.set_index('sid').taken_as[1001] == 'halted'
-    t = trade(x).trades.set_index('sid')
-    assert (t.exit_kind[1001], str(t.exit_date[1001])[:10]) == ('period_end', '2005-12-30')
-    assert t.exit_price[1001] == 40
-    assert t.net[1001] == -250
-    assert basket(x) == pytest.approx(-.1)
-
-
-def test_a_known_gap_in_the_data_is_no_end(folder: pathlib.Path) -> None:
-    """Reading 27: GOOGL after 14 December 2020 is missing data."""
-    sec = pd.read_parquet(folder / 'securities.parquet')
-    sec.assign(symbol=sec.symbol.mask(sec.sid == 1001, 'GOOGL')).to_parquet(folder / 'securities.parquet')
-    x = load(folder, 2004, END)
-    assert x.silent.set_index('sid').taken_as[1001] == 'gap'
-    assert trade(x).trades.set_index('sid').net[1001] == -250
-
-
 @pytest.mark.parametrize(('day', 'reason', 'exchange', 'price', 'warned'), [
     ('2005-12-09', 'takeover', 'NASDAQ', 40, False), ('2005-12-09', 'cause', 'NYSE', 28, False),
-    ('2005-12-09', 'bankruptcy', 'NASDAQ', 18, False), ('2005-12-12', 'unknown', 'AMEX', 28, True)])
+    ('2005-12-09', 'bankruptcy', 'NASDAQ', 18, False), ('2005-12-09', 'unknown', '', 18, True),
+    ('2005-12-12', 'unknown', 'AMEX', 28, True)])
 def test_with_a_row(folder: pathlib.Path, day: str, reason: str, exchange: str, price: float,
                     warned: bool) -> None:
-    """The row decides, with its own exchange. A last_day that is not the day of the last bar is reported."""
+    """The row decides, with its own exchange, and none at all means 55%. A last_day that is not the day of
+    the last bar is reported, and so is a listed stock whose row has no exchange. Basket: the mean of
+    0.8 x (1 - loss) and 1."""
     d = pd.read_parquet(folder / 'delist.parquet')
     d.loc[len(d) + 99] = [1001, np.datetime64(day), reason, exchange]
     d.astype({'sid': 'int32'}).to_parquet(folder / 'delist.parquet')
     x = load(folder, 2004, END)
     assert 1001 not in x.silent.sid.tolist()
-    assert any('not the last session with a bar' in w for w in x.warnings) == warned
+    assert any('not the last session with a bar' in w or 'without an exchange' in w
+               for w in x.warnings) == warned
     t = trade(x).trades.set_index('sid')
     assert (t.exit_kind[1001], t.net[1001]) == ('delisted', pytest.approx(25 * price - 1250))
+    assert (t.exit_price[1001], t.delist_loss[1001]) == (40, pytest.approx(1 - price / 40))
+    assert basket(x) == pytest.approx((price / 50 + 1) / 2 - 1)
 
 
 def test_a_row_dated_after_the_period_is_no_end_inside_it(folder: pathlib.Path) -> None:

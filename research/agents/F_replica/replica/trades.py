@@ -21,10 +21,10 @@ class Fills:
     e: np.ndarray
     x: np.ndarray          # session of the actual exit
     kind: np.ndarray
-    auction_in: np.ndarray     # filled at the closing price (section 12a, reading 17)
-    auction_out: np.ndarray
     p_in: np.ndarray
-    p_out: np.ndarray      # per share of the day of the last price, after any delisting loss
+    p_last: np.ndarray     # price of the exit before any delisting loss (section 12a, reading 35)
+    loss: np.ndarray       # share of that price that a delisting takes, else 0
+    p_out: np.ndarray      # received per share of the day of the last price: p_last x (1 - loss)
     adj_in: np.ndarray
     ratio: np.ndarray      # shares at exit per share bought
     ok: np.ndarray
@@ -37,7 +37,8 @@ def fill(m: Market, sid: np.ndarray, e: np.ndarray, hold: int, last: int, at_clo
     """Entry on session e, exit at the first price from session e + hold on, or by delisting.
 
     A delisted stock is paid out at the open of the session after its last trade. A position that cannot be
-    sold before the period ends is closed at its last price at the close of the last session.
+    sold before the period ends is closed at its last price at the close of the last session. So is a stock
+    that stops without a row in delist.parquet (section 12a, reading 34).
     """
     b = m.bars
     row = b.at(sid, e)
@@ -52,14 +53,12 @@ def fill(m: Market, sid: np.ndarray, e: np.ndarray, hold: int, last: int, at_clo
     x = np.minimum(x, last)
     lastrow = b.last_to(sid, np.where(dead, np.minimum(gone, last), last))
     lastrow = np.where((lastrow >= 0) & (b.session(lastrow) >= e), lastrow, -1)
-    p_last = np.where(lastrow >= 0, b.close[lastrow], p_in)
     p_sold = np.where(out >= 0, (b.close if at_close else b.open)[out], np.nan)
-    p_out = np.where(kind == SOLD, p_sold, p_last * np.where(kind == DELISTED, 1 - m.haircut[sid], 1.0))
+    p_last = np.where(kind == SOLD, p_sold, np.where(lastrow >= 0, b.close[lastrow], p_in))
+    loss = np.where(kind == DELISTED, m.haircut[sid], 0.0)
     end = np.where(kind == SOLD, out, np.where(lastrow >= 0, lastrow, row))
     adj_in = np.where(row >= 0, b.adj[row], np.nan)
-    auction_out = (kind == PERIOD_END) | ((kind == SOLD) & at_close)
-    return Fills(sid, e, x, kind, np.full(len(e), at_close), auction_out, p_in, p_out, adj_in,
-                 b.adj[end] / adj_in, ok)
+    return Fills(sid, e, x, kind, p_in, p_last, loss, p_last * (1 - loss), adj_in, b.adj[end] / adj_in, ok)
 
 
 def whole_shares(position: float, price: np.ndarray) -> np.ndarray:
@@ -68,16 +67,18 @@ def whole_shares(position: float, price: np.ndarray) -> np.ndarray:
 
 
 def settle(m: Market, f: Fills, dv: np.ndarray, s: Setting) -> dict[str, np.ndarray]:
-    """Whole shares, and the cost of both sides in USD."""
+    """Whole shares, and the cost of both sides in USD. The kind of fill follows the rule, not the hour
+    (section 12a, reading 32): opening orders everywhere, auction orders in N4, also at the end of a period
+    and for a delisting. The costs of a delisting are those of selling for the amount received (reading 9)."""
     n0 = whole_shares(s.position, f.p_in)
     n1 = n0 * f.ratio
     year = m.sess.day.astype('datetime64[Y]').astype(np.int64) + 1970
-    mult = s.cost_mult
+    mult, auction = s.cost_mult, np.full(len(f.e), s.at_close)
     out = {'shares': n0, 'shares_out': n1, 'invested': n0 * f.p_in, 'gross': n1 * f.p_out - n0 * f.p_in}
-    out['fee_in'] = mult * fees(n0, f.p_in, False, s.plan, f.auction_in)
-    out['fee_out'] = mult * fees(n1, f.p_out, True, s.plan, f.auction_out)
-    bps_in = m.spread.half_spread(s.spread, year[f.e], dv, f.p_in, f.auction_in)
-    bps_out = m.spread.half_spread(s.spread, year[f.x], dv, f.p_out, f.auction_out)
+    out['fee_in'] = mult * fees(n0, f.p_in, False, s.plan, auction)
+    out['fee_out'] = mult * fees(n1, f.p_out, True, s.plan, auction)
+    bps_in = m.spread.half_spread(s.spread, year[f.e], dv, f.p_in, auction)
+    bps_out = m.spread.half_spread(s.spread, year[f.x], dv, f.p_out, auction)
     out['spread_in'] = mult * out['invested'] * bps_in / 1e4
     out['spread_out'] = mult * n1 * f.p_out * bps_out / 1e4
     out['cost'] = out['fee_in'] + out['fee_out'] + out['spread_in'] + out['spread_out']
@@ -192,5 +193,6 @@ def book(m: Market, sig: pd.DataFrame, f: Fills, s: Setting, skipped: dict[str, 
         'b_date': day[sig.b], 'R_date': day[sig.R], 'entry_date': day[f.e], 'exit_date': day[f.x],
         'exit_kind': KIND[f.kind], 'ear': sig.ear,
         'threshold': sig.threshold, 'surprise': sig.kind, 'dv60': sig.dv60, 'close_b': sig.close_b,
-        'entry_price': f.p_in, 'exit_price': f.p_out, **c, 'net_pct': 100 * c['net'] / c['invested']})
+        'entry_price': f.p_in, 'exit_price': f.p_last, 'delist_loss': f.loss, **c,
+        'net_pct': 100 * c['net'] / c['invested']})
     return Run(s, t, ledger(m, f, c, s.at_close), skipped)

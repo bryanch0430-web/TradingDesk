@@ -275,18 +275,12 @@ WANT = {
     138: (A, X, 'sold', 100, PLAIN),
     148: (A, X, 'sold', 100, PLAIN),
     141: ('2005-01-05', '2005-02-03', 'sold', 100, PLAIN),
-    # 2014: 10 + 2 bp in the first minutes, 10 + 1 bp at the last close
+    # 2014: 10 + 2 bp on every order of the main rule, also at the last close of the period (reading 32)
     142: ('2014-12-02', END, 'sold', 100, 120 - (1.0003 + 1.536) - (1.0003 + 0.02884 + 0.0195 + 1.68)),
-    144: ('2014-12-02', END, 'period_end', 100, 900 - 1280 - 2.5363 - (1.0003 + 0.01854 + 0.0195 + 0.99)),
-    # 9.00 less 55% = 4.05; half a cent is 12.35 bp: 0.50 USD, + 2 bp of 405 USD
-    145: (
-        '2014-12-02',
-        '2014-12-19',
-        'delisted',
-        100,
-        405 - 1280 - 2.5363 - (1.0003 + 0.008343 + 0.0195 + 0.581),
-    ),
-    146: ('2014-12-02', END, 'period_end', 100, 900 - 1280 - 2.5363 - (1.0003 + 0.01854 + 0.0195 + 0.99)),
+    # 144 trades again in 2015, 145 never: no row, so nobody may know, and both lose nothing (reading 34)
+    144: ('2014-12-02', END, 'period_end', 100, 900 - 1280 - 2.5363 - (1.0003 + 0.01854 + 0.0195 + 1.08)),
+    145: ('2014-12-02', END, 'period_end', 100, 900 - 1280 - 2.5363 - (1.0003 + 0.01854 + 0.0195 + 1.08)),
+    146: ('2014-12-02', END, 'period_end', 100, 900 - 1280 - 2.5363 - (1.0003 + 0.01854 + 0.0195 + 1.08)),
 }
 
 
@@ -301,6 +295,9 @@ def test_every_reading_from_the_folder_to_the_trade(out: pathlib.Path) -> None:
     # two events of 20%, bought or not: place 201 x 0.9 = 180.9
     assert t.threshold[[141, 142, 144]].tolist() == pytest.approx([0.1791] * 3, abs=1e-12)
     assert t.close_b[148] == 40
+    # reading 35: the last price, and the loss apart
+    assert t.exit_price[[124, 125, 126, 145]].tolist() == [2, 14, 10, 9]
+    assert t.delist_loss[[124, 125, 126, 145]].tolist() == [0.55, 0, 0.3, 0]
     assert t.threshold.drop([141, 142, 144, 145, 146]).to_numpy() == pytest.approx(0.1809, abs=1e-12)
     assert t.ear[[101, 108, 112, 136, 138]].tolist() == pytest.approx([0.2, 0.2, 0.2, 0.181, 0.2])
     assert t.b_date[[108, 110, 111, 112, 115, 116]].tolist() == [
@@ -357,7 +354,7 @@ def test_trades_and_days_add_up_in_every_table(out: pathlib.Path) -> None:
         assert (d.date.iloc[0], d.date.iloc[-1]) == (t.entry_date.min(), t.exit_date.max())
 
 
-@pytest.mark.parametrize('lost', ['sid', 'exit_date', 'exit_price'])
+@pytest.mark.parametrize('lost', ['sid', 'exit_date', 'exit_price', 'delist_loss'])
 def test_no_verdict_if_a_column_that_decides_is_missing(
     out: pathlib.Path, tmp_path: pathlib.Path, lost: str
 ) -> None:
@@ -497,6 +494,7 @@ def test_random_worlds_against_a_simulator_written_from_the_rules(tmp_path: path
             ('now', 'shares_out'),
             ('in', 'entry_price'),
             ('out', 'exit_price'),
+            ('lost', 'delist_loss'),
             ('net', 'net'),
         ):
             np.testing.assert_allclose(t[b].to_numpy(float), mine[a].to_numpy(float), rtol=1e-9, atol=1e-9)

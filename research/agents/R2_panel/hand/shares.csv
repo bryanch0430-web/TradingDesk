@@ -1,0 +1,112 @@
+sid0,symbol,d,share,value,why
+7010,TYC,2007-07-02,0.25,1,1-for-4 reverse split with the spin-off of Covidien and Tyco Electronics (label C)
+3592,ITT,2011-11-01,0.5,1,1-for-2 reverse split with the spin-off of Exelis and Xylem (label C)
+10385,WIN,2015-04-27,0.166666666666667,1,1-for-6 reverse split with the spin-off of CS&L (label C)
+9827,NRF,2015-11-02,0.5,1,1-for-2 reverse split with the spin-off of NorthStar Europe (label C)
+1962,RRD,2016-10-03,0.333333333333333,1,1-for-3 reverse split with the spin-offs of LSC and Donnelley Financial (label C)
+21174,TWO,2017-11-02,0.5,1,1-for-2 reverse split with the spin-off of Granite Point (label C)
+4438,MSI,2011-01-04,0.142857142857143,1,1-for-7 reverse split with the spin-off of Motorola Mobility (label W)
+12327,NTLS.D,2011-11-01,0.5,1,1-for-2 reverse split with the spin-off of Lumos (label W)
+13716,LDOS,2013-09-30,0.25,1,1-for-4 reverse split with the spin-off of SAIC (label W)
+30013,HLT,2017-01-04,0.333333333333333,1,1-for-3 reverse split with the spin-offs of Park and Hilton Grand Vacations (label W)
+46437,DD,2019-06-03,0.333333333333333,1,1-for-3 reverse split with the spin-off of Corteva (label W)
+4705,NCT,2014-10-23,0.5,0,1-for-2 reverse split; the 1-for-3 of August is in the table (label W)
+27975,VTOL,2020-06-12,0.333333333333333,0,1-for-3 reverse split (label W)
+2629,FNF,2006-10-25,1,1,distribution of the shares of Fidelity National Title; P2 had a 2-for-1 split
+821,BK,2007-07-02,0.9434,0,merger with Mellon: 0.9434 share of the new bank per share of the old
+17035,DGLY,2012-08-24,0.125,0,1-for-8 reverse split; the filings show it (price step 1 to 11 at the open)
+27094,SRC,2013-07-18,1.9048,0,merger with Cole Credit Property Trust II: 1.9048 new shares per share
+1627,CSC,2015-11-30,1,1,spin-off of CSRA and special dividend of 10.50 dollars
+19758,CFU,2010-03-16,2.0,0,exchange-traded fund
+14440,SZK,2012-10-05,0.25,0,ProShares reverse splits of that day
+14431,RXD,2012-10-05,0.25,0,ProShares reverse splits of that day
+22032,BIS,2012-10-05,0.25,0,ProShares reverse splits of that day
+22544,RETL,2013-04-02,3.0,0,exchange-traded fund
+21782,EGPT,2013-07-01,0.25,0,Market Vectors reverse splits of that day
+16069,NLR,2013-07-01,0.33333333,0,Market Vectors reverse splits of that day
+14374,SBB,2014-01-24,0.25,0,ProShares reverse splits of that day
+14375,SDD,2014-01-24,0.25,0,ProShares reverse splits of that day
+31943,SYTL,2014-11-18,0.5,0,exchange-traded fund
+14431,RXD,2015-05-20,0.25,0,ProShares reverse splits of that day
+19214,YCL,2015-05-20,0.25,0,ProShares reverse splits of that day
+32969,IBDM,2015-05-21,4.0,0,iShares iBonds splits of that day
+31590,IBDH,2015-05-21,4.0,0,iShares iBonds splits of that day
+33000,IBDF,2015-05-21,4.0,0,iShares iBonds splits of that day
+32968,IBDK,2015-05-21,4.0,0,iShares iBonds splits of that day
+23138,GLDX,2015-11-18,0.5,0,exchange-traded fund
+28991,IBDB,2016-07-25,4.0,0,iShares iBonds splits of that day
+28992,IBDC,2016-07-25,4.0,0,iShares iBonds splits of that day
+28993,IBDD,2016-07-25,4.0,0,iShares iBonds splits of that day
+34928,IBCC,2016-07-25,4.0,0,iShares iBonds splits of that day
+35274,IBCD,2016-07-25,4.0,0,iShares iBonds splits of that day
+35623,IBCE,2016-07-25,4.0,0,iShares iBonds splits of that day
+15145,UGE,2016-07-25,3.0,0,ProShares splits of that day
+14444,UPW,2016-07-25,3.0,0,ProShares splits of that day
+36497,VMIN,2016-12-29,2.0,0,exchange-traded fund
+35220,FINZ,2017-01-12,0.5,0,ProShares reverse splits of that day
+36843,SPDN,2017-05-01,0.5,0,Direxion
+21402,LBJ,2017-05-01,4.0,0,Direxion splits of that day
+14592,EXT,2017-11-10,3.0,0,exchange-traded fund
+14437,SMN,2018-05-24,0.5,0,ProShares reverse splits of that day
+35693,EFO,2018-05-24,3.0,0,ProShares splits of that day
+42456,PLTM,2019-03-25,10.0,0,exchange-traded fund
+41140,PREF,2020-07-23,5.0,0,exchange-traded fund
+17909,TLL,2011-02-25,0.2,0,ProShares reverse splits of that day
+1813,DCAI,2004-02-10,2.0,0,company split
+7728,FARM,2004-05-11,10.0,0,company split
+2633,FNLC,2004-06-02,3.0,0,company split
+6900,TRMD,2004-05-11,2.0,0,bonus issue one for one
+9043,BOCH,2004-08-17,3.0,0,company split
+4868,NPSN,2005-07-15,10.0,0,change of the depositary ratio
+9245,ANCX,2005-12-27,2.0,0,company split
+1634,CSFL,2006-05-23,2.0,0,company split
+10470,MBR,2006-06-21,3.0,0,company split
+8533,SLP,2006-08-14,2.0,0,company split
+7388,WFD,2007-01-08,3.28138,0,second-step conversion of Westfield Financial
+13991,DHG,2009-08-10,0.5,0,closed-end fund reverse split
+1591,CRF,2008-12-23,0.5,0,closed-end fund reverse split
+2843,GGC,2009-07-29,0.04,0,reverse split
+6256,SIG,2008-09-11,0.5,0,move from depositary shares (ten old shares) to new shares (one per twenty old)
+5879,RFIL,2011-03-11,2.0,0,company split
+4723,NEN,2012-01-04,3.0,0,split of the depositary receipts
+21227,CAK,2014-02-24,2.4348,0,stock dividend of 1.4348 per share (restated share counts 2.435)
+17145,EBSB,2014-07-29,2.4484,0,second-step conversion (restated share counts 2.448)
+30223,HELI,2015-12-11,0.03333333,0,reverse split
+12630,CBIO,2017-02-13,0.06666667,0,reverse split
+35581,SPI,2017-11-08,0.1,0,change of the share ratio (restated share counts 0.01 over both steps)
+43253,SPI,2018-11-16,0.1,0,change of the share ratio (restated share counts 0.01 over both steps)
+10123,NCTY,2018-05-09,0.33333333,0,change of the depositary ratio
+31587,CLRB,2018-07-17,0.1,0,reverse split
+41448,AYTU,2018-08-13,0.05,0,reverse split
+29087,ONTX,2018-09-26,0.06666667,0,reverse split
+23256,GLBS,2018-10-15,0.1,0,reverse split
+31349,ANY,2018-11-06,0.125,0,reverse split
+10592,DCAR,2019-03-11,0.16666667,0,reverse split
+15009,OPTT,2019-03-12,0.05,0,reverse split
+12368,ARCI,2019-04-22,0.2,0,reverse split
+14928,WWR,2019-04-23,0.02,0,reverse split
+15728,BLIN,2019-05-02,0.02,0,reverse split
+33509,ONCS,2019-05-21,0.1,0,reverse split
+38332,XBIO,2019-06-25,0.08333333,0,reverse split
+16599,SES,2019-07-22,0.125,0,reverse split
+37057,HONE,2019-08-15,1.79526,0,second-step conversion
+9276,TOPS,2019-08-22,0.05,0,reverse split
+6368,ACHV,2020-07-31,0.05,0,reverse split
+23553,DMD,2014-08-04,0.2,1,reverse split with the spin-off of Rightside
+12771,LCAP.B,2008-03-04,1.0,1,same exchange as class A (label A of LCAP.A)
+4130,MALL,2005-04-12,1.0,1,distribution of the eCOST shares
+7491,WRP,2005-12-15,1.0,1,first liquidation dividend of 14 dollars
+17324,RWL,2008-11-06,2,0,exchange-traded fund (RWJ and RWK split the same day)
+3311,IBOC,2005-06-01,1.25,0,company split
+6855,TOA,2005-04-01,1.25,0,company split
+2948,GRC,2004-09-13,1.25,0,company split
+1875,DGIC.A,2005-03-29,1.33333333,0,company split
+4781,NICK,2005-06-20,1.5,0,company split
+6515,STL,2004-12-09,1.2,0,company split
+5251,PCBK,2004-10-18,1.25,0,company split
+4452,MPR,2005-11-16,1.33333333,0,company split
+7154,UUU,2006-10-17,1.33333333,0,company split
+855,BLSC,2005-02-14,1.5,0,company split
+3477,INMD,2006-06-22,1.25,0,company split
+1098,CASB,2006-05-22,1.25,0,company split
+1161,CCBN,2005-03-01,1.25,0,company split

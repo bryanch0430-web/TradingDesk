@@ -1,0 +1,107 @@
+sid0,symbol,from_d,to,share,value,why
+2,AA,2016-11-01,NEW,1,0,letters pass to the new Alcoa Corp (spun off); the old company is Arconic
+38240,ARNC,2016-11-01,2,1,1,old Alcoa renamed Arconic; one new Alcoa per three shares spun off
+38240,ARNC,2020-04-01,NEW,1,0,letters pass to the new Arconic Corp (spun off)
+49978,HWM,2020-04-01,2,1,1,Arconic renamed Howmet Aerospace; one new Arconic per four shares spun off
+1976,DOW,2019-04-02,NEW,1,0,letters pass to the new Dow Inc (spun off by DowDuPont)
+46437,DWDP,2019-04-02,1976,1,1,DowDuPont goes on; one new Dow per three shares spun off
+2438,FAF,2010-06-02,NEW,1,0,letters pass to First American Financial (spun off)
+22309,CLGX,2010-06-02,2438,1,1,First American Corp renamed CoreLogic; one new FAF per share spun off
+5014,NWS,2013-07-01,5015,1,1,class A runs on as FOXA; one new News Corp per four shares spun off (P2 crossed the classes)
+5015,NWSA,2013-07-01,5014,1,1,class B runs on as FOX; one new News Corp per four shares spun off (P2 crossed the classes)
+5014,FOXA,2019-03-19,NEW,1,0,letters pass to the new Fox Corp
+5015,FOX,2019-03-19,NEW,1,0,letters pass to the new Fox Corp
+3384,IGT,2015-04-07,NEW,1,0,International Game Technology bought by GTECH; letters pass to IGT PLC (GTECH had no US line)
+7205,VIA,2006-01-03,NEW,1,0,letters pass to the new Viacom Inc
+7206,VIA.B,2006-01-03,NEW,1,0,letters pass to the new Viacom Inc
+12149,CBS.A,2006-01-03,7205,0.5,1,old Viacom renamed CBS Corp; half a CBS and half a new Viacom per share
+12148,CBS,2006-01-03,7206,0.5,1,old Viacom renamed CBS Corp; half a CBS and half a new Viacom per share
+13955,HTZ,2016-07-01,NEW,1,0,letters pass to the new Hertz Global Holdings (spun off)
+37071,HRI,2016-07-01,13955,0.0666666666666667,1,old Hertz Global renamed Herc Holdings; 1-for-15 reverse split and one new Hertz per five shares
+21741,MSG,2015-10-01,NEW,1,0,letters pass to the new Madison Square Garden Co (spun off)
+34588,MSGN,2015-10-01,21741,1,1,old MSG renamed MSG Networks; one new MSG per three shares spun off
+2262,ENR,2015-07-01,NEW,1,0,letters pass to the new Energizer Holdings (spun off)
+33828,EPC,2015-07-01,2262,1,1,old Energizer renamed Edgewell; one new Energizer per share spun off
+23149,PRMW,2020-03-03,1537,1,0,Cott renamed Primo Water Corp
+2629,FNF,2006-11-10,11673,1,0,old FNF merged into FIS; letters pass to Fidelity National Title (FNT) renamed FNF
+45133,LIN,2018-10-31,5724,1,0,one Linde plc per Praxair
+29984,AAL,2013-12-09,11566,1,0,one American Airlines Group per US Airways
+39521,DXC,2017-04-03,1627,1,0,one DXC per CSC
+15226,IVZ,2007-05-24,611,1,0,Amvescap renamed Invesco
+43517,EVRG,2018-06-05,7479,1,0,one Evergy per Westar
+26501,TECL,2012-06-29,19325,1,0,fund renamed (TYH)
+26502,TECS,2012-06-29,19326,1,0,fund renamed (TYP)
+9963,USMO,2004-11-17,622,1,0,one USA Mobility per Arch Wireless
+14668,UFS,2007-03-07,2043,1,0,one Domtar Corp per Domtar Inc
+16095,EXH,2007-08-21,7046,1,0,one Exterran Holdings per Universal Compression
+16831,SBLK,2007-12-03,12393,1,0,one Star Bulk per Star Maritime
+17326,BZ,2008-02-25,15719,1,0,Aldabra 2 renamed Boise Inc
+20977,REN,2009-09-28,16378,1,0,one Resolute Energy per Hicks Acquisition
+32443,QSR,2014-12-15,26414,1,0,one Restaurant Brands (0.99 share and 0.01 unit) per Burger King Worldwide
+30822,NTP,2014-04-22,4928,1,0,one Nam Tai Property per Nam Tai Electronics
+33857,WRK,2015-07-02,5926,1,0,one WestRock per RockTenn
+34740,LIVN,2015-10-19,1767,1,0,one LivaNova per Cyberonics
+35707,ARLZ,2016-02-08,5553,1,0,one Aralez per Pozen
+37146,TRTN,2016-07-13,11653,1,0,one Triton per TAL International
+39328,PLYA,2017-03-13,37185,1,0,one Playa per Pace Holdings
+40348,CISN,2017-06-30,38663,1,0,one Cision per Capitol Acquisition III
+42696,GLIB.A,2018-03-12,26800,1,0,one GCI Liberty per Liberty Ventures
+42765,HPR,2018-03-20,10089,1,0,one HighPoint per Bill Barrett
+43228,AMRX,2018-05-07,19800,1,0,one Amneal per Impax
+43286,TALO,2018-05-10,6223,1,0,one Talos per Stone Energy
+46324,OSW,2019-03-21,44873,1,0,one OneSpaWorld per Haymaker
+46751,VXX,2019-05-02,42286,1,0,note renamed (VXXB)
+44136,IGSB,2018-08-01,14296,1,0,fund renamed (CSJ)
+44134,IGIB,2018-08-01,14295,1,0,fund renamed (CIU)
+44146,USIG,2018-08-01,31129,1,0,fund renamed (CRED)
+41388,SPSB,2017-10-16,21490,1,0,fund renamed (SCPB)
+41383,SPIB,2017-10-16,19621,1,0,fund renamed (ITR)
+48190,SPMB,2019-09-23,19529,1,0,fund renamed (MBG)
+47289,XMMO,2019-06-24,24304,1,0,fund renamed (PXMG)
+19024,SHIP,2008-10-15,16535,1,0,one Seanergy Holdings per Seanergy Corp
+19021,GPRE,2008-10-15,12477,1,0,same letters; suffix D of a new share number
+19397,BLDP,2009-01-02,845,1,0,Ballard Power reorganised one for one
+20058,OCLR,2009-04-28,830,1,0,Bookham renamed Oclaro
+21187,COWN,2009-11-02,13173,1,0,one new Cowen Group per share
+34364,LIQD,2015-09-03,29092,1,0,same letters
+49906,AIKI,2020-03-13,6406,1,0,Spherix renamed AIkido
+52141,QS,2020-11-27,51054,1,0,Kensington Capital renamed QuantumScape
+52197,LAZR,2020-12-03,48371,1,0,Gores Metropoulos renamed Luminar
+11945,OIIM,2005-11-28,5109,1,0,same letters; ordinary shares replaced by depositary shares
+9593,SAXN,2004-09-21,6075,1,1,Saxon Capital becomes a trust; one share and cash
+34130,VIAV,2015-08-04,3674,1,1,JDS Uniphase renamed Viavi; one Lumentum per five shares spun off
+34912,AROC,2015-11-04,7046,1,1,Exterran Holdings renamed Archrock; one Exterran Corp per two shares spun off
+32798,OA,2015-02-10,552,1,1,Alliant Techsystems renamed Orbital ATK; two Vista Outdoor per share spun off
+43504,WYND,2018-06-01,13288,1,1,Wyndham Worldwide renamed Wyndham Destinations; one Wyndham Hotels per share spun off
+49998,RTX,2020-04-03,7152,1,1,United Technologies renamed Raytheon Technologies; Carrier and Otis spun off
+19017,MDRX,2008-10-13,4222,1,1,Allscripts; same share with a special dividend
+35485,WLTW,2016-01-05,7504,0.37750094375236,0,Willis renamed Willis Towers Watson; 2.6490-to-1 reverse split
+26491,HSH,2012-06-29,6298,0.2,1,Sara Lee renamed Hillshire; 1-for-5 reverse split and spin-off of the coffee business
+28539,TMUS,2013-05-01,14969,0.5,1,MetroPCS renamed T-Mobile US; 1-for-2 reverse split and cash
+23205,SUNH,2010-11-16,8494,0.333333333333333,1,Sun Healthcare; 1-for-3 reverse split and spin-off of Sabra
+18885,DISA,2008-09-18,11191,0.5,1,Discovery Holding; half a class A and half a class C of Discovery Communications per share
+29373,SSLT,2013-09-09,15636,0.6,0,Sterlite merged into Sesa; three for five
+12421,NTLI,2006-03-06,4937,2.5,0,NTL merged with Telewest; 2.5 new shares per NTL share
+8159,PBCP,2004-01-15,5233,4.4323,0,Provident Bancorp second-step conversion
+10622,ROME,2005-03-31,5973,2.26784,0,Rome Bancorp second-step conversion
+14944,PBCT,2007-04-16,5234,2.1,0,People's Bank second-step conversion
+15718,ABBC,2007-06-28,10141,1.6,0,Abington second-step conversion
+23434,CFFN,2010-12-22,1257,2.2637,0,Capitol Federal second-step conversion
+25190,YRCW,2011-12-02,7626,0.00333333333333333,0,YRC Worldwide 1-for-300 reverse split
+47956,DMTK,2019-08-30,46248,0.5,0,Constellation Alpha renamed DermTech; 1-for-2 reverse split
+19706,CSII,2009-02-26,13099,0.1,0,Replidyne renamed Cardiovascular Systems; 1-for-10 reverse split
+20005,WAC,2009-04-20,3059,0.02,0,Hanover Capital renamed Walter Investment; 1-for-50 reverse split
+22572,CALL,2010-07-19,7270,0.2,0,VocalTec 1-for-5 reverse split
+19559,TSPT,2009-02-02,12774,0.2,0,Novacea renamed Transcept; 1-for-5 reverse split
+33661,PULM,2015-06-16,30648,0.4,0,Ruthigen renamed Pulmatrix; 1-for-2.5 reverse split
+32817,DWSN,2015-02-12,10703,0.333333333333333,0,TGC Industries renamed Dawson Geophysical; 1-for-3 reverse split
+38298,ALBO,2016-11-04,15128,0.0333333333333333,0,Biodel renamed Albireo; 1-for-30 reverse split
+45817,SEEL,2019-01-24,4741,0.0333333333333333,0,Apricus renamed Seelos; 1-for-30 reverse split
+46564,IMUX,2019-04-15,30812,0.025,0,Vital Therapies renamed Immunic; 1-for-40 reverse split
+50378,QLGN,2020-05-26,33756,0.04,0,Ritter renamed Qualigen; 1-for-25 reverse split
+51315,ACET,2020-09-16,42369,0.142857142857143,0,resTORbio renamed Adicet; 1-for-7 reverse split
+11032,EGLE,2014-10-16,NEW,1,0,old shares cancelled in bankruptcy; the letters pass to the new shares of the reorganised company
+12764,HK,2016-09-12,NEW,1,0,old shares cancelled in bankruptcy; the letters pass to the new shares of the reorganised company
+12015,BAS,2016-12-27,NEW,1,0,old shares cancelled in bankruptcy; the letters pass to the new shares of the reorganised company
+25251,BCEI,2017-05-01,NEW,1,0,old shares cancelled in bankruptcy; the letters pass to the new shares of the reorganised company
+6693,TDW,2017-08-01,NEW,1,0,old shares cancelled in bankruptcy; the letters pass to the new shares of the reorganised company

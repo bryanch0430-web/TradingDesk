@@ -1,5 +1,5 @@
 """Agent F: independent second implementation of the PEAD preregistration (RESEARCH_PLAN.md with section 12a,
-readings 1 to 27, and research/datasets/FROZEN_FORMAT.md).
+readings 1 to 35, and research/datasets/FROZEN_FORMAT.md).
 
 Written from these pages alone. Only made-up data has been used; the lead starts the run on real data.
 

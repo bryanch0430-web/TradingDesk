@@ -1,0 +1,4 @@
+symbol,d,act,why
+GOOG,2008-09-30,vwx,false trades of the closing minutes (294.57); the exchange cancelled them; average price of the day without the 16:00 print
+MLU,2012-12-24,s,most shares of the day carry the false price 14.58; first and half-hour prices are 44.5
+SAY,2009-01-07,keep,Satyam fraud announcement; the last trades before the halt are real

@@ -250,22 +250,12 @@ class Plain:
             for s in sec.itertuples()
             if s.category == 'common' and s.exchange in ('NYSE', 'AMEX', 'NASDAQ') and s.sid in self.price
         }
-        venue = {int(s.sid): s.exchange for s in sec.itertuples()}
-        self.gone, self.loss = {}, {}
+        self.gone, self.loss = {}, {}  # reading 34: only this file tells an end
         for d in pd.read_parquet(folder / 'delist.parquet').itertuples():
             self.gone[int(d.sid)] = NUMBER[str(d.last_day)[:10]]
             self.loss[int(d.sid)] = (
                 0 if d.reason == 'takeover' else 0.3 if d.exchange in ('NYSE', 'AMEX') else 0.55
             )
-        self.again = set()
-        for y in range(int(until[:4]) + 1, 2021):
-            if (folder / f'bars_{y}.parquet').exists():
-                self.again |= set(
-                    pd.read_parquet(folder / f'bars_{y}.parquet', columns=['sid']).sid.astype(int)
-                )
-        for s, p in self.price.items():
-            if s not in self.gone and max(p) < self.end and s not in self.again and s != 1:
-                self.gone[s], self.loss[s] = max(p), 0.3 if venue[s] in ('NYSE', 'AMEX') else 0.55
         self.events = pd.read_parquet(folder / 'events.parquet')
         self.eps = {e.accession: e for e in pd.read_parquet(folder / 'eps.parquet').itertuples()}
         self.table = {}
@@ -442,13 +432,14 @@ class Plain:
                 today['E'] += p['value']
             for p in [p for p in book if self.gone.get(p['sid'], 10**9) < i]:  # before the bell
                 got = p['value'] * (1 - self.loss[p['sid']])
-                c = pay(p['now'], got / p['now'], True, i, p['v'], False) if got else 0.0
+                c = pay(p['now'], got / p['now'], True, i, p['v'], at_close) if got else 0.0  # reading 32
                 today['pnl'] += got - p['before'] - c
                 today['parts'].append(('night', p['before']))
                 done[p['acc']] = p | {
                     'x': i,
                     'kind': 'delisted',
-                    'out': got / p['now'],
+                    'out': p['value'] / p['now'],  # reading 35: before the loss
+                    'lost': self.loss[p['sid']],
                     'net': got - p['paid'] - p['c0'] - c,
                 }
                 book.remove(p)
@@ -495,6 +486,7 @@ class Plain:
                             'c0': c,
                             'value': n * bar[side],
                             'before': n * bar[side],
+                            'lost': 0.0,
                         }
                     )
 
@@ -514,7 +506,7 @@ class Plain:
                 buy()
             if i == self.end:
                 for p in book:
-                    c = pay(p['now'], p['value'] / p['now'], True, i, p['v'], True)
+                    c = pay(p['now'], p['value'] / p['now'], True, i, p['v'], at_close)
                     today['pnl'] -= c
                     done[p['acc']] = p | {
                         'x': i,

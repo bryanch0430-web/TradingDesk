@@ -1,0 +1,11 @@
+line-length = 160
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[format]
+quote-style = "single"
+
+[lint.per-file-ignores]
+"*.py" = ["E501"]  # SQL and long tables

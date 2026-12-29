@@ -1,5 +1,5 @@
-"""What one order costs (section 4; section 12a, readings 8, 17 and 18). `auction` = filled at the close,
-otherwise in the first minutes after the opening bell."""
+"""What one order costs (section 4; section 12a, readings 8, 17, 18 and 32). `auction` = an order of N4,
+otherwise the costs of the first minutes after the opening bell."""
 from dataclasses import dataclass
 
 import numpy as np

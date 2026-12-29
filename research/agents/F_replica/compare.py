@@ -4,14 +4,16 @@
                     [--rename-a their_name=standard_name ...] [--rename-b ...] [--key accession]
 
 csv or parquet. Names, trades: accession, sid, cik, b_date, R_date, entry_date, exit_date,
-exit_kind, ear, threshold, dv60, entry_price, exit_price, shares, shares_out, invested, gross, cost, net,
-net_pct (percent).
+exit_kind, ear, threshold, dv60, entry_price, exit_price, delist_loss, shares, shares_out, invested, gross,
+cost, net, net_pct (percent). exit_price is the last price before the loss of a delisting, delist_loss that
+loss as a share of the price: 0.55, 0.30 or 0; empty counts as 0 (section 12a, reading 35).
 Standard names, daily: date, pnl, y, E, X_spy, X_ew, rf. Common other spellings are found without --rename.
 A column that only one side has is reported once, not skipped silently. The columns that decide whether two
 trades are identical, and net, must be on both sides: without one of them there is no verdict.
 
-Agreement asked for in section 11: 99% of trades identical (same stock, dates, shares and prices; share of all
-trades of either side), net gain per trade within 0.02 points, alpha t within 0.10, total profit within 1%.
+Agreement asked for in section 11: 99% of trades identical (same stock, dates, shares, prices and loss; share
+of all trades of either side), net gain per trade within 0.02 points, alpha t within 0.10, total profit
+within 1%.
 Exit code 0 = all four hold, 1 = at least one does not. Alpha t is computed here from each daily file.
 """
 
@@ -37,6 +39,7 @@ ALIASES = {
     'dv60': ('median_dv', 'mdv', 'dv_med', 'med_dv'),
     'entry_price': ('p_in', 'entry_open', 'px_in', 'open_e'),
     'exit_price': ('p_out', 'exit_open', 'px_out'),
+    'delist_loss': ('delisting_loss', 'haircut', 'loss'),
     'shares': ('shares_in', 'n_shares', 'qty'),
     'shares_out': ('exit_shares',),
     'invested': ('notional', 'cost_basis', 'dollars'),
@@ -59,6 +62,7 @@ TRADE_NUMBERS = (
     'dv60',
     'entry_price',
     'exit_price',
+    'delist_loss',
     'shares_out',
     'invested',
     'gross',
@@ -67,7 +71,7 @@ TRADE_NUMBERS = (
     'net_pct',
 )
 DAILY_NUMBERS = ('pnl', 'y', 'E', 'X_spy', 'X_ew', 'rf')
-SAME = ('sid', 'entry_date', 'exit_date', 'shares', 'entry_price', 'exit_price')
+SAME = ('sid', 'entry_date', 'exit_date', 'shares', 'entry_price', 'exit_price', 'delist_loss')
 COLUMNS = ('where', 'key', 'field', 'a', 'b', 'size')
 
 
@@ -92,6 +96,8 @@ def read(path: pathlib.Path, wanted: tuple[str, ...], renames: list[str]) -> pd.
     for c in got.columns:
         if c == 'date' or c.endswith('_date'):
             got[c] = pd.to_datetime(got[c]).dt.strftime('%Y-%m-%d')
+    if 'delist_loss' in got:
+        got['delist_loss'] = got.delist_loss.fillna(0.0)
     return got
 
 

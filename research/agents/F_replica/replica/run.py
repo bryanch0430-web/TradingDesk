@@ -3,10 +3,11 @@
   python -m replica.run --input data/research/frozen --out DIR --real          Discovery
   python -m replica.run --input data/research/frozen --out DIR --real --period validation --verdict FILE
 
-The folder must have exactly the files of research/datasets/FROZEN_FORMAT.md, and every file must have the
-SHA-256 given in checksums.txt. A folder without a file called MADE_UP holds real data: it is only opened with
---real, and only the lead gives that word. FILE holds the number of the commit with the Discovery verdict (40
-characters) and the word PASS; the commit must be in the history of this branch. 2021 and later cannot be run.
+The folder must have the files of research/datasets/FROZEN_FORMAT.md, and every file that is read must have
+the SHA-256 given in checksums.txt. Price files of other years are never opened, not even for that. A folder
+without a file called MADE_UP holds real data: it is only opened with --real, and only the lead gives that
+word. FILE holds the number of the commit with the Discovery verdict (40 characters) and the word PASS; the
+commit must be in the history of this branch. 2021 and later cannot be run.
 
 Written into DIR: trades_<setting>.csv and daily_<setting>.csv for the main rule, neighbours and tests,
 series_without_end_row.csv, summary.json (first key: WARNINGS). If an event above the cut-off has no row in
@@ -25,7 +26,7 @@ import time
 
 import numpy as np
 
-from .adapter import load
+from .adapter import bar_files, load
 from .config import PERIODS
 from .events import NotReadError
 from .study import study
@@ -40,27 +41,33 @@ def sha256(path: pathlib.Path) -> str:
         return hashlib.file_digest(h, 'sha256').hexdigest()
 
 
-def check_freeze(folder: pathlib.Path) -> dict[str, str]:
-    """Hash of every price file and table. All must be in checksums.txt ('<sha256> <file>', either order)."""
+def check_freeze(folder: pathlib.Path, bars: list[pathlib.Path]) -> tuple[dict[str, str], list[str]]:
+    """SHA-256 of the files that this run reads: the price files `bars` and the tables. Each must have its
+    line '<sha256>  <file>' in checksums.txt. Of all other files only the names are compared, and the second
+    result says what does not fit; they are not opened (section 12a, reading 34)."""
     known: dict[str, str] = {}
-    for line in (folder / 'checksums.txt').read_text(encoding='utf-8').splitlines():
-        digest = re.search(r'\b[0-9a-fA-F]{64}\b', line)
-        if digest:
-            rest = (line[:digest.start()] + line[digest.end():]).strip(' \t*,:;="')
-            name = pathlib.PurePosixPath(rest.replace('\\', '/')).name
-            if known.setdefault(name, digest[0].lower()) != digest[0].lower():
-                raise SystemExit(f'checksums.txt has two different entries for {name}')
+    text = (folder / 'checksums.txt').read_text(encoding='utf-8-sig')       # Windows may put a mark in front
+    for i, line in enumerate(text.splitlines(), 1):
+        if not line:
+            continue
+        hit = re.fullmatch(r'([0-9a-fA-F]{64})  (\S+)', line)
+        if hit is None:
+            raise SystemExit(f'checksums.txt, line {i}: it must be a SHA-256, two spaces and a file name')
+        if hit[2] in known:
+            raise SystemExit(f'checksums.txt has two lines for {hit[2]}')
+        known[hit[2]] = hit[1].lower()
     found = {}
-    for f in [*sorted(folder.glob('bars_*.parquet')), *(folder / n for n in NAMES)]:
+    for f in [*bars, *(folder / n for n in NAMES)]:
         if not f.exists():
             raise SystemExit(f'not in the frozen folder: {f.name}')
         found[f.name] = sha256(f)
         if found[f.name] != known.get(f.name):
             raise SystemExit(f'not in checksums.txt, or changed since: {f.name}')
-    lost = sorted(n for n in known if n.startswith('bars_') and n not in found)
-    if lost:
-        raise SystemExit(f'in checksums.txt but not in the folder: {lost}')
-    return found
+    here = {f.name for f in folder.iterdir()} - {'checksums.txt', 'MADE_UP'}
+    loud = [f'{what}, not opened: {sorted(names)}' for what, names in (
+        ('files without a line in checksums.txt', here - known.keys()),
+        ('files of checksums.txt that are not in the folder', known.keys() - here)) if names]
+    return found, loud
 
 
 def check_verdict(file: pathlib.Path | None) -> str:
@@ -113,10 +120,11 @@ def main(argv: list[str] | None = None) -> dict:
         raise SystemExit(f'{o.out} already holds a result; choose another folder')
     (o.out / 'not_read.csv').unlink(missing_ok=True)
     began = time.time()
-    frozen = check_freeze(o.input)
-    hashed = time.time()
     p = PERIODS[o.period]
-    x = load(o.input, int(str(p.first_base)[:4]) - 1, p.last_exit)
+    first, last = int(str(p.first_base)[:4]) - 1, int(str(p.last_exit)[:4])
+    frozen, loud = check_freeze(o.input, bar_files(o.input, first, last))
+    hashed = time.time()
+    x = load(o.input, first, p.last_exit)
     loaded, load_mb = time.time(), peak_memory_mb()
     o.out.mkdir(parents=True, exist_ok=True)
     try:
@@ -129,6 +137,7 @@ def main(argv: list[str] | None = None) -> dict:
         daily.to_csv(o.out / f'daily_{name}.csv', index=False)
     r['silent'].to_csv(o.out / 'series_without_end_row.csv', index=False)
     s = r['summary'] | {
+        'WARNINGS': loud + r['summary']['WARNINGS'],
         'made up': made_up, 'verdict commit': commit, 'input sha256': frozen,
         'program sha256': {f.name: sha256(f) for f in sorted(HERE.glob('*.py'))},
         'seconds': {'hashes': round(hashed - began, 1), 'load': round(loaded - hashed, 1),

@@ -1,0 +1,5 @@
+line-length = 160
+[lint]
+select = ["E", "F", "W", "I", "B"]
+[lint.per-file-ignores]
+"*.py" = ["E501"]  # SQL text
